@@ -26,4 +26,5 @@ Do not ask for optimisation of code that is not on a hot path and does not grow.
 
 ## Skills
 
-Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix) and use them as your method: `performance-optimization` and `review-performance`.
+Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix) and use them as your method: `performance-optimization`, `review-performance`, and `observability-and-instrumentation` to judge whether a slow path could be seen in production.
+

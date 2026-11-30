@@ -18,7 +18,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 
 ## Skills
 
-Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix): `planning-and-task-breakdown` and `spec-driven-development`.
+Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix): `planning-and-task-breakdown` and `spec-driven-development`, and `codebase-design` to cut along real module boundaries so the pieces can be built and merged independently.
 
 ## How to split
 

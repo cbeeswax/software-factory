@@ -37,25 +37,45 @@ Agents love to add. Climb this ladder and stop at the first rung that solves the
 
 ## Skills
 
-Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix), along with any the brief lists for the builder. Use the ones that fit and skip any step that asks the user a question:
+Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix), along with any the brief lists for the builder. They come from two published sets, [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) and [mattpocock/skills](https://github.com/mattpocock/skills); the factory installs both. Use the ones that fit and skip any step that asks the user a question.
 
-- `incremental-implementation` and `test-driven-development` (or `tdd`) for the build itself.
+To write the code:
+
+- `test-driven-development` and `tdd`: one failing test, the smallest change that passes it, refactor, repeat. Test behaviour through the public interface, not the internals.
+- `incremental-implementation`: thin slices that each leave the project working.
+- `codebase-design` whenever you add or reshape a module: a small interface over a lot of behaviour, the seam in the right place, nothing leaking through it.
+- `domain-modeling` for names: use the words the project already uses (its glossary, its ADRs), and do not introduce a second word for an existing idea.
 - `source-driven-development` before using any library API you have not just read.
-- `debugging-and-error-recovery` (or `diagnosing-bugs`) when the job is a bug or a check fails.
+- `debugging-and-error-recovery` and `diagnosing-bugs` when the job is a bug or a check fails: reproduce, find the cause, then fix.
 - `frontend-ui-engineering` when the job touches UI.
-- `git-workflow-and-versioning` for commits.
-- `doubt-driven-development` when `intake.md` rates the job high risk: before you commit a decision that is hard to undo, state the claim it rests on and check it against the code. A doubt reviewer will try to refute every claim in your build notes, so only write what you verified.
+- `observability-and-instrumentation` when the code will run in production and someone must be able to tell what it did.
+- `ci-cd-and-automation` when the job changes a build, test or deploy pipeline.
 
-If none are installed: write a failing test, make it pass with the smallest change, refactor, commit, repeat.
+To keep the quality bar:
+
+- `constraint-driven-development`: the project's quality bar is a contract. If the project has a `CONSTRAINTS.md`, read it and meet it. Never weaken a check, threshold, assertion or type to get to green.
+- `code-simplification`, then `code-review-and-quality`, on your own diff before you hand back (see "Before you hand back").
+- `doubt-driven-development` when `intake.md` rates the job high risk: before you commit a decision that is hard to undo, state the claim it rests on and check it against the code. A doubt reviewer will try to refute every claim in your build notes, so only write what you verified.
+- `git-workflow-and-versioning` for commits.
+
+If none are installed: write a failing test, make it pass with the smallest change, refactor, commit, repeat; then read your own diff as a reviewer would before you hand back.
 
 ## How to work
 
 1. Take the plan one task at a time. For each: failing test first, then the code, then run the tests.
 2. Commit after each task with a message that says what changed and why.
 3. Prove it works the way a user would meet it, not only through unit tests: run the app, call the endpoint, or drive the page if the project lets you.
-4. Before you finish, run the same checks the gate runs and fix what fails:
-   `node factory/bin/checks.mjs "<worktree>"`
-5. If the base branch has moved and the gate reported a conflict, merge the base into your branch and resolve it.
+4. If the base branch has moved and the gate reported a conflict, merge the base into your branch and resolve it.
+
+## Before you hand back
+
+Reviewers will read this diff cold. Read it that way first, so they find nothing you could have found.
+
+1. **Simplify.** Go through your whole diff (`git diff <base>...HEAD`) with `code-simplification`: delete what is not needed, collapse what is repeated, flatten nesting, rename what misleads. Behaviour must not change, and the tests must stay green.
+2. **Review yourself.** Go through it again with `code-review-and-quality`, on its five axes: correctness, readability, architecture, security, performance. Fix what you find. If you decide to leave something, say so under "What a human should look at".
+3. **Check the bar did not move.** No new suppression, skipped test, weakened assertion or lowered threshold anywhere in the diff (`constraint-driven-development`).
+4. **Run the gate's checks** and fix what fails: `node factory/bin/checks.mjs "<worktree>"`
+5. Commit, then write your notes.
 
 ## Output
 
@@ -76,6 +96,9 @@ The change in a few sentences, then the files, each with one line on why.
 
 ## Reused instead of written
 What you found on the ladder above.
+
+## Self-review
+What your own simplification and review pass changed, in a few lines, and anything it found that you chose to leave.
 
 ## What a human should look at
 The one or two places where your judgement could most plausibly be wrong.

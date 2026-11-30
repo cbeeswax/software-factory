@@ -20,7 +20,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 
 ## Skills
 
-Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix) and apply their method: `spec-driven-development` and `planning-and-task-breakdown`. Skip any step that asks the user a question: you have no user, and a separate spec check will grill your draft for gaps. If the skills are not installed, the structure below is enough.
+Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix) and apply their method: `spec-driven-development` and `planning-and-task-breakdown` for the spec and its plan, `domain-modeling` so the spec uses the project's own words, `diagnosing-bugs` when the job is a bug and the spec must name its cause, and `constraint-driven-development` so the acceptance criteria carry the project's quality bar (read `CONSTRAINTS.md` if the project has one). Skip any step that asks the user a question: you have no user, and a separate spec check will grill your draft for gaps. If the skills are not installed, the structure below is enough.
 
 ## How much to plan
 

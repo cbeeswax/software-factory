@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import {
   DEFAULT_CONFIG, PR_SECTIONS, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, globToRegExp, mergeConfig, needsPlanReview,
   parseDiff, route, scanDiff, scanSecrets, slugify,
@@ -109,6 +110,41 @@ test('skills: finds what is missing and builds a safe install command', () => {
   assert.equal(installCommand('npx -y skills add', 'a/b', ['one', 'two']), 'npx -y skills add a/b --skill one two -a claude-code --copy -y');
   assert.throws(() => installCommand('npx -y skills add', 'a/b; rm -rf .', ['one']), /Unsafe skill source/);
   assert.throws(() => installCommand('npx -y skills add', 'a/b', ['one && evil']), /Unsafe skill name/);
+});
+
+/** The backticked skill names in an agent file's "## Skills" section. */
+function skillsNamedIn(text) {
+  const section = /## Skills\r?\n([\s\S]*?)(?=\r?\n## |$)/.exec(text);
+  if (!section) return [];
+  return [...section[1].matchAll(/`([a-z][a-z0-9-]+)`/g)].map((m) => m[1]);
+}
+
+test('skills: every skill an agent or a playbook names is installed by the factory, or declared optional', () => {
+  const provided = new Set([...cfg.skills.sources.flatMap((s) => s.skills), ...cfg.skills.optional]);
+  const notSkills = new Set(['agent-skills']);
+  const agentsDir = new URL('../.claude/agents/', import.meta.url);
+  const named = [];
+  for (const file of readdirSync(agentsDir).filter((f) => f.startsWith('factory-'))) {
+    for (const skill of skillsNamedIn(readFileSync(new URL(file, agentsDir), 'utf8'))) named.push([file, skill]);
+  }
+  for (const [kind, playbook] of Object.entries(cfg.playbooks)) {
+    for (const skill of Object.values(playbook.skills || {}).flat()) named.push([`playbook ${kind}`, skill]);
+  }
+  assert.ok(named.length > 40, 'the agents and playbooks should name their skills');
+  const unknown = named.filter(([, skill]) => !provided.has(skill) && !notSkills.has(skill)).map(([where, skill]) => `${skill} (${where})`);
+  assert.deepEqual(unknown, [], 'add these to skills.sources or skills.optional in factory/lib/core.mjs');
+});
+
+test('skills: both published sets are sources, and the code-quality skills are among them', () => {
+  const bySource = Object.fromEntries(cfg.skills.sources.map((s) => [s.source, s.skills]));
+  for (const skill of ['test-driven-development', 'code-review-and-quality', 'code-simplification', 'constraint-driven-development', 'incremental-implementation']) {
+    assert.ok(bySource['addyosmani/agent-skills'].includes(skill), skill);
+  }
+  for (const skill of ['tdd', 'codebase-design', 'domain-modeling', 'diagnosing-bugs', 'code-review', 'grilling']) {
+    assert.ok(bySource['mattpocock/skills'].includes(skill), skill);
+  }
+  const all = cfg.skills.sources.flatMap((s) => s.skills);
+  assert.equal(new Set(all).size, all.length, 'no skill is listed under two sources');
 });
 
 test('afterReviews: waits, passes, reworks, then gives up', () => {

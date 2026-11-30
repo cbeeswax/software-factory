@@ -21,4 +21,5 @@ You may write throwaway scripts to probe the build, but do not commit them and d
 
 ## Skills
 
-Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix): `test-driven-development` for what good tests look like, and `browser-testing-with-devtools` when the job has UI and a browser is available.
+Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix): `test-driven-development` and `tdd` for what good tests look like (they test behaviour through the public interface and would fail if the behaviour broke), `diagnosing-bugs` when you need to pin down something that misbehaves, and `browser-testing-with-devtools` when the job has UI and a browser is available.
+

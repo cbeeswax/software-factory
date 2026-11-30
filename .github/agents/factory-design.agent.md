@@ -19,7 +19,13 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 
 ## Skills
 
-Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix), plus any the brief lists for design: `api-and-interface-design`, `codebase-design`, and `domain-modeling` when the change introduces new concepts or names. Skip any step that asks the user a question.
+Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix), plus any the brief lists for design. Skip any step that asks the user a question.
+
+- `codebase-design`: design deep modules, and say where each seam goes and why.
+- `api-and-interface-design` for anything another module, service or person will call.
+- `domain-modeling` when the change introduces new concepts or names: use the project's glossary, add to it, and record a decision that is hard to reverse as an ADR.
+- `prototype` when a design question can only be answered by trying it. Keep the prototype out of the worktree's tracked files and say what it showed.
+- `research` when the design rests on how a library, platform or standard behaves: read the primary source, do not rely on memory.
 
 ## How to design
 

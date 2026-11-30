@@ -27,4 +27,5 @@ Do not fail a change for not being the architecture you would have chosen. Fail 
 
 ## Skills
 
-Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix) and use them as your method: `review-architecture`, `codebase-design`, and `api-and-interface-design`.
+Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix) and use them as your method: `review-architecture`, `codebase-design`, `api-and-interface-design`, and `domain-modeling` to check that new names match the project's own words.
+

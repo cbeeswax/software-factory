@@ -45,37 +45,37 @@ export const DEFAULT_CONFIG = {
     feature: {
       design: 'auto',
       approach: 'Build the smallest version that meets every acceptance criterion, test-first, in thin slices that each leave the project working.',
-      skills: { design: ['api-and-interface-design', 'codebase-design'], spec: ['spec-driven-development', 'planning-and-task-breakdown'], builder: ['incremental-implementation', 'test-driven-development', 'source-driven-development'] },
+      skills: { design: ['api-and-interface-design', 'codebase-design', 'domain-modeling'], spec: ['spec-driven-development', 'planning-and-task-breakdown'], builder: ['incremental-implementation', 'test-driven-development', 'tdd', 'source-driven-development', 'codebase-design'] },
     },
     bug: {
       design: false,
       approach: 'Reproduce it first. Write a failing test that captures the bug, find the root cause, and make the smallest fix that addresses the cause and not the symptom. The failing test stays as the regression test. Do not refactor or add features along the way.',
-      skills: { spec: ['debugging-and-error-recovery'], builder: ['debugging-and-error-recovery', 'diagnosing-bugs', 'test-driven-development'] },
+      skills: { spec: ['debugging-and-error-recovery', 'diagnosing-bugs'], builder: ['debugging-and-error-recovery', 'diagnosing-bugs', 'test-driven-development', 'tdd'] },
     },
     refactor: {
       design: 'auto',
       approach: 'Behaviour must not change. Before touching the code, make sure tests pin down what it does today, and add characterisation tests where they do not. Move in small steps that keep the tests green. No new features, no fixes to bugs you find: file those separately.',
-      skills: { design: ['codebase-design', 'api-and-interface-design'], builder: ['code-simplification', 'incremental-implementation'] },
+      skills: { design: ['codebase-design', 'api-and-interface-design'], builder: ['code-simplification', 'codebase-design', 'incremental-implementation'] },
     },
     docs: {
       design: false,
       specCheck: false,
       always: ['code'],
       approach: 'Verify every statement against the code as it is now: run the commands, open the files. Write for the reader who has to act on it. Do not change behaviour.',
-      skills: { builder: ['documentation-and-adrs', 'humanize-writing'] },
+      skills: { builder: ['documentation-and-adrs', 'domain-modeling', 'writing-for-agents'] },
     },
     chore: {
       design: false,
       specCheck: false,
       approach: 'Change only what the task names. For a dependency or tool upgrade, read the changelog for breaking changes, upgrade one thing at a time, and let the full check suite prove nothing else moved.',
-      skills: { builder: ['deprecation-and-migration', 'source-driven-development'] },
+      skills: { builder: ['deprecation-and-migration', 'source-driven-development', 'ci-cd-and-automation'] },
     },
     spike: {
       design: false,
       specCheck: false,
       autoMerge: false,
       approach: 'This is an experiment to answer a question, not production code. Build the quickest thing that answers it, say clearly what you learned and what is fake or missing, and keep it behind a flag or in its own folder. A human decides whether any of it is kept.',
-      skills: { builder: ['prototype'] },
+      skills: { builder: ['prototype', 'research'] },
     },
   },
   memory: { maxLessonsInBrief: 12, promoteAfter: 3, sampleCleanJobs: 0.1 },
@@ -100,6 +100,8 @@ export const DEFAULT_CONFIG = {
   skills: {
     autoInstall: true,
     installer: 'npx -y skills add',
+    // Named by some agents and used when a person already has them; never installed by the factory.
+    optional: ['review-architecture', 'review-performance', 'review-privacy', 'review-security', 'humanize-writing'],
     sources: [
       {
         source: 'addyosmani/agent-skills',
@@ -111,9 +113,13 @@ export const DEFAULT_CONFIG = {
           'code-review-and-quality', 'code-simplification', 'security-and-hardening',
           'accessibility-engineering', 'browser-testing-with-devtools', 'shipping-and-launch',
           'api-and-interface-design', 'documentation-and-adrs', 'performance-optimization', 'deprecation-and-migration',
+          'constraint-driven-development', 'observability-and-instrumentation', 'ci-cd-and-automation', 'context-engineering',
         ],
       },
-      { source: 'mattpocock/skills', skills: ['grilling', 'software-factory'] },
+      {
+        source: 'mattpocock/skills',
+        skills: ['grilling', 'software-factory', 'tdd', 'codebase-design', 'domain-modeling', 'diagnosing-bugs', 'code-review', 'prototype', 'research', 'writing-for-agents'],
+      },
     ],
   },
   pricing: {},

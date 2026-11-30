@@ -21,4 +21,10 @@ Security, privacy, tests and UI have their own reviewers when the job warrants t
 
 ## Skills
 
-Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix) and use them as your method: `code-review-and-quality` and `code-simplification` (or `codebase-design`). Their output format does not apply here: yours is the review contract's.
+Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix) and use them as your method. Their output format does not apply here: yours is the review contract's.
+
+- `code-review-and-quality`: its five axes are correctness, readability, architecture, security and performance.
+- `code-review`: its two questions are whether the code follows this repository's own documented standards, and whether it does what the spec asked. Answer both.
+- `code-simplification` and `codebase-design`: is there a simpler shape, a deeper module, a seam in a better place?
+- `constraint-driven-development`: look for a lowered bar. A new suppression, a skipped or deleted test, a weakened assertion or an edited threshold is at least major, whatever the reason given.
+

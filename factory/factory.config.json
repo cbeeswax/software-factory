@@ -66,6 +66,13 @@
   "skills": {
     "autoInstall": true,
     "installer": "npx -y skills add",
+    "optional": [
+      "review-architecture",
+      "review-performance",
+      "review-privacy",
+      "review-security",
+      "humanize-writing"
+    ],
     "sources": [
       {
         "source": "addyosmani/agent-skills",
@@ -90,14 +97,26 @@
           "api-and-interface-design",
           "documentation-and-adrs",
           "performance-optimization",
-          "deprecation-and-migration"
+          "deprecation-and-migration",
+          "constraint-driven-development",
+          "observability-and-instrumentation",
+          "ci-cd-and-automation",
+          "context-engineering"
         ]
       },
       {
         "source": "mattpocock/skills",
         "skills": [
           "grilling",
-          "software-factory"
+          "software-factory",
+          "tdd",
+          "codebase-design",
+          "domain-modeling",
+          "diagnosing-bugs",
+          "code-review",
+          "prototype",
+          "research",
+          "writing-for-agents"
         ]
       }
     ]
