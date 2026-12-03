@@ -120,5 +120,39 @@
     "seen": 1,
     "createdAt": "2026-12-03T07:29:56.679Z",
     "updatedAt": "2026-12-03T07:29:56.679Z"
+  },
+  {
+    "id": "L8",
+    "text": "When a spec defines a parser for Markdown the factory writes (spec.md, build-N.md, review-*.md), run its rules by hand on the real files under factory/jobs/*/ and .claude/agents/ before handing off, and settle each case in a criterion: CommonMark fences (same char, closer at least as long; factory-builder.md nests them), trailing RESULT: lines, ids like AC16a, grouped items like 'AC7 to AC10'.",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "7-accept-stage-results-on-evidence-not-on"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-03T15:06:20.526Z",
+    "updatedAt": "2026-12-03T15:06:20.526Z"
+  },
+  {
+    "id": "L9",
+    "text": "A change that moves a number in bench/SCORECARD.md must also update README.md's headline line ('Planted problems detected: N of M; false positives: ...') to match it exactly; staleProblems in bench/bench.mjs fails test/bench.test.mjs otherwise. Put that README line in the spec's plan and line budget.",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [],
+    "jobs": [
+      "7-accept-stage-results-on-evidence-not-on"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-03T15:06:21.444Z",
+    "updatedAt": "2026-12-03T15:06:21.444Z"
   }
 ]
