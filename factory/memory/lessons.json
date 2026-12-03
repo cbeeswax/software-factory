@@ -134,11 +134,12 @@
     ],
     "jobs": [
       "7-accept-stage-results-on-evidence-not-on",
-      "31-apply-the-spec-check-s-recommended-answe"
+      "31-apply-the-spec-check-s-recommended-answe",
+      "48-enforce-lesson-l10-in-code-require-a-bou"
     ],
-    "seen": 2,
+    "seen": 3,
     "createdAt": "2026-12-03T15:06:20.526Z",
-    "updatedAt": "2026-12-03T17:29:09.391Z"
+    "updatedAt": "2026-12-03T23:10:35.345Z"
   },
   {
     "id": "L9",
@@ -155,27 +156,6 @@
     "seen": 1,
     "createdAt": "2026-12-03T15:06:21.444Z",
     "updatedAt": "2026-12-03T15:06:21.444Z"
-  },
-  {
-    "id": "L10",
-    "text": "When a rule lets a job skip a human or a review (auto-answer, fewer reviewers, auto-merge), specify its pass condition as an allowlist: pass only on the exact input shapes the spec names, hold on everything else (missing/extra/misnamed sections, stray text, boundary values). Do not enumerate fail-open cases one by one; before handoff, probe it with hostile inputs and off-by-one counts.",
-    "agents": [
-      "spec",
-      "grill",
-      "builder"
-    ],
-    "types": [],
-    "surfaces": [
-      "logic"
-    ],
-    "jobs": [
-      "31-apply-the-spec-check-s-recommended-answe",
-      "36-bring-the-branch-up-to-date-with-main-be",
-      "40-let-reviewers-use-the-gate-s-test-run-in"
-    ],
-    "seen": 3,
-    "createdAt": "2026-12-03T17:29:10.166Z",
-    "updatedAt": "2026-12-03T21:10:04.990Z"
   },
   {
     "id": "L11",
@@ -213,5 +193,23 @@
     "seen": 1,
     "createdAt": "2026-12-03T19:21:17.689Z",
     "updatedAt": "2026-12-03T19:21:17.689Z"
+  },
+  {
+    "id": "L13",
+    "text": "When a spec defines a reader whose output decides pass or hold (spec-done, grill, gate), write each readable line as one exact regex in the first draft and treat any other line as unreadable, which holds. Do not accept loose forms and then ban bad shapes. Grill: if a second round finds a fail-open in the same reader, ask for the regex instead of another patch (#48 took 6 rounds).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "48-enforce-lesson-l10-in-code-require-a-bou"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-03T23:10:36.789Z",
+    "updatedAt": "2026-12-03T23:10:36.789Z"
   }
 ]
