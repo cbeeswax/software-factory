@@ -259,6 +259,29 @@ export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAUL
   return { merge: reasons.length === 0, reasons };
 }
 
+/**
+ * Before a merge: is what was gated still what will merge? job.mjs gathers the facts; this decides.
+ * Called once with merge and checks null, and again after a re-check with both filled in.
+ * Only a clean merge the script made, gated green, skips another review: it adds no lines of the job's own.
+ */
+export function decideBaseCheck({ gatedHead, head, baseInHead, worktree, merge, checks }, job, cfg = DEFAULT_CONFIG) {
+  const short = (sha) => String(sha).slice(0, 7);
+  if (merge === 'conflict' || checks === 'fail') {
+    const rule = merge === 'conflict' ? 'base-conflict' : 'base-checks';
+    if (job.round < cfg.maxRounds) return { next: 'build', rule, reviewAgain: true, round: job.round + 1 };
+    const what = merge === 'conflict' ? 'merging it into the branch conflicts' : 'the gate fails on the merged head';
+    return { next: 'human', rule, reviewAgain: true, reason: `The base branch moved and ${what}, and all ${cfg.maxRounds} rounds are used.` };
+  }
+  if (merge === 'clean' && checks === 'pass') return { next: 'merge', recheck: true, reviewAgain: false };
+  if (merge === 'clean') throw new Error('A clean merge of the base must be gated before it is decided.');
+  if (gatedHead && head !== gatedHead) {
+    return { next: 'human', rule: 'branch-changed', reason: `The branch changed after it was gated (gated ${short(gatedHead)}, now ${short(head)}), so what would merge is not what was reviewed. Send it back with feedback, or reject it.` };
+  }
+  if (baseInHead) return { next: 'merge', recheck: false };
+  if (!worktree) return { next: 'human', rule: 'base-unchecked', reason: 'The base branch moved and the worktree is gone, so the merged result cannot be checked. Send it back with feedback, or reject it.' };
+  return { next: 'recheck' };
+}
+
 const PLACEHOLDER = /example|changeme|change_me|placeholder|your[-_ ]?|xxxx|\*\*\*\*|<[^>]+>|\$\{|process\.env|os\.environ|dummy|redacted|test[-_]?(key|secret|token|password)/i;
 
 const SECRET_RULES = [

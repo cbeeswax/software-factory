@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
-  DEFAULT_CONFIG, PR_SECTIONS, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, globToRegExp, mergeConfig, needsPlanReview,
+  DEFAULT_CONFIG, PR_SECTIONS, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, globToRegExp, mergeConfig, needsPlanReview,
   parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage,
 } from '../factory/lib/core.mjs';
 
@@ -167,6 +167,42 @@ test('approval: the agent can escalate but cannot override the rules', () => {
   assert.equal(decideApproval({ job, recommendation: 'merge', files: ['db/migrations/1.sql'] }, noAudit).merge, false);
   assert.equal(decideApproval({ job, recommendation: 'merge', files: ['factory/bin/job.mjs'] }, noAudit).merge, false);
   assert.equal(decideApproval({ job, recommendation: 'merge', files: [] }, mergeConfig(noAudit, { approval: { autoMerge: false } })).merge, false);
+});
+
+const G = 'a'.repeat(40);
+const H = 'b'.repeat(40);
+const facts = (over = {}) => ({ gatedHead: G, head: G, baseInHead: false, worktree: true, merge: null, checks: null, ...over });
+
+test('base check: a failed re-check goes back to the builder for review again, or to a human at the round cap', () => {
+  assert.deepEqual(decideBaseCheck(facts({ head: H, merge: 'conflict' }), { round: 1 }, cfg), { next: 'build', rule: 'base-conflict', reviewAgain: true, round: 2 });
+  assert.deepEqual(decideBaseCheck(facts({ head: H, merge: 'clean', checks: 'fail' }), { round: 2 }, cfg), { next: 'build', rule: 'base-checks', reviewAgain: true, round: 3 });
+  for (const [merge, checks, rule] of [['conflict', null, 'base-conflict'], ['clean', 'fail', 'base-checks']]) {
+    const d = decideBaseCheck(facts({ head: H, merge, checks }), { round: cfg.maxRounds }, cfg);
+    assert.deepEqual([d.next, d.rule, d.reviewAgain], ['human', rule, true]);
+    assert.match(d.reason, new RegExp(`base branch moved.*all ${cfg.maxRounds} rounds are used`));
+  }
+});
+
+test('base check: a clean merge that passes the gate merges with no new review, and a clean merge is always gated', () => {
+  assert.deepEqual(decideBaseCheck(facts({ head: H, merge: 'clean', checks: 'pass' }), { round: 1 }, cfg), { next: 'merge', recheck: true, reviewAgain: false });
+  assert.throws(() => decideBaseCheck(facts({ head: H, merge: 'clean' }), { round: 1 }, cfg), Error);
+});
+
+test('base check: before any re-check, the facts decide between merge, re-check and a human', () => {
+  const changed = decideBaseCheck(facts({ head: H, baseInHead: true }), { round: 1 }, cfg);
+  assert.deepEqual([changed.next, changed.rule], ['human', 'branch-changed'], 'rule 5 comes before rule 6');
+  assert.match(changed.reason, /changed after it was gated.*aaaaaaa.*bbbbbbb.*feedback/s);
+  assert.deepEqual(decideBaseCheck(facts({ baseInHead: true }), { round: 1 }, cfg), { next: 'merge', recheck: false });
+  assert.deepEqual(decideBaseCheck(facts(), { round: 1 }, cfg), { next: 'recheck' });
+  const gone = decideBaseCheck(facts({ worktree: false }), { round: 1 }, cfg);
+  assert.deepEqual([gone.next, gone.rule], ['human', 'base-unchecked']);
+  assert.match(gone.reason, /worktree is gone/);
+  assert.deepEqual(decideBaseCheck(facts({ worktree: false, baseInHead: true }), { round: 1 }, cfg), { next: 'merge', recheck: false });
+});
+
+test('base check: a job gated before the head was recorded is decided by containment alone', () => {
+  assert.deepEqual(decideBaseCheck(facts({ gatedHead: null, head: H, baseInHead: true }), { round: 1 }, cfg), { next: 'merge', recheck: false });
+  assert.deepEqual(decideBaseCheck(facts({ gatedHead: null, head: H }), { round: 1 }, cfg), { next: 'recheck' });
 });
 
 test('approval: spot-check audit is deterministic and roughly the configured rate', () => {

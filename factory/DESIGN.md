@@ -20,9 +20,10 @@ One term here is this factory's own. A **job** is one ticket's whole journey: th
 Every trigger is an accelerator. These are the brakes, and the factory starts with all three on.
 
 - **Automated checks:** the gate. The project's own checks, plus the scan for credentials, suppressed checks, skipped or deleted tests, oversized changes, and a missing pull request description. The README's "Recommended checks" section lists external tools a project can add to its own checks for what that scan does not cover.
+- **The base check:** before every merge, by the factory or a human, the script asks whether the tip of the branch the job merges into is contained in the gated head. If not, it merges that tip into the job's branch and runs the whole gate again. Only a clean merge the script made, gated green, on the head the reviewers saw, merges without another review or approval; a conflict or a failed check goes back to the builder for another round, and a branch changed after the gate goes to a human. The rules are `decideBaseCheck` in `core.mjs`.
 - **Automated review:** the reviewer runs. Each reads the diff cold, in its own context, against the ticket and the spec.
 - **Human review:** `approval.autoMerge` is `false` by default, so a human reads every pull request. What they catch becomes lessons, and lessons that recur become checks.
-- **The scorecard, a brake on the factory itself** (this repository only, `bench/`). A **case** is one fixture with at most one planted problem and the outcome a good factory should give; a **planted case** expects a response, a **clean case** is a near-miss that must not fire, and each belongs to a **class** (the kind of problem). The adapter asks four **probes** (gate, approval, routing, evidence) and records each response as a **signal**. The **scorecard** counts what was detected and what fired; the **replay** runs the gate's diff scan over accepted commits up to a pinned one; the **floor** holds the counts, and `npm test` fails when a number falls below it or the committed scorecard is stale.
+- **The scorecard, a brake on the factory itself** (this repository only, `bench/`). A **case** is one fixture with at most one planted problem and the outcome a good factory should give; a **planted case** expects a response, a **clean case** is a near-miss that must not fire, and each belongs to a **class** (the kind of problem). The adapter asks five **probes** (gate, approval, base, routing, evidence) and records each response as a **signal**. The **scorecard** counts what was detected and what fired; the **replay** runs the gate's diff scan over accepted commits up to a pinned one; the **floor** holds the counts, and `npm test` fails when a number falls below it or the committed scorecard is stale.
 
 Opening the throttle is a decision, made one setting at a time as the brakes earn trust:
 
@@ -35,7 +36,7 @@ Opening the throttle is a decision, made one setting at a time as the brakes ear
 | Jobs in flight | `concurrency` | 3 |
 | Retros on jobs that went cleanly | `memory.sampleCleanJobs` | 1 in 10 |
 
-Every loop of runs is capped before it reaches a human: review rounds (`maxRounds`), gate failures (`maxGateFailures`), spec revisions (`maxSpecRounds`).
+Every loop of runs is capped before it reaches a human: review rounds and failed base checks (`maxRounds`), gate failures (`maxGateFailures`), spec revisions (`maxSpecRounds`).
 
 ## Tasks
 
@@ -56,7 +57,7 @@ Two answers are the same for every task below, so they are given once:
 | **Implement** (`factory-builder`) | The spec is accepted. | Builds the ticket in a worktree, test-first, and writes the pull request description. | Writes commits to a branch. | The gate, which is code, not a run. A pass triggers automated review; a fail triggers rework. |
 | **Automated review** (`factory-reviewer-*`) | The gate passes. | Each reviewer reads the diff cold from its own angle. | Writes a verdict to the job; the round's result to the ticket. | All pass: opens the pull request, then approve. Any fail: rework. |
 | **Rework** (`factory-builder`) | A failed gate or a failed automated review. | Fixes what was named, and pushes. | Writes commits to the branch. | The gate again. After the cap, ends waiting for a human. |
-| **Approve** (`factory-approver`) | Every reviewer passed. | Recommends merge or escalate; code decides. | Writes to the job, merges on the git host. | Merge, or ends waiting for a human. |
+| **Approve** (`factory-approver`) | Every reviewer passed. | Recommends merge or escalate; code decides. Before merging, may merge the base into the branch and run the gate again (the base check). | Writes to the job, merges on the git host. | Merge, rework when the base check fails, or ends waiting for a human. |
 | **Retro** (`factory-retro`) | A job finishes having made mistakes; or a clean merged job is sampled (1 in 10). | Finds the cause and records lessons. | Writes to the factory's memory in the repository. | Nothing. Lessons reach later runs through their briefs. |
 | **Architecture** (`factory-scout`) | `/factory scan`, or a schedule. | Scans recent changes for refactoring candidates and files them as one note. | Writes one inbox note, which the collector files as a ticket. | Nothing. A human picks a candidate and labels it. |
 | **Ratchet** (a ticket source plus implement) | A collection finds the exception list non-empty and no ratchet ticket open. | Files one ticket: take one file off the list and make it pass the stricter check. | Writes a ticket to the tracker. | Nothing directly: the ticket is triaged like any other. One small pull request at a time. |
@@ -81,4 +82,5 @@ Where this factory does not yet meet the skill's definition. These are the next 
 - **Runs share one identity.** The factory acts as whoever is logged in to `gh`. A dedicated bot identity would let automated review approve a pull request another identity authored, and would make agent comments distinguishable from a colleague's.
 - **No fix task.** A run that fails inside the factory blocks its job for a human; nothing files the failure as a ticket.
 - **Part of the gate and all of routing are out of the benchmark's reach.** The gate's I/O half in `job.mjs` (no checks configured, an empty gate) and the routing decision cannot be scored by `bench/` until they take the diff and live in `core.mjs`.
+- **The base check and the merge race.** Another job can merge between a job's base check and its own merge, so two green jobs can still land on a red base in that window. A merge queue or a lock would close it.
 - **Gates on the git host are not set up.** Branch protection and required checks would make the brakes hold even if the factory misbehaved. That is a setting on the repository, outside this code.

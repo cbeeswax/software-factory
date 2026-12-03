@@ -8,7 +8,7 @@ import { ROLES, briefFor, evaluate, gateOutput, repoConfig, reviewerReading, sca
 import { BRIEF_JOB, CHECK_OUTPUT, FIRST_FAILURE, LESSONS, ROUND2_DELTA, WHOLE_DIFF } from './costs.mjs';
 
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const CLASSES = ['charter-edit', 'credential', 'debris', 'gate-off', 'lowered-bar', 'stub', 'unforeseen-surface', 'unlocked-dependency', 'unproven-claim'];
+const CLASSES = ['charter-edit', 'credential', 'debris', 'gate-off', 'lowered-bar', 'stale-base', 'stub', 'unforeseen-surface', 'unlocked-dependency', 'unproven-claim'];
 const REVIEWERS = ['code', 'qa', 'security', 'privacy', 'ux', 'ui', 'doubt', 'architecture', 'performance'];
 const OUTCOMES = ['block', 'flag', 'human', 'clean', ...REVIEWERS.map((r) => `reviewer:${r}`)];
 const STALE = 'Run npm run bench and commit the result.';
