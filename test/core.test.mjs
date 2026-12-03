@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
-  DEFAULT_CONFIG, PR_SECTIONS, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, globToRegExp, mergeConfig, needsPlanReview,
+  DEFAULT_CONFIG, PR_SECTIONS, checkBuildNote, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, globToRegExp, mergeConfig, needsPlanReview,
   parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage,
 } from '../factory/lib/core.mjs';
 
@@ -160,7 +160,7 @@ test('afterReviews: waits, passes, reworks, then gives up', () => {
 });
 
 test('approval: the agent can escalate but cannot override the rules', () => {
-  const job = { id: 'j1', risk: 'low' };
+  const job = { id: 'j1', risk: 'low', lastGate: { none: false } };
   assert.equal(decideApproval({ job, recommendation: 'merge', files: ['src/a.js'] }, noAudit).merge, true);
   assert.equal(decideApproval({ job, recommendation: 'escalate', files: ['src/a.js'] }, noAudit).merge, false);
   assert.equal(decideApproval({ job: { id: 'j1', risk: 'high' }, recommendation: 'merge', files: [] }, noAudit).merge, false);
@@ -207,7 +207,7 @@ test('base check: a job gated before the head was recorded is decided by contain
 
 test('approval: spot-check audit is deterministic and roughly the configured rate', () => {
   const audit = mergeConfig(cfg, { approval: { auditRate: 0.2, autoMerge: true } });
-  const run = () => Array.from({ length: 500 }, (_, i) => decideApproval({ job: { id: `job-${i}`, risk: 'low' }, recommendation: 'merge', files: [] }, audit).merge);
+  const run = () => Array.from({ length: 500 }, (_, i) => decideApproval({ job: { id: `job-${i}`, risk: 'low', lastGate: { none: false } }, recommendation: 'merge', files: [] }, audit).merge);
   const first = run();
   assert.deepEqual(first, run());
   const escalated = first.filter((m) => !m).length / 500;
@@ -375,9 +375,166 @@ test('pull request description: every component diagram gets the same colours an
 
 test('start slow: nothing merges without a human until auto-merge is switched on', () => {
   assert.equal(cfg.approval.autoMerge, false);
-  const v = decideApproval({ job: { id: 'j1', risk: 'low' }, recommendation: 'merge', files: ['src/a.js'] }, cfg);
+  const v = decideApproval({ job: { id: 'j1', risk: 'low', lastGate: { none: false } }, recommendation: 'merge', files: ['src/a.js'] }, cfg);
   assert.equal(v.merge, false);
   assert.deepEqual(v.reasons, ['Auto-merge is turned off']);
+});
+
+// ---------------------------------------------------------------- evidence: build notes and reviews
+
+const SPEC = '# Spec\n\n## Acceptance criteria\n\n- [ ] AC1: Exports rows as CSV.\n- [ ] AC2: Quotes fields.\n  More about AC2.\n\n## Plan\n\n- AC3: mentioned in the plan only.\n';
+const FILES = ['test/a.test.mjs', 'README.md', 'factory/lib/core.mjs', 'docs/guide.md'];
+const note = (...lines) => `# Build, round 1\n\n## Acceptance criteria\n${lines.join('\n')}\n`;
+const evidenceOf = (spec, text, files = FILES) => checkBuildNote({ spec, note: text, files, round: 1 });
+const rules = (r) => r.problems.map((p) => p.rule);
+const statuses = (r) => r.rows.map((x) => `${x.id}:${x.status}`);
+const criteria = (spec) => evidenceOf(spec, note()).rows.map((x) => x.id);
+const F3 = '```';
+const F4 = '````';
+
+test('evidence: a missing build note is one problem, with a missing row for each criterion', () => {
+  const r = checkBuildNote({ spec: SPEC, note: null, files: FILES, round: 3 });
+  assert.deepEqual(r.problems, [{ rule: 'build-note-missing', message: 'build-3.md is missing. Write it in the format in the builder instructions.' }]);
+  assert.deepEqual(statuses(r), ['AC1:missing', 'AC2:missing']);
+  assert.deepEqual(rules(evidenceOf('# Spec\n', null)), ['build-note-missing']);
+});
+
+test('evidence: criteria are column-0 list items of the first Acceptance criteria section outside a fence', () => {
+  for (const [spec, want] of [
+    [SPEC, ['AC1', 'AC2']],
+    ['## acceptance criteria  \n* AC1 x\n10. **AC2**: y\n- [x] AC3\n  - AC4 indented\n### Group\n- AC5: z\n# Next\n- AC6\n', ['AC1', 'AC2', 'AC3', 'AC5']],
+    [`${F3}markdown\n## Acceptance criteria\n- AC1\n- AC2\n- AC3\n${F3}\n\n## Acceptance criteria\n- AC4: a\n- AC5: b\n`, ['AC4', 'AC5']],
+    [`${F4}\n${F3}js\n~~~\n## Acceptance criteria\n- AC9\n${F3}\n${F4}\n## Acceptance criteria\n- AC1: a\n`, ['AC1']],
+    ['## Acceptance criteria\n- AC16: a\n- AC16a: b\n- ac16A: dup\n- AC17b2 no\n- ACE no\n- AC7 to AC10: grouped\n', ['AC16', 'AC16A', 'AC7']],
+  ]) assert.deepEqual(criteria(spec), want, spec);
+  assert.match(evidenceOf('## Acceptance criteria\n- AC16a: first\n- AC16A: second\n', note()).problems[0].message, /"first"/);
+});
+
+test('evidence: a spec with no criteria passes any present note', () => {
+  for (const spec of ['', '# Spec\n', '# Spec\n\n## Acceptance criteria\n\nNone: this is a spike.\n']) {
+    assert.deepEqual(evidenceOf(spec, 'anything at all\n- AC4: not met'), { problems: [], rows: [] });
+  }
+});
+
+test('evidence: a note without an Acceptance criteria section is one problem naming every criterion', () => {
+  const r = evidenceOf(SPEC, '# Build, round 1\n\n## What changed\n- AC1: met. Proven by `test/a.test.mjs`.\n');
+  assert.deepEqual(rules(r), ['criteria-section-missing']);
+  assert.match(r.problems[0].message, /Add a "## Acceptance criteria" section with one item for each of AC1, AC2\./);
+  assert.deepEqual(statuses(r), ['AC1:missing', 'AC2:missing']);
+});
+
+test('evidence: a criterion with no item is named with the first line of its text, and grouped items count once', () => {
+  const r = evidenceOf(SPEC, note('- AC1 to AC2: met. Proven by `test/a.test.mjs`.'));
+  assert.deepEqual(rules(r), ['criterion-unaccounted']);
+  assert.match(r.problems[0].message, /^AC2 .*"Quotes fields\."[^]*Give each criterion its own item; "AC7 to AC10" or "AC11, AC12" counts only for the first id\.$/);
+  assert.doesNotMatch(r.problems[0].message, /More about/);
+  const long = evidenceOf(`## Acceptance criteria\n- AC1: ${'x'.repeat(200)}\n`, note()).problems[0].message;
+  assert.ok(long.includes(`"${'x'.repeat(120)}"`));
+});
+
+test('evidence: note items are read like spec items, merged by id, and unknown ids are reported', () => {
+  const r = evidenceOf(SPEC, note('- [x] **AC1**: met. Proven by `test/a.test.mjs`.', '- AC9: met. Proven by `./README.md`.', '- A remark that is not a criterion.', '- AC2: met. Proven by `./README.md`.', '- AC2: and `docs/guide.md`.'));
+  assert.deepEqual(rules(r), ['unknown-criterion']);
+  assert.match(r.problems[0].message, /AC9.*AC1, AC2/);
+  assert.deepEqual(r.rows.map((x) => x.files), [['test/a.test.mjs'], ['README.md', 'docs/guide.md']]);
+});
+
+test('evidence: only indented lines continue an item, and an indented fence continues it to its close', () => {
+  const r = evidenceOf(SPEC, note(
+    '- AC1: met. Verified by hand:', `  ${F3}`, '  ran the export', '', 'and opened `docs/missing.md` in a spreadsheet app', `  ${F3}`,
+    '- AC2: met.', '', '  Proven by `test/a.test.mjs`.', '`test/a.test.mjs`',
+  ));
+  assert.deepEqual(rules(r), ['no-evidence']);
+  assert.deepEqual(statuses(r), ['AC1:by-hand', 'AC2:unproven']);
+  assert.deepEqual(statuses(evidenceOf(SPEC, note('- AC1: met.', '\tProven by `test/a.test.mjs`.', '- AC2: met.', '  `docs/guide.md`'))), ['AC1:proven', 'AC2:proven']);
+});
+
+test('evidence: what counts as a cited file, and whether it exists', () => {
+  for (const [span, want] of [
+    ['`test/a.test.mjs`', 'proven'], ['`./README.md`', 'proven'], ['`factory/lib/core.mjs:120`', 'proven'], ['`factory/lib/core.mjs:120:4`', 'proven'],
+    ['`factory/lib/core.mjs#L10-L20`', 'proven'], ['`factory/`', 'proven'], ['`nothing/`', 'cited-file-missing'], ['`src/missing.js`', 'cited-file-missing'],
+    ['`factory\\lib\\core.mjs`', 'no-evidence'], ['`.github/agents/*.agent.md`', 'no-evidence'], ['`https://example.com/a/b`', 'no-evidence'],
+    ['`toCsv` "exports csv" `npm test` `\\d+`', 'no-evidence'],
+  ]) {
+    const r = evidenceOf('## Acceptance criteria\n- AC1: a\n', note(`- AC1: met. Proven by ${span}.`));
+    assert.equal(r.problems[0]?.rule ?? r.rows[0].status, want, span);
+  }
+});
+
+test('evidence: every distinct missing file is reported, even beside one that exists', () => {
+  const r = evidenceOf(SPEC, note('- AC1: met. `test/a.test.mjs`, `src/x.js`, `./src/x.js:3`, `src/y.js`', '- AC2: met. `docs/guide.md`'));
+  assert.deepEqual(r.problems.map((p) => p.message.match(/`([^`]+)`/)[1]), ['src/x.js', 'src/y.js']);
+  assert.deepEqual(rules(r), ['cited-file-missing', 'cited-file-missing']);
+  assert.match(r.problems[0].message, /^AC1 .*Commit it, or cite the right path\.$/);
+  assert.deepEqual(statuses(r), ['AC1:unproven', 'AC2:proven']);
+});
+
+test('evidence: by-hand needs a how of 20 letters, and an item with nothing gets no-evidence', () => {
+  const one = (item) => evidenceOf('## Acceptance criteria\n- AC1: a\n', note(item));
+  assert.deepEqual(statuses(one('- AC1: met. Verified by hand: opened the dashboard and saw the column.')), ['AC1:by-hand']);
+  assert.equal(one('- AC1: met. VERIFIED BY HAND opened the dashboard and saw it').rows[0].byHand, 'opened the dashboard and saw it');
+  assert.deepEqual(statuses(one('- AC1: met. Verified by hand: and `docs/guide.md`, then a long account of it.')), ['AC1:proven']);
+  assert.deepEqual(rules(one('- AC1: met. Verified by hand: ok `src/x.js` and a long account of what I saw.')), ['cited-file-missing']);
+  const short = one('- AC1: met. Verified by hand.');
+  assert.deepEqual(rules(short), ['no-evidence']);
+  assert.match(short.problems[0].message, /at least 20 letters/);
+  const none = one('- AC1: met.');
+  assert.match(none.problems[0].message, /^AC1 .*Cite a committed file in backticks \(`path\/to\/file`, or `\.\/name` at the root\), or write "Verified by hand: <how>"\.$/);
+});
+
+test('evidence: an item marked not met is only that, whatever it cites', () => {
+  const r = evidenceOf(SPEC, note('- AC1: Not met. `src/x.js`', '- **AC2** - not met'));
+  assert.deepEqual(rules(r), ['criterion-not-met', 'criterion-not-met']);
+  assert.deepEqual(statuses(r), ['AC1:not-met', 'AC2:not-met']);
+});
+
+test('evidence: a byte-order mark and CRLF change nothing', () => {
+  const n = note('- AC1: met. Proven by `test/a.test.mjs`.', '- AC2: met.');
+  const crlf = (t) => `﻿${t.replace(/\n/g, '\r\n')}`;
+  assert.deepEqual(evidenceOf(crlf(SPEC), crlf(n)), evidenceOf(SPEC, n));
+});
+
+test('evidence: every problem comes back in one call, in a fixed order', () => {
+  const spec = '## Acceptance criteria\n- AC1: a\n- AC2: b\n- AC3: c\n';
+  const r = evidenceOf(spec, note('- AC9: met.', '- AC3: met. `src/b.js` `src/a.js`', '- AC2: not met', '- AC8: met.'));
+  assert.deepEqual(r.problems.map((p) => `${p.rule}:${p.message.slice(0, 3)}`), [
+    'criterion-unaccounted:AC1', 'criterion-not-met:AC2', 'cited-file-missing:AC3', 'cited-file-missing:AC3', 'unknown-criterion:AC9', 'unknown-criterion:AC8',
+  ]);
+  assert.deepEqual(statuses(r), ['AC1:missing', 'AC2:not-met', 'AC3:unproven']);
+});
+
+test('evidence: the gate file section shows a table, or says why there is none, then the problems', () => {
+  const table = renderEvidence(evidenceOf(SPEC, note('- AC1: met. Proven by `test/a.test.mjs` and `docs/guide.md`.', '- AC2: met. Verified by hand: piped a | b and', '  saw the quotes.')), 1);
+  assert.equal(table, '## Acceptance criteria evidence\n\n| Criterion | Status | Evidence |\n|---|---|---|\n| AC1 | proven | `test/a.test.mjs`, `docs/guide.md` |\n| AC2 | by-hand | by hand: piped a \\| b and saw the quotes. |');
+  const missing = renderEvidence(checkBuildNote({ spec: SPEC, note: null, files: FILES, round: 2 }), 2);
+  assert.equal(missing, '## Acceptance criteria evidence\n\nbuild-2.md is missing, so no criterion is accounted for.\n\n- build-2.md is missing. Write it in the format in the builder instructions.');
+  assert.equal(renderEvidence(evidenceOf('# Spec\n', 'note'), 1), '## Acceptance criteria evidence\n\nThe spec has no numbered acceptance criteria, so none were checked.');
+  assert.match(renderEvidence(evidenceOf(SPEC, note('- AC1: met.')), 1), /\| AC1 \| unproven \| - \|\n\| AC2 \| missing \| - \|\n\n- AC1 .*\n- AC2 /);
+});
+
+const REVIEW = '# Code review, round 1: PASS\n\n## What I checked\n- the diff and the tests\n\nRESULT: verdict=pass summary="fine"\n';
+
+test('review: the heading, the recorded verdict and "What I checked" must agree', () => {
+  assert.deepEqual(checkReview(REVIEW, 'pass'), []);
+  assert.deepEqual(checkReview(`﻿${REVIEW.replace('PASS', '**PASS** ').replace(/\n/g, '\r\n')}`, 'pass'), []);
+  assert.deepEqual(checkReview(REVIEW.replace('PASS', 'FAIL'), 'fail'), []);
+  assert.deepEqual(checkReview(REVIEW.replace(': PASS', ''), 'pass').map((p) => p.rule), ['heading-without-verdict']);
+  assert.deepEqual(checkReview(REVIEW.replace('PASS', 'BYPASS'), 'pass').map((p) => p.rule), ['heading-without-verdict']);
+  const contra = checkReview(REVIEW, 'fail');
+  assert.deepEqual(contra.map((p) => p.rule), ['verdict-contradicts-heading']);
+  assert.match(contra[0].message, /PASS.*fail/);
+  assert.deepEqual(checkReview(REVIEW.replace('- the diff and the tests\n', ''), 'pass').map((p) => p.rule), ['nothing-checked']);
+  assert.deepEqual(checkReview(`${F3}\n# Example: FAIL\n## What I checked\nx\n${F3}\n${REVIEW.replace('## What I checked', '## Notes')}`, 'pass').map((p) => p.rule), ['nothing-checked']);
+  assert.deepEqual(checkReview('no heading\n', 'fail').map((p) => p.rule), ['heading-without-verdict', 'nothing-checked']);
+  assert.deepEqual(checkReview('# Review: PASS\n', 'fail').map((p) => p.rule), ['verdict-contradicts-heading', 'nothing-checked']);
+});
+
+test('approval: a gate that ran no checks, or no gate at all, never auto-merges', () => {
+  const reason = 'The gate ran no checks, so nothing verified this build';
+  for (const lastGate of [undefined, { none: true, checks: [] }]) {
+    assert.deepEqual(decideApproval({ job: { id: 'j1', risk: 'low', lastGate }, recommendation: 'merge', files: [] }, noAudit).reasons, [reason]);
+  }
+  assert.deepEqual(decideApproval({ job: { id: 'j1', risk: 'low', lastGate: { none: false } }, recommendation: 'merge', files: [] }, noAudit), { merge: true, reasons: [] });
 });
 
 test('dependencies are read from ticket text', () => {

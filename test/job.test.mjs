@@ -11,6 +11,10 @@ const JOB = resolve(dirname(fileURLToPath(import.meta.url)), '../factory/bin/job
 
 const PR_DESCRIPTION = "## Summary\n\n### What\nPeople can now switch the app to a dark colour scheme from the settings page.\n\n### Why\nSeveral users asked for it because the bright screen is tiring to read at night.\n\n### How\nThe settings page saves the choice through a new preferences service, and the page reads it on load.\n\n## Component diagram\n\n```mermaid\nflowchart LR\n  ui[Settings page]:::changed --> api[Preferences service]:::added\n  api --> store[(User store)]:::unchanged\n```\n\n## Sequence diagram\n\n```mermaid\nsequenceDiagram\n  actor User\n  User->>Settings page: turns on dark mode\n  Settings page-->>User: page switches to dark\n```\n\n## Tests\n- Saving and reading the preference: automated tests.\n- Switching themes in the browser: checked by hand.\n";
 
+// Valid against the criteria-free `# Spec` the tests write.
+const BUILD_NOTE = '# Build, round 1\n\n## Acceptance criteria\n';
+const review = (verdict, detail) => `# Review, round 1: ${verdict.toUpperCase()}\n\n${detail}\n\n## What I checked\nThe diff.\n`;
+
 function makeRepo(config = {}) {
   const root = mkdtempSync(join(tmpdir(), 'factory-test-'));
   const g = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
@@ -38,8 +42,9 @@ function makeRepo(config = {}) {
   const state = (id) => JSON.parse(readFileSync(join(root, 'factory', 'jobs', id, 'job.json'), 'utf8'));
   const jobFile = (id, name, text) => writeFileSync(join(root, 'factory', 'jobs', id, name), text);
   const commit = (id, file, text, msg = 'work') => {
-    const wt = state(id).worktree;
+    const { worktree: wt, round } = state(id);
     jobFile(id, 'pr.md', PR_DESCRIPTION);
+    jobFile(id, `build-${round}.md`, BUILD_NOTE);
     writeFileSync(join(wt, file), text);
     execFileSync('git', ['add', '-A'], { cwd: wt });
     execFileSync('git', ['commit', '-q', '-m', msg], { cwd: wt });
@@ -50,6 +55,7 @@ function makeRepo(config = {}) {
 function toBuild(r, title, intake = ['--risk', 'low', '--surfaces', 'logic'], type = 'chore') {
   assert.equal(r.job('create', '--title', title, '--no-setup').code, 0);
   const id = JSON.parse(r.job('list', '--json').out).at(-1).id;
+  r.jobFile(id, 'intake.md', '# Intake\n');
   assert.equal(r.job('intake', id, '--decision', 'accept', '--type', type, ...intake, '--reason', 'fine').code, 0);
   if (r.state(id).stage === 'design') { r.jobFile(id, 'design.md', '# Design\n'); assert.equal(r.job('design-done', id).code, 0); }
   r.jobFile(id, 'spec.md', '# Spec\n');
@@ -65,12 +71,14 @@ function specDone(r, id, result = 'clear') {
   return r.job('grill', id, '--result', result, '--summary', 'checked');
 }
 
+// Every reviewer passes, and the approver writes its decision, so `approve` can follow.
 function passAllReviews(r, id) {
   const { round, reviewers } = r.state(id);
   for (const rv of reviewers) {
-    r.jobFile(id, `review-${round}-${rv.name}.md`, 'ok\n');
+    r.jobFile(id, `review-${round}-${rv.name}.md`, review('pass', 'ok'));
     assert.equal(r.job('verdict', id, rv.name, 'pass', '--summary', 'ok').code, 0);
   }
+  r.jobFile(id, 'decision.md', '# Decision\n');
 }
 
 // A job built, gated and reviewed, waiting for `approve`.
@@ -113,6 +121,7 @@ test('happy path: a low-risk local job is built, gated, reviewed and auto-merged
     assert.equal(lastGate.head, execFileSync('git', ['rev-parse', 'HEAD'], { cwd: r.state(id).worktree, encoding: 'utf8' }).trim());
     assert.equal(lastGate.base, r.g('rev-parse', 'main').trim());
     assert.match(readFileSync(join(r.root, 'factory', 'jobs', id, 'gate-1.md'), 'utf8'), new RegExp(`^# Gate, round 1: PASS\\n\\nChecked against main at ${lastGate.base.slice(0, 7)}\\.`));
+    assert.match(jobText(r, id, 'gate-1.md'), /The spec has no numbered acceptance criteria, so none were checked\./);
 
     passAllReviews(r, id);
     assert.equal(r.state(id).stage, 'approve');
@@ -290,8 +299,8 @@ test('a failed review sends the job back for another round', () => {
     specDone(r, id);
     r.commit(id, 'a.txt', 'v1\n');
     r.job('gate', id);
-    r.jobFile(id, 'review-1-code.md', 'unclear naming\n');
-    r.jobFile(id, 'review-1-qa.md', 'ok\n');
+    r.jobFile(id, 'review-1-code.md', review('fail', 'unclear naming'));
+    r.jobFile(id, 'review-1-qa.md', review('pass', 'ok'));
     assert.match(r.job('verdict', id, 'code', 'fail').out, /Waiting on: qa/);
     assert.match(r.job('verdict', id, 'qa', 'pass').out, /Review failed \(code\)/);
     assert.equal(r.state(id).stage, 'build');
@@ -314,6 +323,81 @@ test('a verdict is refused without the reviewer\'s written findings', () => {
     const out = r.job('verdict', id, 'code', 'pass');
     assert.equal(out.code, 1);
     assert.match(out.out, /review-1-code\.md is missing/);
+  } finally { r.cleanup(); }
+});
+
+test('the gate fails a build note that does not prove every criterion with a committed file', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Prove it');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'v1\n');
+    const gateFile = () => jobText(r, id, 'gate-1.md');
+    rmSync(join(r.root, 'factory', 'jobs', id, 'build-1.md'));
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.match(gateFile(), /The build note \(build-1\.md in .+\) does not prove every acceptance criterion\. Fix what is listed under "Acceptance criteria evidence"\./);
+    assert.match(gateFile(), /build-1\.md is missing, so no criterion is accounted for/);
+    assert.doesNotMatch(gateFile(), /## Checks/, 'the checks do not run');
+
+    r.jobFile(id, 'spec.md', '# Spec\n\n## Acceptance criteria\n- AC1: a.txt exists.\n');
+    r.jobFile(id, 'build-1.md', '## Acceptance criteria\n- AC1: met. Proven by `./b.txt`.\n');
+    writeFileSync(join(r.state(id).worktree, 'b.txt'), 'untracked\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.match(gateFile(), /AC1 cites `b\.txt`, which is not a committed file/, 'an untracked file is not evidence');
+
+    rmSync(join(r.state(id).worktree, 'b.txt'));
+    r.jobFile(id, 'build-1.md', '## Acceptance criteria\n- AC1: met. Proven by `./a.txt`.\n');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.match(gateFile(), /\| AC1 \| proven \| `a\.txt` \|/);
+  } finally { r.cleanup(); }
+});
+
+test('a verdict its review contradicts, or a review that checked nothing, is refused and changes nothing', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Contradiction');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'v1\n');
+    r.job('gate', id);
+    r.jobFile(id, 'review-1-code.md', '# Review, round 1: FAIL\n\n## What I checked\n\nRESULT: verdict=fail\n');
+    const before = jobText(r, id, 'job.json');
+    const out = r.job('verdict', id, 'code', 'pass');
+    assert.equal(out.code, 1);
+    assert.match(out.out, /heading says FAIL, but the verdict being recorded is pass/);
+    assert.match(out.out, /no "## What I checked" section with anything in it/);
+    assert.match(out.out, /Re-run the code reviewer, or record the verdict its file states\./);
+    assert.equal(jobText(r, id, 'job.json'), before);
+  } finally { r.cleanup(); }
+});
+
+test('intake and approve are refused until their agent has written its file', () => {
+  const r = makeRepo();
+  try {
+    r.job('create', '--title', 'No intake', '--no-setup');
+    const id = JSON.parse(r.job('list', '--json').out).at(-1).id;
+    let before = jobText(r, id, 'job.json');
+    const intake = r.job('intake', id, '--decision', 'accept', '--type', 'chore', '--risk', 'low', '--reason', 'fine');
+    assert.equal(intake.code, 1);
+    assert.match(intake.out, /intake\.md is missing from .+\. The intake agent must write it before the job is accepted\./);
+    assert.equal(jobText(r, id, 'job.json'), before);
+
+    const ap = toApprove(r, 'No decision', 'a.txt', 'a\n');
+    rmSync(join(r.root, 'factory', 'jobs', ap, 'decision.md'));
+    before = jobText(r, ap, 'job.json');
+    const approve = r.job('approve', ap, '--decision', 'merge', '--reason', 'ok');
+    assert.equal(approve.code, 1);
+    assert.match(approve.out, /decision\.md is missing from .+\. The approver must write it before its recommendation is recorded\./);
+    assert.equal(jobText(r, ap, 'job.json'), before);
+  } finally { r.cleanup(); }
+});
+
+test('a gate that ran no checks passes, but the job never auto-merges', () => {
+  const r = makeRepo({ checks: [] });
+  try {
+    const id = toApprove(r, 'Unchecked', 'a.txt', 'a\n');
+    assert.equal(r.state(id).lastGate.none, true);
+    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Escalated to a human/);
+    assert.match(r.state(id).blockedReason, /The gate ran no checks, so nothing verified this build/);
   } finally { r.cleanup(); }
 });
 
@@ -448,6 +532,7 @@ test('the kind of job decides the pipeline: a risky feature is designed first, a
     r.job('create', '--title', 'Add teams', '--no-setup');
     const feature = JSON.parse(r.job('list', '--json').out).at(-1).id;
     assert.equal(r.job('intake', feature, '--decision', 'accept', '--risk', 'low').code, 1, 'a type is required');
+    r.jobFile(feature, 'intake.md', '# Intake\n');
     r.job('intake', feature, '--decision', 'accept', '--type', 'feature', '--risk', 'medium', '--surfaces', 'api', '--reason', 'ok');
     assert.equal(r.state(feature).stage, 'design');
     assert.equal(r.job('design-done', feature).code, 1, 'design.md must exist');
@@ -457,6 +542,7 @@ test('the kind of job decides the pipeline: a risky feature is designed first, a
 
     r.job('create', '--title', 'Fix crash on empty list', '--no-setup');
     const bug = JSON.parse(r.job('list', '--json').out).at(-1).id;
+    r.jobFile(bug, 'intake.md', '# Intake\n');
     r.job('intake', bug, '--decision', 'accept', '--type', 'bug', '--risk', 'medium', '--surfaces', 'logic', '--reason', 'ok');
     assert.equal(r.state(bug).stage, 'spec', 'bugs skip design');
     const brief = readFileSync(join(r.root, 'factory', 'jobs', bug, 'brief.md'), 'utf8');
@@ -487,8 +573,8 @@ test('memory: mistakes are recorded, a lesson is learned, and the next job is br
     r.job('gate', first);
     r.commit(first, 'a.txt', 'v1\n');
     r.job('gate', first);
-    r.jobFile(first, 'review-1-code.md', 'duplicated a helper\n');
-    r.jobFile(first, 'review-1-qa.md', 'ok\n');
+    r.jobFile(first, 'review-1-code.md', review('fail', 'duplicated a helper'));
+    r.jobFile(first, 'review-1-qa.md', review('pass', 'ok'));
     r.job('verdict', first, 'code', 'fail', '--summary', 'duplicated the date helper');
     r.job('verdict', first, 'qa', 'pass');
     r.commit(first, 'a.txt', 'v2\n');

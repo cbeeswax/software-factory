@@ -2,15 +2,16 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, LESSON_AGENTS, decideApproval, decideBaseCheck, mergeConfig, planJob, renderBrief, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import { DEFAULT_CONFIG, LESSON_AGENTS, checkBuildNote, checkReview, decideApproval, decideBaseCheck, mergeConfig, planJob, renderBrief, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 import { tail } from '../factory/lib/checks.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
 export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, { approval: { autoMerge: true, auditRate: 0 } });
-const UNSUPPORTED = ['evidence', 'routing']; // route() never sees the diff; nothing reads build notes or reviews
+const UNSUPPORTED = ['routing']; // route() never sees the diff
 export const ROLES = LESSON_AGENTS.filter((a) => a !== 'all');
 
-const approvalRule = (reason) => (reason.startsWith('Touches protected paths') ? 'protected-path' : reason.startsWith('Risk is') ? 'risk' : 'approval-other');
+const approvalRule = (reason) => (reason.startsWith('Touches protected paths') ? 'protected-path' : reason.startsWith('Risk is') ? 'risk'
+  : reason.startsWith('The gate ran no checks') ? 'unverified-gate' : 'approval-other');
 
 /** Every signal the factory gives for one fixture: `{ probe, outcome, rule }`. A probe that throws is reported, not thrown. */
 export function evaluate(fixture, cfg = BENCH_CONFIG) {
@@ -18,7 +19,14 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
   try {
     for (const f of scanDiff(fixture.diff, fixture.nameStatus, cfg).findings) signals.push({ probe: 'gate', outcome: f.blocking ? 'block' : 'flag', rule: f.rule });
     const files = fixture.nameStatus.split(/\r?\n/).filter(Boolean).map((row) => row.split('\t').at(-1));
-    const job = { id: 'bench', title: 'bench', ...fixture.job, plan: { autoMerge: true } };
+    const evidence = [];
+    if (fixture.spec !== undefined || fixture.build !== undefined) {
+      evidence.push(...checkBuildNote({ spec: fixture.spec ?? '', note: fixture.build ?? null, files: fixture.files ?? files, round: 1 }).problems);
+    }
+    for (const r of fixture.reviews ?? []) evidence.push(...checkReview(r.text, r.verdict));
+    for (const p of evidence) signals.push({ probe: 'evidence', outcome: 'block', rule: p.rule });
+    // A fixture without a gate record is about something else, so its gate counts as one that ran checks.
+    const job = { id: 'bench', title: 'bench', ...fixture.job, lastGate: fixture.gate ?? { none: false, checks: [] }, plan: { autoMerge: true } };
     for (const r of decideApproval({ job, recommendation: 'merge', files }, cfg).reasons) signals.push({ probe: 'approval', outcome: 'human', rule: approvalRule(r) });
     if (fixture.base) {
       const d = decideBaseCheck(fixture.base, { round: 1, ...job }, cfg);

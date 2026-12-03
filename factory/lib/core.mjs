@@ -253,6 +253,7 @@ export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAUL
   if (a.escalateRisk.includes(job.risk)) reasons.push(`Risk is ${job.risk}`);
   const touched = files.filter((f) => matchesAny(f, a.escalatePaths));
   if (touched.length) reasons.push(`Touches protected paths: ${touched.slice(0, 5).join(', ')}`);
+  if (!job.lastGate || job.lastGate.none) reasons.push('The gate ran no checks, so nothing verified this build');
   if (!reasons.length && a.auditRate > 0 && hashFraction(job.id) < a.auditRate) {
     reasons.push(`Spot-check audit (${Math.round(a.auditRate * 100)}% of auto-mergeable jobs get a human look)`);
   }
@@ -623,6 +624,170 @@ export function finishPrDescription(text) {
     })
     .replace(new RegExp(`(\\n\\n${DIAGRAM_LEGEND.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})+`, 'g'), `\n\n${DIAGRAM_LEGEND}`);
   return `${t.slice(0, start)}${section.trimEnd()}\n\n${t.slice(end)}`;
+}
+
+// ---------------------------------------------------------------- evidence: build notes and reviews
+
+const normalise = (text) => String(text ?? '').replace(/^﻿/, '').replace(/\r\n/g, '\n');
+
+/**
+ * Each line, with whether it is inside a fenced code block (opening and closing lines included).
+ * A fence closes by CommonMark's rule: the same character, at least as long as the opener, nothing after it.
+ * `anyIndent` lets a fence open at any indentation, as it may inside a build-note item.
+ */
+function fenced(text, anyIndent = false) {
+  const opener = anyIndent ? /^[ \t]*(`{3,}|~{3,})/ : /^ {0,3}(`{3,}|~{3,})/;
+  let open = null;
+  return normalise(text).split('\n').map((line) => {
+    if (open) {
+      const close = line.match(/^[ \t]*(`{3,}|~{3,}) *$/);
+      if (close && close[1][0] === open[0] && close[1].length >= open.length) open = null;
+      return { line, inFence: true, opens: false };
+    }
+    const m = line.match(opener);
+    if (m) open = m[1];
+    return { line, inFence: Boolean(m), opens: Boolean(m) };
+  });
+}
+
+/** The lines of the first `## <name>` heading outside a fence, up to the next `#` or `##` heading outside one. Null when absent. */
+function sectionLines(lines, name) {
+  const start = lines.findIndex((l) => !l.inFence && new RegExp(`^## ${name}\\s*$`, 'i').test(l.line));
+  if (start < 0) return null;
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((l) => !l.inFence && /^#{1,2} /.test(l.line));
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+// A column-0 list item that starts with a criterion id, after an optional checkbox and bold marker.
+const CRITERION_ITEM = /^(?:[-*]|\d+\.) +(?:\[[ xX]\] *)?(?:\*\*)?(AC\d+[a-z]?)(?![A-Za-z0-9])/i;
+const LIST_ITEM = /^(?:[-*]|\d+\.) /;
+const INDENTED = /^(?: {2,}|\t)/;
+const afterId = (text) => text.replace(/^[\s:.*-]+/, '');
+const letters = (text) => (text.match(/[A-Za-z]/g) || []).length;
+
+/** The spec's criteria, in order: id to the first line of its text. */
+function specCriteria(spec) {
+  const criteria = new Map();
+  for (const { line, inFence } of sectionLines(fenced(spec), 'Acceptance criteria') || []) {
+    const m = !inFence && line.match(CRITERION_ITEM);
+    if (m && !criteria.has(m[1].toUpperCase())) criteria.set(m[1].toUpperCase(), afterId(line.slice(m[0].length)));
+  }
+  return criteria;
+}
+
+/** The note's criterion items: `{ id, text }`, text after the id. Code inside an item's fence keeps its words but loses its backticks. */
+function noteItems(lines) {
+  const items = [];
+  let item = null;
+  let inItemFence = false;
+  for (const { line, inFence, opens } of lines) {
+    if (inItemFence && inFence && !opens) { item.text += `\n${line.replace(/`/g, ' ')}`; continue; }
+    inItemFence = false;
+    if (item && opens && INDENTED.test(line)) { inItemFence = true; item.text += `\n${line.replace(/`/g, ' ')}`; continue; }
+    const m = !inFence && line.match(CRITERION_ITEM);
+    if (m) items.push(item = { id: m[1].toUpperCase(), text: line.slice(m[0].length) });
+    else if (item && !inFence && !LIST_ITEM.test(line) && INDENTED.test(line) && line.trim()) item.text += `\n${line}`;
+    else item = null;
+  }
+  return items;
+}
+
+/** A backticked span read as a committed file's path, or null when it is not a citation. */
+function citedPath(span) {
+  if (/\s/.test(span) || !span.includes('/') || /^[a-z][a-z0-9+.-]*:\/\//.test(span) || /[*?{[]/.test(span)) return null;
+  return span.replace(/^\.\//, '').replace(/\\/g, '/').replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, '');
+}
+
+/** What one criterion's items prove: cited paths, the by-hand how, and whether it is marked not met. */
+function itemEvidence(items) {
+  const cites = [];
+  let how = null;
+  let shortHow = false;
+  for (const { text } of items) {
+    const spans = [...text.matchAll(/`([^`]+)`/g)].map((m) => ({ at: m.index, path: citedPath(m[1]) })).filter((s) => s.path !== null);
+    for (const s of spans) if (!cites.includes(s.path)) cites.push(s.path);
+    const phrase = /verified by hand:?/i.exec(text);
+    if (!phrase) continue;
+    const from = phrase.index + phrase[0].length;
+    const next = spans.find((s) => s.at >= from);
+    const candidate = text.slice(from, next ? next.at : undefined).replace(/\s+/g, ' ').trim();
+    if (letters(candidate) >= 20) how = how ?? candidate;
+    else shortHow = true;
+  }
+  return { cites, how, shortHow, notMet: items.some((i) => /^not met/i.test(afterId(i.text))) };
+}
+
+const CITE_HOW = 'Cite a committed file in backticks (`path/to/file`, or `./name` at the root), or write "Verified by hand: <how>".';
+
+/**
+ * Does the builder's note account for every acceptance criterion with evidence that exists?
+ * spec: spec.md text ('' if absent). note: build-<round>.md text, or null when missing.
+ * files: the branch's committed files, repository-relative with forward slashes. round: used in messages.
+ */
+export function checkBuildNote({ spec, note, files = [], round }) {
+  const criteria = specCriteria(spec);
+  const ids = [...criteria.keys()];
+  const missingRows = () => ids.map((id) => ({ id, text: criteria.get(id), status: 'missing', files: [], byHand: null }));
+  if (note === null || note === undefined) {
+    return { problems: [{ rule: 'build-note-missing', message: `build-${round}.md is missing. Write it in the format in the builder instructions.` }], rows: missingRows() };
+  }
+  if (!ids.length) return { problems: [], rows: [] };
+  const section = sectionLines(fenced(note, true), 'Acceptance criteria');
+  if (!section) {
+    return { problems: [{ rule: 'criteria-section-missing', message: `build-${round}.md has no "## Acceptance criteria" section. Add a "## Acceptance criteria" section with one item for each of ${ids.join(', ')}.` }], rows: missingRows() };
+  }
+  const items = noteItems(section);
+  const have = new Set(files);
+  const exists = (path) => (path.endsWith('/') ? files.some((f) => f.startsWith(path)) : have.has(path));
+  const problems = [];
+  const rows = ids.map((id) => {
+    const text = criteria.get(id);
+    const mine = items.filter((i) => i.id === id);
+    if (!mine.length) {
+      problems.push({ rule: 'criterion-unaccounted', message: `${id} has no item in the build note. The spec says: "${text.slice(0, 120)}" Give each criterion its own item; "AC7 to AC10" or "AC11, AC12" counts only for the first id.` });
+      return { id, text, status: 'missing', files: [], byHand: null };
+    }
+    const { cites, how, shortHow, notMet } = itemEvidence(mine);
+    if (notMet) {
+      problems.push({ rule: 'criterion-not-met', message: `${id} is marked not met. Meet it and cite its evidence; the gate does not pass a criterion that is not met.` });
+      return { id, text, status: 'not-met', files: cites, byHand: how };
+    }
+    const absent = cites.filter((p) => !exists(p));
+    for (const p of absent) problems.push({ rule: 'cited-file-missing', message: `${id} cites \`${p}\`, which is not a committed file. Commit it, or cite the right path.` });
+    const none = !cites.length && !how;
+    if (none) problems.push({ rule: 'no-evidence', message: `${id} has no evidence${shortHow ? ': its "Verified by hand" how needs at least 20 letters' : ''}. ${CITE_HOW}` });
+    return { id, text, status: absent.length || none ? 'unproven' : cites.length ? 'proven' : 'by-hand', files: cites, byHand: how };
+  });
+  for (const id of new Set(items.map((i) => i.id))) {
+    if (!criteria.has(id)) problems.push({ rule: 'unknown-criterion', message: `${id} in the build note is not a criterion in the spec. The spec's criteria are ${ids.join(', ')}.` });
+  }
+  return { problems, rows };
+}
+
+/** The "## Acceptance criteria evidence" section of gate-<round>.md. */
+export function renderEvidence({ problems, rows }, round) {
+  const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+  const evidence = (r) => (r.files.length ? r.files.map((f) => `\`${f}\``).join(', ') : r.byHand ? `by hand: ${r.byHand}` : '-');
+  const body = problems.some((p) => p.rule === 'build-note-missing') ? [`build-${round}.md is missing, so no criterion is accounted for.`]
+    : rows.length ? ['| Criterion | Status | Evidence |\n|---|---|---|', ...rows.map((r) => `| ${cell(r.id)} | ${r.status} | ${cell(evidence(r))} |`)]
+      : ['The spec has no numbered acceptance criteria, so none were checked.'];
+  return ['## Acceptance criteria evidence', '', body.join('\n'), ...(problems.length ? ['', problems.map((p) => `- ${p.message}`).join('\n')] : [])].join('\n');
+}
+
+/** What is wrong with recording `verdict` ('pass' or 'fail') for this review file. Empty means it may be recorded. */
+export function checkReview(text, verdict) {
+  const lines = fenced(text);
+  const problems = [];
+  const heading = lines.find((l) => !l.inFence && l.line.startsWith('# '));
+  const word = heading?.line.replace(/[\s*]+$/, '').match(/\b(PASS|FAIL)$/i)?.[1].toLowerCase();
+  if (!word) problems.push({ rule: 'heading-without-verdict', message: 'The review\'s first "# " heading must end in PASS or FAIL.' });
+  else if (word !== verdict) problems.push({ rule: 'verdict-contradicts-heading', message: `The review's heading says ${word.toUpperCase()}, but the verdict being recorded is ${verdict}.` });
+  const checked = sectionLines(lines, 'What I checked');
+  if (!checked || !checked.some((l) => !l.line.startsWith('RESULT:') && /[A-Za-z]/.test(l.line))) {
+    problems.push({ rule: 'nothing-checked', message: 'The review has no "## What I checked" section with anything in it. Say what was read and run.' });
+  }
+  return problems;
 }
 
 // ---------------------------------------------------------------- tickets, dependencies and the tracker
