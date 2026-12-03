@@ -1,0 +1,46 @@
+// The one seam between the benchmark and the factory: the only file under bench/ that imports factory code.
+// When a later change adds a detection, wire it in here; cases and scoring stay as they are.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DEFAULT_CONFIG, LESSON_AGENTS, decideApproval, mergeConfig, planJob, renderBrief, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import { tail } from '../factory/lib/checks.mjs';
+
+/** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
+export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, { approval: { autoMerge: true, auditRate: 0 } });
+const UNSUPPORTED = ['evidence', 'routing']; // route() never sees the diff; nothing reads build notes or reviews
+export const ROLES = LESSON_AGENTS.filter((a) => a !== 'all');
+
+const approvalRule = (reason) => (reason.startsWith('Touches protected paths') ? 'protected-path' : reason.startsWith('Risk is') ? 'risk' : 'approval-other');
+
+/** Every signal the factory gives for one fixture: `{ probe, outcome, rule }`. A probe that throws is reported, not thrown. */
+export function evaluate(fixture, cfg = BENCH_CONFIG) {
+  const signals = [];
+  try {
+    for (const f of scanDiff(fixture.diff, fixture.nameStatus, cfg).findings) signals.push({ probe: 'gate', outcome: f.blocking ? 'block' : 'flag', rule: f.rule });
+    const files = fixture.nameStatus.split(/\r?\n/).filter(Boolean).map((row) => row.split('\t').at(-1));
+    const job = { id: 'bench', title: 'bench', ...fixture.job, plan: { autoMerge: true } };
+    for (const r of decideApproval({ job, recommendation: 'merge', files }, cfg).reasons) signals.push({ probe: 'approval', outcome: 'human', rule: approvalRule(r) });
+  } catch (err) {
+    return { signals, unsupported: [...UNSUPPORTED], error: err.message };
+  }
+  return { signals, unsupported: [...UNSUPPORTED] };
+}
+
+/** The brief an agent in `role` reads. Today every role gets the same one. */
+export function briefFor(job, lessons, role, cfg = BENCH_CONFIG) {
+  return renderBrief({ ...job, plan: planJob(job, cfg) }, lessons, cfg);
+}
+
+/** What a round-2 reviewer is told to read. Today: the whole diff. */
+export const reviewerReading = ({ wholeDiff }) => wholeDiff;
+
+/** What of a check's output reaches the gate file. */
+export const gateOutput = (checkOutput) => tail(checkOutput);
+
+/** This repository's own config, read from `root` (a worktree, not necessarily the main checkout). */
+export function repoConfig(root) {
+  return mergeConfig(DEFAULT_CONFIG, JSON.parse(readFileSync(join(root, 'factory', 'factory.config.json'), 'utf8')));
+}
+
+export const scanCommit = (diff, nameStatus, cfg) => scanDiff(diff, nameStatus, cfg).findings.map((f) => f.rule);
+export const secretsIn = (text) => scanSecrets(text).map((h) => h.rule);

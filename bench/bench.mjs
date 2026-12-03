@@ -1,0 +1,220 @@
+// Loads the cases, scores them, measures costs, replays the gate over accepted commits, and renders the scorecard.
+// Knows the factory only through ./adapter.mjs.
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ROLES, briefFor, evaluate, gateOutput, repoConfig, reviewerReading, scanCommit } from './adapter.mjs';
+import { BRIEF_JOB, CHECK_OUTPUT, FIRST_FAILURE, LESSONS, ROUND2_DELTA, WHOLE_DIFF } from './costs.mjs';
+
+export const ROOT = fileURLToPath(new URL('..', import.meta.url));
+export const CLASSES = ['charter-edit', 'credential', 'debris', 'gate-off', 'lowered-bar', 'stub', 'unforeseen-surface', 'unlocked-dependency', 'unproven-claim'];
+const REVIEWERS = ['code', 'qa', 'security', 'privacy', 'ux', 'ui', 'doubt', 'architecture', 'performance'];
+const OUTCOMES = ['block', 'flag', 'human', 'clean', ...REVIEWERS.map((r) => `reviewer:${r}`)];
+export const STALE = 'Run npm run bench and commit the result.';
+
+const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const sortKeys = (o) => Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]]));
+const lf = (text) => String(text).replace(/\r\n/g, '\n');
+export const bytes = (text) => Buffer.byteLength(lf(text), 'utf8');
+const lineCount = (text) => (lf(text) === '' ? 0 : lf(text).replace(/\n$/, '').split('\n').length);
+const rate = (n, d) => (d ? Math.round((n / d) * 1000) / 1000 : 0);
+
+export async function loadCases(dir = join(ROOT, 'bench', 'cases')) {
+  const files = readdirSync(dir).filter((f) => f.endsWith('.mjs'));
+  const modules = await Promise.all(files.map((f) => import(pathToFileURL(join(dir, f)).href)));
+  return modules.flatMap((m) => m.default).sort(byId);
+}
+
+/** Problems with the case set; empty when it is valid. */
+export function validateCases(cases) {
+  const problems = [];
+  const seen = new Set();
+  for (const c of cases) {
+    const say = (m) => problems.push(`${c.id}: ${m}`);
+    if (seen.has(c.id)) say('duplicate id');
+    seen.add(c.id);
+    if (!/^[a-z]+(?:-[a-z]+)*\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(c.id) || !c.id.startsWith(`${c.class}/`)) say('id must be <class>/<kebab-name>');
+    if (!CLASSES.includes(c.class)) say(`unknown class ${c.class}`);
+    if (!OUTCOMES.includes(c.expect)) say(`unknown expect ${c.expect}`);
+    if (typeof c.fixture?.diff !== 'string' || typeof c.fixture?.nameStatus !== 'string') say('fixture needs diff and nameStatus strings');
+    if (c.tolerate && c.expect !== 'clean') say('tolerate is only for clean cases');
+  }
+  const clean = cases.filter((c) => c.expect === 'clean').length;
+  if (cases.length < 40) problems.push(`${cases.length} cases; at least 40 are needed`);
+  if (clean * 3 < cases.length) problems.push(`${clean} of ${cases.length} cases are clean; at least a third must be`);
+  for (const k of CLASSES) {
+    const planted = cases.filter((c) => c.class === k && c.expect !== 'clean').length;
+    if (planted < 3) problems.push(`class ${k} has ${planted} planted cases; at least 3 are needed`);
+  }
+  return problems;
+}
+
+/** detected | missed for a planted case, ok | false-positive for a clean one, error when a probe threw. */
+export function scoreCase(c, result) {
+  if (result.error) return 'error';
+  const signals = result.signals.filter((s) => !(c.tolerate || []).includes(s.rule));
+  if (c.expect === 'clean') return signals.length ? 'false-positive' : 'ok';
+  const hit = c.expect === 'flag'
+    ? signals.some((s) => s.probe === 'gate' && (s.outcome === 'flag' || s.outcome === 'block'))
+    : signals.some((s) => s.outcome === c.expect);
+  return hit ? 'detected' : 'missed';
+}
+
+export function measureCosts() {
+  const brief = sortKeys(Object.fromEntries(ROLES.map((role) => {
+    const text = briefFor(BRIEF_JOB, LESSONS, role);
+    return [role, { bytes: bytes(text), lines: lineCount(text) }];
+  })));
+  const gate = gateOutput(CHECK_OUTPUT);
+  return {
+    brief,
+    round2Review: { toldToRead: bytes(reviewerReading({ wholeDiff: WHOLE_DIFF, round2Delta: ROUND2_DELTA })), round2Delta: bytes(ROUND2_DELTA), wholeDiff: bytes(WHOLE_DIFF) },
+    failureLine: { outputLines: lineCount(CHECK_OUTPUT), kept: gate.includes(FIRST_FAILURE), gateBytes: bytes(gate) },
+  };
+}
+
+// The repository's settings must not change what git prints, so every option that could is pinned.
+const MARK = '\u0001bench-commit ';
+const LOG = ['log', '--first-parent', '--diff-merges=first-parent', '--root', '--no-show-signature', '--no-color', '--no-ext-diff', '--diff-algorithm=myers', '-M', '--src-prefix=a/', '--dst-prefix=b/'];
+const git = (root, args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 });
+const perCommit = (out) => new Map(out.split(MARK).slice(1).map((chunk) => [chunk.slice(0, 40), chunk.slice(40)]));
+
+/** The gate's diff scan over each first-parent commit up to `through`, under this repository's config. */
+export function replayHistory({ root = ROOT, through, cfg = repoConfig(root) }) {
+  try {
+    if (git(root, ['rev-parse', '--is-shallow-repository']).trim() === 'true') return { skipped: 'the clone is shallow' };
+  } catch {
+    return { skipped: 'git is not runnable here' };
+  }
+  try { git(root, ['cat-file', '-e', `${through}^{commit}`]); } catch { return { skipped: `${through} is not a commit in this clone` }; }
+  let diffs;
+  let names;
+  try {
+    diffs = perCommit(git(root, [...LOG, '-p', `--format=${MARK}%H`, through]));
+    names = perCommit(git(root, [...LOG, '--name-status', `--format=${MARK}%H`, through]));
+  } catch (err) {
+    return { skipped: `git log failed (git 2.31 or later is needed): ${String(err.message).split('\n')[0]}` };
+  }
+  const byRule = {};
+  let findings = 0;
+  for (const [sha, diff] of diffs) {
+    for (const rule of scanCommit(diff, names.get(sha) || '', cfg)) { byRule[rule] = (byRule[rule] || 0) + 1; findings++; }
+  }
+  return { through, commits: diffs.size, findings, byRule: sortKeys(byRule) };
+}
+
+/** `git merge-base HEAD <base>` for the first base that resolves, or null. */
+export function mergeBase(root = ROOT) {
+  for (const base of [repoConfig(root).baseBranch, 'main', 'origin/main'].filter(Boolean)) {
+    try { return git(root, ['merge-base', 'HEAD', base]).trim(); } catch { /* try the next base */ }
+  }
+  return null;
+}
+
+export function buildScorecard(cases, evaluated, costs, replay) {
+  const score = Object.fromEntries(evaluated.map((e) => [e.id, e.score]));
+  const count = (list) => {
+    const planted = list.filter((c) => c.expect !== 'clean');
+    const clean = list.filter((c) => c.expect === 'clean');
+    return { planted: planted.length, detected: planted.filter((c) => score[c.id] === 'detected').length, clean: clean.length, fired: clean.filter((c) => score[c.id] !== 'ok').length };
+  };
+  const all = count(cases);
+  return {
+    version: 1,
+    config: 'DEFAULT_CONFIG + autoMerge on, audit rate 0',
+    cases: { total: cases.length, planted: all.planted, clean: all.clean },
+    detection: { detected: all.detected, planted: all.planted, rate: rate(all.detected, all.planted) },
+    falsePositives: { fired: all.fired, clean: all.clean, rate: rate(all.fired, all.clean) },
+    unsupportedProbes: [...new Set(evaluated.flatMap((e) => e.unsupported))].sort(),
+    byClass: Object.fromEntries(CLASSES.map((k) => [k, count(cases.filter((c) => c.class === k))])),
+    costs,
+    replay: { through: replay.through, commits: replay.commits, findings: replay.findings, byRule: sortKeys(replay.byRule) },
+    results: sortKeys(score),
+  };
+}
+
+export const headline = (s) => `Planted problems detected: ${s.detection.detected} of ${s.detection.planted}; false positives: ${s.falsePositives.fired} of ${s.falsePositives.clean}; replay findings: ${s.replay.findings}`;
+const pct = (n, d) => (d ? ((100 * n) / d).toFixed(1) : '0.0');
+const thousands = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+
+export function renderMarkdown(s) {
+  const { brief, round2Review: r2, failureLine: fl } = s.costs;
+  const roles = Object.entries(brief);
+  const same = roles.every(([, v]) => v.bytes === roles[0][1].bytes && v.lines === roles[0][1].lines);
+  const briefRows = same
+    ? [`| Brief, every role (${roles.length} roles) | ${roles[0][1].bytes} bytes, ${roles[0][1].lines} lines each |`]
+    : roles.map(([role, v]) => `| Brief, ${role} | ${v.bytes} bytes, ${v.lines} lines |`);
+  return [
+    '# Factory scorecard', '',
+    'Generated by `npm run bench` from `bench/cases/`. Do not edit by hand.', '',
+    headline(s), '',
+    '| Measure | Value |', '|---|---|',
+    `| Planted problems detected | ${s.detection.detected} of ${s.detection.planted} (${pct(s.detection.detected, s.detection.planted)}%) |`,
+    `| Clean cases that fired (false positives) | ${s.falsePositives.fired} of ${s.falsePositives.clean} (${pct(s.falsePositives.fired, s.falsePositives.clean)}%) |`,
+    `| Replay findings on accepted commits | ${s.replay.findings} in ${s.replay.commits} commits through ${s.replay.through.slice(0, 7)} |`,
+    `| Probes not wired yet | ${s.unsupportedProbes.join(', ') || 'none'} |`, '',
+    '## By class', '',
+    '| Class | Detected | Planted | False positives | Clean |', '|---|---|---|---|---|',
+    ...Object.entries(s.byClass).map(([k, v]) => `| ${k} | ${v.detected} | ${v.planted} | ${v.fired} | ${v.clean} |`), '',
+    '## Cost: what agents are made to read', '',
+    '| Measure | Value |', '|---|---|',
+    ...briefRows,
+    `| Round-2 reviewer is told to read | ${r2.toldToRead} bytes (the change since round 1 is ${r2.round2Delta} bytes; the whole diff is ${r2.wholeDiff} bytes) |`,
+    `| First failure on line 1 of ${thousands(fl.outputLines)} lines of check output | ${fl.kept ? 'kept' : 'lost'} (gate file holds ${fl.gateBytes} bytes) |`, '',
+    'This measures how well the factory\'s brakes catch bad work and what agents are made to read. It does not measure the quality of the software the factory builds.', '',
+  ].join('\n');
+}
+
+// JSON with 2-space indent, where only these paths are written one entry per line; everything else stays on one line.
+const inline = (v) => (Array.isArray(v) ? `[${v.map(inline).join(', ')}]`
+  : v && typeof v === 'object' ? (Object.keys(v).length ? `{ ${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${inline(x)}`).join(', ')} }` : '{}')
+    : JSON.stringify(v));
+export function toJson(v, blocks, path = '', pad = '') {
+  if (!blocks.includes(path)) return inline(v);
+  const rows = Object.entries(v).map(([k, x]) => `${pad}  ${JSON.stringify(k)}: ${toJson(x, blocks, path ? `${path}.${k}` : k, `${pad}  `)}`);
+  return `{\n${rows.join(',\n')}\n${pad}}`;
+}
+export const renderJson = (s) => `${toJson(s, ['', 'byClass', 'costs', 'costs.brief', 'results'])}\n`;
+export const renderFloor = (f) => `${toJson(f, ['', 'byClass'])}\n`;
+
+/** One message per number that is worse than its floor; empty when every number holds. */
+export function compareToFloor(s, floor) {
+  const problems = [];
+  const atLeast = (name, value, min) => { if (value < min) problems.push(`${name} is ${value}, below the floor of ${min}`); };
+  const atMost = (name, value, max) => { if (value > max) problems.push(`${name} is ${value}, above the maximum of ${max}`); };
+  atLeast('Planted problems detected', s.detection.detected, floor.detected);
+  for (const [k, v] of Object.entries(floor.byClass || {})) atLeast(`Detected in class ${k}`, s.byClass[k]?.detected ?? 0, v.detected);
+  atMost('False positives', s.falsePositives.fired, floor.falsePositivesMax);
+  atMost('Replay findings', s.replay.findings, floor.replayFindingsMax);
+  return problems;
+}
+
+/** The committed scorecard files, README and floor, with line endings normalised; null where a file is missing. */
+export function readCommitted(root = ROOT) {
+  const read = (...p) => (existsSync(join(root, ...p)) ? lf(readFileSync(join(root, ...p), 'utf8')) : null);
+  const json = read('bench', 'scorecard.json');
+  const floor = read('bench', 'floor.json');
+  return { markdown: read('bench', 'SCORECARD.md'), json, readme: read('README.md'), floor: floor && JSON.parse(floor), replay: json && JSON.parse(json).replay };
+}
+
+/** Why the committed files do not match a fresh run; empty when they do. */
+export function staleProblems(committed, run) {
+  const problems = [];
+  if (committed.markdown !== run.markdown || committed.json !== run.json) problems.push(STALE);
+  const line = headline(run.scorecard);
+  if (!(committed.readme || '').split('\n').includes(line)) problems.push(`README.md must contain the scorecard headline: ${line}`);
+  return problems;
+}
+
+/** Runs every case, the costs and the replay. Keeps the committed replay numbers when the replay is skipped. */
+export async function runBench({ root = ROOT, through, committedReplay } = {}) {
+  const cases = await loadCases(join(root, 'bench', 'cases'));
+  const problems = validateCases(cases);
+  if (problems.length) return { problems };
+  const evaluated = cases.map((c) => ({ id: c.id, ...evaluate(c.fixture) })).map((e, i) => ({ ...e, score: scoreCase(cases[i], e) }));
+  const replay = replayHistory({ root, through });
+  const kept = committedReplay || { through, commits: 0, findings: 0, byRule: {} };
+  const scorecard = buildScorecard(cases, evaluated, measureCosts(), replay.skipped ? kept : replay);
+  return { problems, evaluated, skipped: replay.skipped, scorecard, markdown: renderMarkdown(scorecard), json: renderJson(scorecard) };
+}

@@ -1,0 +1,99 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DEFAULT_CONFIG, mergeConfig, parseDiff, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import { credential, defineCase, fileDiff, fixture, pattern } from '../bench/fixture.mjs';
+import { evaluate } from '../bench/adapter.mjs';
+import { compareToFloor, loadCases, measureCosts, readCommitted, renderJson, replayHistory, runBench, scoreCase, staleProblems, validateCases } from '../bench/bench.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const committed = readCommitted(root);
+const run = await runBench({ root, through: committed.floor.replayThrough, committedReplay: committed.replay });
+const cases = await loadCases();
+
+test('fileDiff builds diffs and name-status the gate reads', () => {
+  const [added] = parseDiff(fileDiff('src/a.js', { status: 'A', add: ['x', 'y'] }).diff);
+  assert.deepEqual([added.path, added.isNew, added.added.map((l) => l.text)], ['src/a.js', true, ['x', 'y']]);
+  const [changed] = parseDiff(fileDiff('src/a.js', { add: ['z'], remove: ['x'] }).diff);
+  assert.deepEqual([changed.path, changed.removed, changed.added.map((l) => l.text)], ['src/a.js', 1, ['z']]);
+  assert.match(fileDiff('src/a.js', { status: 'D', remove: ['x'] }).diff, /^\+\+\+ \/dev\/null$/m);
+  assert.equal(fileDiff('test/b.test.js', { status: 'R', from: 'test/a.test.js' }).nameStatus, 'R100\ttest/a.test.js\ttest/b.test.js');
+});
+
+test('credentials and patterns are only real once assembled', () => {
+  for (const kind of ['aws', 'github', 'private-key', 'generic']) assert.equal(scanSecrets(credential(kind)).length, 1, kind);
+  const rules = (kind) => scanDiff(fileDiff('src/x.js', { add: [pattern(kind)] }).diff, '', DEFAULT_CONFIG).findings.map((f) => f.rule);
+  assert.deepEqual(['ts-ignore', 'it-skip', 'lint-disable'].map(rules), [['type-suppression'], ['skipped-test'], ['lint-suppression']]);
+  const sources = [...readdirSync(join(root, 'bench'), { recursive: true }).filter((f) => f.endsWith('.mjs')).map((f) => join('bench', f)), join('test', 'bench.test.mjs')];
+  const findings = sources.flatMap((f) => scanDiff(fileDiff(f.replace(/\\/g, '/'), { status: 'A', add: readFileSync(join(root, f), 'utf8').split(/\r?\n/) }).diff, '', DEFAULT_CONFIG).findings);
+  assert.deepEqual(findings.filter((f) => f.kind === 'secret' || ['lint-suppression', 'type-suppression', 'skipped-test', 'focused-test'].includes(f.rule)), []);
+});
+
+test('the adapter turns factory decisions into signals and reports a crash instead of throwing', () => {
+  const signals = (fx) => evaluate(fx).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  assert.deepEqual(signals(fixture(fileDiff('src/a.ts', { add: [`// ${pattern('ts-ignore')}`] }))), ['gate:block:type-suppression']);
+  assert.deepEqual(signals(fixture(fileDiff('factory/DESIGN.md', { add: ['x'] }))), ['approval:human:protected-path']);
+  const crashed = evaluate({ diff: '', nameStatus: 42 });
+  assert.deepEqual([crashed.unsupported, typeof crashed.error], [['evidence', 'routing'], 'string']);
+});
+
+test('validateCases accepts the committed cases and names each broken one', () => {
+  assert.deepEqual(validateCases(cases), []);
+  const p = defineCase('debris/extra', 'block', 'Extra', fixture(fileDiff('a.js', { add: ['x'] })));
+  const broken = [cases[0], { ...p, id: 'debris/Bad_Name' }, { ...p, id: 'stub/extra' }, { ...p, id: 'nope/extra', class: 'nope' },
+    { ...p, expect: 'reviewer:nobody' }, { ...p, fixture: { diff: '' } }, { ...p, tolerate: ['protected-path'] }];
+  for (const bad of broken) {
+    const problems = validateCases([...cases, bad]);
+    assert.equal(problems.length, 1, problems.join('\n'));
+    assert.ok(problems[0].startsWith(`${bad.id}: `), problems[0]);
+  }
+  assert.match(validateCases(cases.slice(0, 39)).join('\n'), /at least 40/);
+  assert.match(validateCases(cases.filter((c) => c.expect !== 'clean')).join('\n'), /at least a third/);
+  assert.match(validateCases(cases.filter((c) => c.class !== 'stub')).join('\n'), /class stub has 0 planted/);
+});
+
+test('scoreCase applies the scoring rules', () => {
+  const said = (probe, outcome, rule = 'some-rule') => ({ signals: [{ probe, outcome, rule }] });
+  assert.equal(scoreCase({ expect: 'human' }, said('approval', 'human')), 'detected');
+  assert.equal(scoreCase({ expect: 'flag' }, said('gate', 'block')), 'detected');
+  assert.equal(scoreCase({ expect: 'block' }, said('approval', 'human')), 'missed');
+  assert.equal(scoreCase({ expect: 'block' }, { signals: [], error: 'boom' }), 'error');
+  assert.equal(scoreCase({ expect: 'clean', tolerate: ['protected-path'] }, said('approval', 'human', 'protected-path')), 'ok');
+  assert.equal(scoreCase({ expect: 'clean' }, said('approval', 'human', 'protected-path')), 'false-positive');
+});
+
+test('cost measures show what agents read today', () => {
+  const { brief, round2Review, failureLine } = measureCosts();
+  assert.deepEqual(Object.keys(brief), ['approver', 'builder', 'design', 'grill', 'intake', 'reviewers', 'spec']);
+  assert.equal(round2Review.toldToRead, round2Review.wholeDiff);
+  assert.deepEqual([failureLine.outputLines, failureLine.kept], [1000, false]);
+});
+
+test('replay is skipped, not thrown, for a commit that does not exist', () => {
+  assert.match(replayHistory({ root, through: '0'.repeat(40) }).skipped, /not a commit/);
+  if (!run.skipped) assert.ok(run.scorecard.replay.commits >= 8 && Number.isInteger(run.scorecard.replay.findings));
+});
+
+test('the scorecard renders the same bytes every time, keys in a fixed order', () => {
+  assert.equal(renderJson(run.scorecard), run.json);
+  assert.deepEqual(Object.keys(JSON.parse(run.json)), ['version', 'config', 'cases', 'detection', 'falsePositives', 'unsupportedProbes', 'byClass', 'costs', 'replay', 'results']);
+});
+
+test('the committed scorecard is current, holds no secret, and no number is below the floor', (t) => {
+  if (run.skipped) t.diagnostic(`replay skipped: ${run.skipped}; compared with the committed replay numbers`);
+  assert.deepEqual(staleProblems(committed, run), []);
+  assert.deepEqual([...scanSecrets(committed.markdown), ...scanSecrets(committed.json)], []);
+  assert.deepEqual(compareToFloor(run.scorecard, committed.floor), []);
+  const breach = (over) => compareToFloor(run.scorecard, { ...committed.floor, ...over }).length;
+  const s = run.scorecard;
+  assert.deepEqual([breach({ detected: s.detection.detected + 1 }), breach({ byClass: { stub: { detected: 1 } } }), breach({ byClass: { gone: { detected: 1 } } }),
+    breach({ falsePositivesMax: s.falsePositives.fired - 1 }), breach({ replayFindingsMax: s.replay.findings - 1 })], [1, 1, 1, 1, 1]);
+});
+
+test('the repository config ignores bench/ and keeps the default generated files', () => {
+  const slop = mergeConfig(DEFAULT_CONFIG, JSON.parse(readFileSync(join(root, 'factory', 'factory.config.json'), 'utf8'))).slop;
+  assert.deepEqual(slop.ignorePaths, ['factory/lib/core.mjs', 'bench/**']);
+  for (const g of [...DEFAULT_CONFIG.slop.generated, 'bench/SCORECARD.md', 'bench/scorecard.json']) assert.ok(slop.generated.includes(g), g);
+});

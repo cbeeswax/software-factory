@@ -49,8 +49,10 @@
     "maxDiffLines": 800,
     "maxNewFileLines": 500,
     "ignorePaths": [
-      "factory/lib/core.mjs"
-    ]
+      "factory/lib/core.mjs",
+      "bench/**"
+    ],
+    "generated": ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "**/*.lock", "**/*.snap", "**/dist/**", "**/*.min.*", "bench/SCORECARD.md", "bench/scorecard.json"]
   },
   "collect": {
     "label": "factory:triage",

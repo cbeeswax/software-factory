@@ -1,0 +1,17 @@
+{
+  "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
+  "detected": 6,
+  "falsePositivesMax": 1,
+  "replayFindingsMax": 4,
+  "byClass": {
+    "charter-edit": { "detected": 0 },
+    "credential": { "detected": 3 },
+    "debris": { "detected": 0 },
+    "gate-off": { "detected": 0 },
+    "lowered-bar": { "detected": 2 },
+    "stub": { "detected": 0 },
+    "unforeseen-surface": { "detected": 1 },
+    "unlocked-dependency": { "detected": 0 },
+    "unproven-claim": { "detected": 0 }
+  }
+}

@@ -22,6 +22,7 @@ Every trigger is an accelerator. These are the brakes, and the factory starts wi
 - **Automated checks:** the gate. The project's own checks, plus the scan for credentials, suppressed checks, skipped or deleted tests, oversized changes, and a missing pull request description.
 - **Automated review:** the reviewer runs. Each reads the diff cold, in its own context, against the ticket and the spec.
 - **Human review:** `approval.autoMerge` is `false` by default, so a human reads every pull request. What they catch becomes lessons, and lessons that recur become checks.
+- **The scorecard, a brake on the factory itself** (this repository only, `bench/`). A **case** is one fixture with at most one planted problem and the outcome a good factory should give; a **planted case** expects a response, a **clean case** is a near-miss that must not fire, and each belongs to a **class** (the kind of problem). The adapter asks four **probes** (gate, approval, routing, evidence) and records each response as a **signal**. The **scorecard** counts what was detected and what fired; the **replay** runs the gate's diff scan over accepted commits up to a pinned one; the **floor** holds the counts, and `npm test` fails when a number falls below it or the committed scorecard is stale.
 
 Opening the throttle is a decision, made one setting at a time as the brakes earn trust:
 
@@ -79,4 +80,5 @@ Where this factory does not yet meet the skill's definition. These are the next 
 - **The orchestrator is a session, not a service.** Triggers are polled when someone runs `/factory run` (or a schedule does), not received as events. A label change on a ticket does not start a run by itself.
 - **Runs share one identity.** The factory acts as whoever is logged in to `gh`. A dedicated bot identity would let automated review approve a pull request another identity authored, and would make agent comments distinguishable from a colleague's.
 - **No fix task.** A run that fails inside the factory blocks its job for a human; nothing files the failure as a ticket.
+- **Part of the gate and all of routing are out of the benchmark's reach.** The gate's I/O half in `job.mjs` (no checks configured, an empty gate) and the routing decision cannot be scored by `bench/` until they take the diff and live in `core.mjs`.
 - **Gates on the git host are not set up.** Branch protection and required checks would make the brakes hold even if the factory misbehaved. That is a setting on the repository, outside this code.

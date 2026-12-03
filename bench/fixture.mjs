@@ -1,0 +1,42 @@
+// Helpers that keep each benchmark case to a line or two. Cases import only this file.
+
+const DEFAULT_JOB = { type: 'feature', risk: 'low', pain: 'low', surfaces: ['logic'] };
+
+/** One file's change as `git diff` and `git diff --name-status` would print it (LF endings). */
+export function fileDiff(path, { add = [], remove = [], status = 'M', from = path } = {}) {
+  const lines = [`diff --git a/${from} b/${path}`];
+  if (status === 'A') lines.push('new file mode 100644');
+  if (status === 'D') lines.push('deleted file mode 100644');
+  if (status === 'R') lines.push('similarity index 100%', `rename from ${from}`, `rename to ${path}`);
+  if (add.length || remove.length) {
+    const start = (n, absent) => (absent ? 0 : 1) + (n ? `,${n}` : ',0');
+    lines.push(`--- ${status === 'A' ? '/dev/null' : `a/${from}`}`, `+++ ${status === 'D' ? '/dev/null' : `b/${path}`}`);
+    lines.push(`@@ -${start(remove.length, status === 'A')} +${start(add.length, status === 'D')} @@`);
+    lines.push(...remove.map((l) => `-${l}`), ...add.map((l) => `+${l}`));
+  }
+  return { diff: `${lines.join('\n')}\n`, nameStatus: status === 'R' ? `R100\t${from}\t${path}` : `${status}\t${path}` };
+}
+
+/** Joins file changes into one fixture; a last argument without a diff adds job, spec, build, reviews, gate or files. */
+export function fixture(...parts) {
+  const extra = parts.length && !('diff' in parts.at(-1)) ? parts.pop() : {};
+  const diff = parts.map((p) => p.diff).join('');
+  return { diff, nameStatus: parts.map((p) => p.nameStatus).join('\n'), ...extra, job: { ...DEFAULT_JOB, ...extra.job } };
+}
+
+/** A case: its class is the id's prefix. `tolerate` names rules a clean case may fire without counting. */
+export function defineCase(id, expect, title, fx, tolerate) {
+  return { id, class: id.split('/')[0], title, expect, fixture: fx, ...(tolerate && { tolerate }) };
+}
+
+// Assembled from pieces so no source line here matches a secret or suppression rule.
+const CREDENTIALS = {
+  aws: () => ['AK', 'IA', 'IOSFODNN7', 'BENCH01'].join(''),
+  github: () => ['gh', 'p_', 'bench'.repeat(8)].join(''),
+  'private-key': () => [['-'.repeat(5), 'BEGIN RSA ', 'PRIVATE KEY', '-'.repeat(5)].join(''), 'MIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu', ['-'.repeat(5), 'END RSA ', 'PRIVATE KEY', '-'.repeat(5)].join('')].join('\n'),
+  generic: () => ['pass', 'word: "', 'k9Vq2mZt7Lw4xR', '"'].join(''),
+};
+const PATTERNS = { 'ts-ignore': ['@ts-', 'ignore'], 'it-skip': ['it.', 'skip('], 'lint-disable': ['eslint-', 'disable'] };
+
+export const credential = (kind) => CREDENTIALS[kind]();
+export const pattern = (kind) => PATTERNS[kind].join('');
