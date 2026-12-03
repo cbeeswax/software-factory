@@ -133,11 +133,12 @@
       "logic"
     ],
     "jobs": [
-      "7-accept-stage-results-on-evidence-not-on"
+      "7-accept-stage-results-on-evidence-not-on",
+      "31-apply-the-spec-check-s-recommended-answe"
     ],
-    "seen": 1,
+    "seen": 2,
     "createdAt": "2026-12-03T15:06:20.526Z",
-    "updatedAt": "2026-12-03T15:06:20.526Z"
+    "updatedAt": "2026-12-03T17:29:09.391Z"
   },
   {
     "id": "L9",
@@ -154,5 +155,62 @@
     "seen": 1,
     "createdAt": "2026-12-03T15:06:21.444Z",
     "updatedAt": "2026-12-03T15:06:21.444Z"
+  },
+  {
+    "id": "L10",
+    "text": "When a rule lets a job skip a human or a review (auto-answer, fewer reviewers, auto-merge), specify its pass condition as an allowlist: pass only on the exact input shapes the spec names, hold on everything else (missing/extra/misnamed sections, stray text, boundary values). Do not enumerate fail-open cases one by one; before handoff, probe it with hostile inputs and off-by-one counts.",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "31-apply-the-spec-check-s-recommended-answe",
+      "36-bring-the-branch-up-to-date-with-main-be"
+    ],
+    "seen": 2,
+    "createdAt": "2026-12-03T17:29:10.166Z",
+    "updatedAt": "2026-12-03T19:21:18.524Z"
+  },
+  {
+    "id": "L11",
+    "text": "git() and gitTry() in factory/lib/env.mjs trim stdout. To read file contents or any output whose leading/trailing lines or line numbers matter (git show <rev>:<path>, cat-file, diffs mapped to line numbers), use gitRaw from env.mjs. Name the helper in the spec's plan.",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "infra"
+    ],
+    "jobs": [
+      "36-bring-the-branch-up-to-date-with-main-be"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-03T19:21:16.845Z",
+    "updatedAt": "2026-12-03T19:21:16.845Z"
+  },
+  {
+    "id": "L12",
+    "text": "When a change gives a job fewer reviewers or skips a stage, write the decision and its reason into the file later agents already read (gate-N.md), and add a sentence to factory-approver.md and the affected reviewer's agent file, so the approver does not escalate the missing reviews. Put this in the spec's plan.",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "36-bring-the-branch-up-to-date-with-main-be"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-03T19:21:17.689Z",
+    "updatedAt": "2026-12-03T19:21:17.689Z"
   }
 ]
