@@ -396,9 +396,31 @@ export function usageTotals(job, pricing = {}) {
   return { tokens, cost: priced ? cost : null };
 }
 
+// Adds one usage entry to a { tokens, cost } total, with the same cost rule as usageTotals:
+// cost stays null until an entry's model is priced. Keys are free text (`usage --stage`), so a
+// bucket is created with hasOwn: a name such as `constructor` must not find the prototype's.
+function addUsage(total, entry, pricing) {
+  const tokens = entry.tokens || 0;
+  total.tokens += tokens;
+  const rate = pricing[entry.model];
+  if (typeof rate === 'number') total.cost = (total.cost ?? 0) + (tokens / 1e6) * rate;
+}
+
+function addUsageTo(buckets, key, entry, pricing) {
+  if (!Object.hasOwn(buckets, key)) buckets[key] = { tokens: 0, cost: null };
+  addUsage(buckets[key], entry, pricing);
+}
+
+/** One job's recorded tokens (and cost, where priced) per stage, in first-recorded order. */
+export function usageByStage(job, pricing = {}) {
+  const byStage = {};
+  for (const u of job.usage || []) addUsageTo(byStage, u.stage || 'unknown', u, pricing);
+  return byStage;
+}
+
 /** Aggregate numbers across jobs: the raw material for a factory retro. */
-export function computeStats(jobs) {
-  const stats = { jobs: jobs.length, byStage: {}, merged: 0, rejected: 0, autoMerged: 0, humanMerged: 0, reworkRounds: 0, gateFailures: 0, reviewerFails: {}, blockedReasons: {}, avgStageMs: {} };
+export function computeStats(jobs, pricing = {}) {
+  const stats = { jobs: jobs.length, byStage: {}, merged: 0, rejected: 0, autoMerged: 0, humanMerged: 0, reworkRounds: 0, gateFailures: 0, reviewerFails: {}, blockedReasons: {}, avgStageMs: {}, tokens: 0, cost: null, tokensByStage: {}, tokensByModel: {} };
   const sums = {};
   const counts = {};
   for (const j of jobs) {
@@ -412,6 +434,11 @@ export function computeStats(jobs) {
     }
     for (const h of j.history || []) if (h.stage === 'needs-human' && h.note) stats.blockedReasons[h.note] = (stats.blockedReasons[h.note] || 0) + 1;
     for (const [stage, ms] of Object.entries(stageDurations(j))) { sums[stage] = (sums[stage] || 0) + ms; counts[stage] = (counts[stage] || 0) + 1; }
+    for (const u of j.usage || []) {
+      addUsage(stats, u, pricing);
+      addUsageTo(stats.tokensByStage, u.stage || 'unknown', u, pricing);
+      addUsageTo(stats.tokensByModel, u.model || 'unknown', u, pricing);
+    }
   }
   for (const s of Object.keys(sums)) stats.avgStageMs[s] = Math.round(sums[s] / counts[s]);
   return stats;
