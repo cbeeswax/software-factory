@@ -868,11 +868,36 @@ function grillItem(section, n, lines) {
 
 // The one thing a section may hold besides its items: a line saying it has none.
 const NONE_LINE = /^\s*(?:\*\*)?none\.?(?:\*\*)?\s*$/i;
+// The `##` headings of the spec check's output template (factory-grill.md), in lower case.
+const GRILL_HEADINGS = ['verdict', ...GRILL_SECTIONS.map(([, name]) => name.toLowerCase()), 'claims checked'];
+
+/**
+ * How often each of the two sections appears, and every heading the factory does not read that has
+ * content under it. A file may open with one `# ` title; text before any heading is reported too.
+ */
+function grillOutline(lines) {
+  const sections = Object.fromEntries(GRILL_SECTIONS.map(([section]) => [section, 0]));
+  const unread = [];
+  let current = { label: 'before its first heading', known: false };
+  let seen = false;
+  for (const l of lines) {
+    const heading = !l.inFence && /^#{1,2} /.test(l.line);
+    if (heading) {
+      const name = l.line.match(/^## (.*?)\s*$/)?.[1].toLowerCase();
+      const section = GRILL_SECTIONS.find(([, n]) => n.toLowerCase() === name)?.[0];
+      if (section) sections[section]++;
+      current = { label: `under "${l.line.trim()}"`, known: GRILL_HEADINGS.includes(name) || (!seen && l.line.startsWith('# ')) };
+    } else if (l.line.trim() && !current.known && !unread.includes(current.label)) unread.push(current.label);
+    seen ||= Boolean(l.line.trim());
+  }
+  return { sections, unread };
+}
 
 /**
  * grill-<n>.md read as the items the factory may answer. Never throws. Whatever it cannot read gives
  * fewer items, a `stray` marker, `unclaimed` lines (anything in the two sections that is not an item or a
- * bare "None."), or `unclosedFence`, and each of those keeps the job for a human.
+ * bare "None."), a section count other than one, an `unread` heading with content under it, or
+ * `unclosedFence`, and each of those keeps the job for a human.
  */
 export function parseGrill(text) {
   const lines = fenced(text, true);
@@ -888,7 +913,7 @@ export function parseGrill(text) {
     unclaimed += body.filter((l) => !owned.has(l) && l.line.trim() && !NONE_LINE.test(l.line)).length;
   }
   const stray = lines.filter((l) => !l.inFence && !owned.has(l) && grillLabels(l.line).some((f) => f.name === 'needs a human')).length;
-  return { items, stray, unclaimed, unclosedFence: lines.unclosed };
+  return { items, stray, unclaimed, ...grillOutline(lines), unclosedFence: lines.unclosed };
 }
 
 /** How many times the factory has accepted the recommended answers on this job, from its history. */
@@ -905,6 +930,12 @@ function autoAnswerHeld(job, cfg, grill) {
   else if (done >= max) held.push(`the factory has already accepted recommendations ${done} time(s) on this job (maxAutoAnswers is ${max})`);
   const items = grill.items || [];
   if (!items.length) held.push('the spec check file has no questions or gaps the factory can read');
+  for (const [section, name] of GRILL_SECTIONS) {
+    const n = grill.sections?.[section] ?? 0;
+    if (n === 0) held.push(`the spec check file has no "## ${name}" section`);
+    else if (n > 1) held.push(`the spec check file has ${n} "## ${name}" sections`);
+  }
+  for (const label of grill.unread || []) held.push(`the spec check file has content the factory does not read ${label}`);
   if (grill.unclaimed > 0) held.push(`the spec check file has ${grill.unclaimed} line(s) in its questions or gaps that are not part of an item or a bare "None."`);
   if (grill.stray > 0) held.push(`the spec check file has ${grill.stray} "Needs a human:" marker(s) outside the questions and gaps it can read`);
   if (grill.unclosedFence === true) held.push('the spec check file has a code fence that never closes');

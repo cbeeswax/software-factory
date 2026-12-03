@@ -69,8 +69,8 @@ Write `<job dir>/grill-<spec round>.md`:
 One or two sentences.
 
 ## Questions for a human
-(Only when the result is ASK. Numbered, in dependency order: a question whose answer changes later
-questions comes first.)
+(Items only when the result is ASK; otherwise a bare `None.` under the heading. Numbered, in dependency
+order: a question whose answer changes later questions comes first.)
 1. **The question, answerable in a sentence.**
    - Why it matters: what gets built differently depending on the answer.
    - Options: A ... / B ...
@@ -86,6 +86,6 @@ questions comes first.)
 What the spec asserted about the codebase and what you found.
 ```
 
-The factory reads this file. Keep both section headings exactly as written, put each `Needs a human:` marker inside its item (indented under it), write paths repository-relative in backticks, and close every code fence. Put nothing else in those two sections: each holds its list items, or a bare `None.` when it has none. Notes for the builder go under "Claims checked". A marker the factory cannot attribute to an item, any other line in those two sections (a paragraph, a heading, a table, text after `None.`), or a fence that never closes, stops the job for a person.
+The factory reads this file. Keep both section headings exactly as written, each once, use no `#` or `##` headings beyond the template's, put each `Needs a human:` marker inside its item (indented under it), write paths repository-relative in backticks, and close every code fence. Put nothing else in those two sections: each holds its list items, or a bare `None.` when it has none. Notes for the builder go under "Claims checked". A marker the factory cannot attribute to an item, any other line in those two sections (a paragraph, a heading, a table, text after `None.`), a missing or repeated section, text under any other heading, or a fence that never closes, stops the job for a person.
 
 Finish with exactly one line: `RESULT: result=<clear|revise|ask> summary="<one line>"`.

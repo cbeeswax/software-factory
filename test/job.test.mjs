@@ -503,7 +503,7 @@ test('spec check: a human can answer the questions or accept the recommendations
 });
 
 // A spec check file in the marked format: one gap with this answer and this marker.
-const markedGrill = (answer = 'Use the default.', marker = 'no') => `# Spec check\n\n## Gaps the spec writer should close\n- **Gap:** something.\n  **Answer:** ${answer}\n  **Needs a human:** ${marker}\n`;
+const markedGrill = (answer = 'Use the default.', marker = 'no') => `# Spec check\n\n## Questions for a human\nNone.\n\n## Gaps the spec writer should close\n- **Gap:** something.\n  **Answer:** ${answer}\n  **Needs a human:** ${marker}\n`;
 
 // Takes a job through the spec check with this grill file and result, revising first when the rounds must be used up.
 function grillWith(r, id, text, result = 'revise') {
