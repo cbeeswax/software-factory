@@ -45,7 +45,7 @@ Open one throttle at a time as the checks and reviews earn your trust. `factory/
 
 2. **Design.** For work that is risky or expensive to reverse, an agent works out how the change fits the existing system: boundaries, interfaces, data model, and the alternatives it rejected.
 3. **Spec.** An agent writes acceptance criteria and a task plan. If the work fixes something hard to change later (a schema, a public API), a human approves the plan before any code is written.
-4. **Spec check.** A second agent grills the spec for gaps before any code is written: decisions it left open, criteria nobody could test, claims about the codebase that are not true. Gaps the code or the issue can settle go back to the spec writer. Questions only a person can answer stop the job and are put to you, each with a recommended answer.
+4. **Spec check.** A second agent grills the spec for gaps before any code is written: decisions it left open, criteria nobody could test, claims about the codebase that are not true. Gaps the code or the issue can settle go back to the spec writer. Questions only a person can answer stop the job and are put to you, each with a recommended answer. When the gaps persist but the spec check marks no item as needing a person, the factory accepts its recommended answers itself (at most `maxAutoAnswers` times per job) instead of stopping.
 5. **Build.** An agent implements the spec test-first in its own git worktree, so several jobs run in parallel without touching each other or your checkout.
 6. **Gate.** No agent involved. A script runs your real checks (lint, types, tests, build) and scans the diff for committed credentials, suppressed lint rules, skipped or deleted tests, oversized files and oversized diffs. A failing build goes straight back to the builder and never reaches a reviewer.
 7. **Reviews.** Reviewers are chosen per job and run in parallel:
@@ -240,6 +240,7 @@ Everything is in `factory/factory.config.json`.
 | `planReview` | `high-pain` | When a human approves the plan: `high-pain`, `always` or `never`. |
 | `specReview` | `true` | Run the spec check before building. |
 | `maxSpecRounds` | `2` | Times the spec writer may revise on its own before the open gaps go to a human. |
+| `maxAutoAnswers` | `2` | Times per job the factory may accept the spec check's recommended answers itself when no item needs a human. `0` turns this off. |
 | `playbooks` | see `core.mjs` | Per kind of job: whether it is designed and spec-checked, how the builder approaches it, which skills fit. |
 | `routing` | see `core.mjs` | Which reviewers run for which risk levels, kinds of job and areas of code. |
 | `memory.maxLessonsInBrief` | `12` | How many lessons a job brief carries. |

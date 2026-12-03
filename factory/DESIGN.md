@@ -36,7 +36,7 @@ Opening the throttle is a decision, made one setting at a time as the brakes ear
 | Jobs in flight | `concurrency` | 3 |
 | Retros on jobs that went cleanly | `memory.sampleCleanJobs` | 1 in 10 |
 
-Every loop of runs is capped before it reaches a human: review rounds and failed base checks (`maxRounds`), gate failures (`maxGateFailures`), spec revisions (`maxSpecRounds`).
+Every loop of runs is capped before it reaches a human: review rounds and failed base checks (`maxRounds`), gate failures (`maxGateFailures`), spec revisions (`maxSpecRounds`), and the factory accepting the spec check's recommended answers itself (`maxAutoAnswers`).
 
 ## Tasks
 
@@ -53,7 +53,7 @@ Two answers are the same for every task below, so they are given once:
 | **Decompose** (`factory-decompose`) | Explore says the ticket is too big. | Splits it into tickets, each recording which tickets it depends on. | Writes new tickets to the tracker. | Nothing directly: the new tickets carry the `factory` label, and each is explored once the tickets it depends on are closed. |
 | **Design** (`factory-design`) | Explore accepts work that is not low risk, or is expensive to reverse. | Works out how the change fits the system. | Writes to the job. | Spec. |
 | **Spec** (`factory-spec`) | Explore or design finishes; or the spec check or a human sends it back. | Writes acceptance criteria and a plan. | Writes to the job. | Spec check. |
-| **Spec check** (`factory-grill`) | A spec is written. | Interrogates the spec for gaps. | Writes to the job. | Spec again (capped), implement, or ends waiting for a human's answers or plan approval. |
+| **Spec check** (`factory-grill`) | A spec is written. | Interrogates the spec for gaps. | Writes to the job. | Spec again (capped), implement, or ends waiting for a human's answers or plan approval. When no item in `grill-<n>.md` needs a human, the factory answers with the check's own recommendations and sends the job back to spec instead of waiting. |
 | **Implement** (`factory-builder`) | The spec is accepted. | Builds the ticket in a worktree, test-first, and writes the pull request description. | Writes commits to a branch. | The gate, which is code, not a run. A pass triggers automated review; a fail triggers rework. |
 | **Automated review** (`factory-reviewer-*`) | The gate passes. | Each reviewer reads the diff cold from its own angle. | Writes a verdict to the job; the round's result to the ticket. | All pass: opens the pull request, then approve. Any fail: rework. |
 | **Rework** (`factory-builder`) | A failed gate or a failed automated review. | Fixes what was named, and pushes. | Writes commits to the branch. | The gate again. After the cap, ends waiting for a human. |

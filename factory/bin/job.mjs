@@ -5,8 +5,8 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
-  LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, computeStats, decideApproval, decideBaseCheck, formatDuration,
-  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
+  AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, computeStats, decideApproval, decideBaseCheck, formatDuration,
+  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
   decideGateBase, decidePanel, roundReviewers,
 } from '../lib/core.mjs';
 import {
@@ -386,8 +386,13 @@ commands.grill = ({ _, flags }) => {
   if (!['clear', 'revise', 'ask'].includes(flags.result)) fail('--result must be clear, revise or ask');
   const file = 'grill-' + job.specRound + '.md';
   if (!existsSync(join(jobDir(job.id), file))) fail(file + ' is missing from ' + jobDir(job.id) + '. The spec check agent must write it.');
-  const next = afterGrill(job, flags.result, cfg);
+  const next = afterGrill(job, flags.result, cfg, parseGrill(readFileSync(join(jobDir(job.id), file), 'utf8')));
   if (flags.result !== 'clear') recordMistake(job, 'spec', flags.result === 'ask' ? 'spec-open-question' : 'spec-gap', flags.summary === true ? file : flags.summary || file);
+  if (next.autoAnswered) {
+    const n = acceptRecommendations(job, 'factory');
+    comment(job, "accepted the spec check's recommended answers in " + file + ' itself; no item needed a human. Plan review and approval still apply.');
+    return report(job, "The factory accepted the spec check's recommended answers (no item needed a human). The spec writer will fold them in from feedback-" + n + '.md.');
+  }
   if (next.stage === 'spec') {
     job.specRound = next.specRound;
     transition(job, 'spec', 'spec has gaps: see ' + file);
@@ -396,8 +401,9 @@ commands.grill = ({ _, flags }) => {
   if (next.waitingFor === 'answers') {
     const lead = next.exhausted ? 'The spec still has gaps after ' + job.specRound + ' attempts.' : 'The spec has open questions only a person can answer.';
     blockJob(job, lead + ' Answer the questions in ' + file + ', or approve to accept its recommended answers.', 'answers');
-    comment(job, 'the spec has open questions for a human. See ' + file + ' in the job folder.');
-    return report(job, 'Spec check found questions for a human.');
+    const why = '\nThe factory did not answer them itself because:\n' + next.held.map((h) => '- ' + h).join('\n');
+    comment(job, 'the spec has open questions for a human. See ' + file + ' in the job folder.' + why);
+    return report(job, 'Spec check found questions for a human.' + why);
   }
   specAccepted(job, 'Spec check passed.');
 };
@@ -756,6 +762,23 @@ commands.approve = ({ _, flags }) => {
   report(job, 'Escalated to a human.');
 };
 
+/**
+ * The spec check's recommended answers are accepted, by a human (`by` is 'human') or by the factory
+ * itself ('factory'): the spec writer gets them as feedback-<n>.md. Returns n.
+ */
+function acceptRecommendations(job, by) {
+  const n = jobFiles(job.id).filter((f) => f.startsWith('feedback-')).length + 1;
+  const grill = 'grill-' + job.specRound + '.md';
+  writeJobFile(job, 'feedback-' + n + '.md', by === 'human'
+    ? '# Human feedback ' + n + '\n\nThe human accepted every recommended answer in ' + grill + '. Write them into the spec as decisions.'
+    : '# Factory feedback ' + n + '\n\nThe factory accepted every recommended answer in ' + grill + ', because no item needed a human. Write them into the spec as decisions.');
+  job.specRound += 1;
+  job.blockedReason = null;
+  job.waitingFor = null;
+  transition(job, 'spec', by === 'human' ? 'human accepted the recommended answers' : AUTO_ANSWER_NOTE);
+  return n;
+}
+
 commands['approve-human'] = ({ _ }) => {
   const job = loadJob(_[0]);
   requireStage(job, 'needs-human');
@@ -769,12 +792,7 @@ commands['approve-human'] = ({ _ }) => {
     return report(job, 'Plan approved.');
   }
   if (waiting === 'answers' && job.prevStage === 'grill') {
-    const n = jobFiles(job.id).filter((f) => f.startsWith('feedback-')).length + 1;
-    writeJobFile(job, 'feedback-' + n + '.md', '# Human feedback ' + n + '\n\nThe human accepted every recommended answer in grill-' + job.specRound + '.md. Write them into the spec as decisions.');
-    job.specRound += 1;
-    job.blockedReason = null;
-    job.waitingFor = null;
-    transition(job, 'spec', 'human accepted the recommended answers');
+    acceptRecommendations(job, 'human');
     return report(job, 'Recommended answers accepted. The spec writer will fold them in.');
   }
   if (waiting === 'approval' && job.prevStage === 'approve') return tryMerge(job, 'human');

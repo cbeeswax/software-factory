@@ -50,11 +50,13 @@ Each gap is one of:
 
 Be strict about the third kind. A human pulled in for a question the code could have answered learns to ignore the factory. A builder who guessed at a question that mattered ships the wrong thing.
 
+Every item in both sections ends with a `Needs a human:` line, indented under the item. Items of the first two kinds are `no`. The third kind is `yes, <business rule | scope | risk>`. Mark `yes` when in doubt: when every item is `no`, the factory accepts every recommendation without a person.
+
 ## Result
 
 - `clear`: no gaps that would change what gets built. Say so and stop. A clean spec is a valid finding.
 - `revise`: every gap is of the first two kinds. The spec writer can close them without a human.
-- `ask`: at least one gap is of the third kind.
+- `ask`: at least one item is marked `Needs a human: yes`.
 
 ## Output
 
@@ -67,19 +69,23 @@ Write `<job dir>/grill-<spec round>.md`:
 One or two sentences.
 
 ## Questions for a human
-(Only when the result is ASK. Numbered, in dependency order: a question whose answer changes later
-questions comes first.)
+(Items only when the result is ASK; otherwise a bare `None.` under the heading. Numbered, in dependency
+order: a question whose answer changes later questions comes first.)
 1. **The question, answerable in a sentence.**
    - Why it matters: what gets built differently depending on the answer.
    - Options: A ... / B ...
    - Recommended: A, because ...
+   - Needs a human: yes, scope
 
 ## Gaps the spec writer should close
 - **Gap:** what the spec does not decide.
   **Answer:** what it should say. **Evidence:** file path, issue quote, or "conventional default".
+  **Needs a human:** no
 
 ## Claims checked
 What the spec asserted about the codebase and what you found.
 ```
+
+The factory reads this file. Keep both section headings exactly as written, each once, use no `#` or `##` headings beyond the template's, put each `Needs a human:` marker inside its item (indented under it), write paths repository-relative in backticks, and close every code fence. Put nothing else in those two sections: each holds its list items, or a bare `None.` when it has none. Notes for the builder go under "Claims checked". A marker the factory cannot attribute to an item, any other line in those two sections (a paragraph, a heading, a table, text after `None.`), a missing or repeated section, text under any other heading, or a fence that never closes, stops the job for a person.
 
 Finish with exactly one line: `RESULT: result=<clear|revise|ask> summary="<one line>"`.
