@@ -589,6 +589,14 @@ export function summarizeTestOutput(text) {
 const MAX_NAMES = 20;
 const MAX_NAME_LENGTH = 200;
 
+// A reviewer may rely on these counts only when at least one test passed and every test that ran is accounted
+// for as passed, skipped or todo (node counts them separately), with nothing failed or cancelled.
+function fullPassingRun(s) {
+  const counts = [s.tests, s.pass, s.fail, ...OPTIONAL_COUNTS.map((k) => s[k] || 0)];
+  return counts.every(Number.isSafeInteger) && s.fail === 0 && !s.cancelled && s.pass >= 1
+    && s.pass + (s.skipped || 0) + (s.todo || 0) === s.tests;
+}
+
 /** One check's lines in the gate file. The first starts with `- `, every other with two spaces. */
 export function renderCheck({ cmd, pass, code, ms, out }) {
   const clean = (s) => String(s).replace(LINE_BREAKERS, ' ');
@@ -598,7 +606,7 @@ export function renderCheck({ cmd, pass, code, ms, out }) {
   const extra = OPTIONAL_COUNTS.filter((k) => s[k] > 0).map((k) => `, ${s[k]} ${k}`).join('');
   const line = `${head} Tests: ${s.tests} run, ${s.pass} passed, ${s.fail} failed${extra}.`;
   if (s.failing === null) return `${line} The failing test names could not be read${pass ? '.' : '; see the output below.'}`;
-  if (!s.failing.length) return line;
+  if (!s.failing.length) return fullPassingRun(s) ? line : `${line} The counts do not describe a full passing run.`;
   const shown = s.failing.slice(0, MAX_NAMES).map((n) => {
     const name = clean(n);
     return `  - ${name.length > MAX_NAME_LENGTH ? `${name.slice(0, MAX_NAME_LENGTH - 1)}…` : name}`;

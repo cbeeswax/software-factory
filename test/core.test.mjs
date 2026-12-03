@@ -1140,9 +1140,34 @@ test('renderCheck writes one line per check, with counts and failing names', () 
   assert.equal(check({ cmd: 'npm run lint', ms: 3000, out: 'all good' }), '- PASS `npm run lint` (3s). Exit code 0. Test counts unavailable: the output has no node --test summary.');
 });
 
+test('renderCheck prints the clean counts form only for a full passing run', () => {
+  const summary = (c) => Object.entries(c).map(([k, v]) => `# ${k} ${v}`).join('\n');
+  const check = (c) => renderCheck({ cmd: 'c', pass: true, code: 0, ms: 0, out: summary(c) });
+  const notFull = 'The counts do not describe a full passing run.';
+  assert.equal(check({ tests: 5, pass: 2, fail: 0, skipped: 1, todo: 2 }), '- PASS `c` (0s). Exit code 0. Tests: 5 run, 2 passed, 0 failed, 1 skipped, 2 todo.');
+  assert.equal(check({ tests: 1, pass: 1, fail: 0 }), '- PASS `c` (0s). Exit code 0. Tests: 1 run, 1 passed, 0 failed.', 'node 20 prints no optional counts');
+  const hollow = {
+    'nothing ran': { tests: 0, pass: 0, fail: 0 },
+    'all skipped': { tests: 10, pass: 0, fail: 0, skipped: 10 },
+    'all todo': { tests: 2, pass: 0, fail: 0, todo: 2 },
+    'nine unaccounted for': { tests: 10, pass: 1, fail: 0 },
+    'more passed than ran': { tests: 1, pass: 50, fail: 0 },
+    'skips counted twice': { tests: 3, pass: 3, fail: 0, skipped: 1 },
+    'one short': { tests: 4, pass: 2, fail: 0, skipped: 1 },
+    'beyond exact integers': { tests: '9007199254740993', pass: '9007199254740992', fail: 0 },
+  };
+  for (const [what, c] of Object.entries(hollow)) {
+    const line = check(c);
+    assert.ok(line.endsWith(` ${notFull}`), `${what}: ${line}`);
+    assert.doesNotMatch(line, /Tests: \d+ run, \d+ passed, 0 failed(, \d+ (skipped|todo))*\.$/, what);
+  }
+  assert.ok(check({ tests: 3, pass: 2, fail: 0, cancelled: 1 }).endsWith('The failing test names could not be read.'));
+});
+
 test('the review contract says when a reviewer may rely on the gate record instead of re-running the suite', () => {
   const contract = readFileSync(new URL('../factory/REVIEW_CONTRACT.md', import.meta.url), 'utf8');
   for (const term of ['Gated commit:', 'git rev-parse HEAD', '--untracked-files=no', '0 failed', 'cancelled', 'stale']) assert.ok(contract.includes(term), term);
+  for (const term of ['passed is at least 1', 'passed + skipped + todo equals run', 'the counts do not describe a full passing run', 'every line says the counts are unavailable']) assert.ok(contract.includes(term), term);
 });
 
 test('renderCheck caps the names, and no line it writes can pose as a heading or a gate line', () => {
