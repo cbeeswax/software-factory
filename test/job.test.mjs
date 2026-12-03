@@ -580,3 +580,22 @@ test('a clean merged job can be sampled for a routine retro', () => {
     assert.equal(r.state(id).learn, 'pending');
   } finally { r.cleanup(); }
 });
+
+test('recorded tokens are shown per stage in status and totalled by stage and model in stats', () => {
+  const r = makeRepo({ pricing: { opus: 15 } });
+  try {
+    const id = toBuild(r, 'Count tokens');
+    assert.doesNotMatch(r.job('status', id).out, /by stage:/, 'no usage, no breakdown');
+    assert.match(r.job('status', id).out, /^tokens: 0$/m);
+    assert.equal(r.job('usage', id, '--stage', 'spec', '--model', 'opus', '--tokens', '1000000').code, 0);
+    assert.equal(r.job('usage', id, '--stage', 'build', '--tokens', '500').code, 0);
+    const status = r.job('status', id).out;
+    assert.match(status, /^tokens: 1000500 \(~\$15\.00\)$/m);
+    assert.match(status, /^ {2}by stage: spec 1000000 \(~\$15\.00\), build 500$/m);
+    const stats = JSON.parse(r.job('stats').out);
+    assert.equal(stats.tokens, 1000500);
+    assert.equal(stats.cost, 15);
+    assert.deepEqual(stats.tokensByStage, { spec: { tokens: 1000000, cost: 15 }, build: { tokens: 500, cost: null } });
+    assert.deepEqual(stats.tokensByModel, { opus: { tokens: 1000000, cost: 15 }, unknown: { tokens: 500, cost: null } });
+  } finally { r.cleanup(); }
+});

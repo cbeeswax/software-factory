@@ -13,7 +13,7 @@ One term here is this factory's own. A **job** is one ticket's whole journey: th
 | Git host | GitHub | Branches, pull requests, merges. |
 | Orchestrator | An agent session running the `/factory` skill, with `factory/bin/job.mjs` as its record of which runs are queued, in flight and finished. | The skill starts runs; the script decides which run is next. |
 | Runner | A fresh subagent context in a git worktree on the orchestrator's machine. | Disposable in context and checkout, not in machine. See "Known gaps". |
-| Observability platform | A deliberate none. | The job folder, the local dashboard and the ticket comments show enough. |
+| Observability platform | A deliberate none. | The job folder, the local dashboard and the ticket comments show enough. `job.mjs status <job>` shows one job's tokens per stage; `job.mjs stats` totals recorded tokens, and cost where `pricing` is set, by stage and by model across jobs. Both cover only the usage the orchestrator recorded. |
 
 ## Brakes
 

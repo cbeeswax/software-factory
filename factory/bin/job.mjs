@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, computeStats, decideApproval, decideBaseCheck, formatDuration,
-  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderLessons, scanDiff, slugify, stageDurations, usageTotals,
+  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED, ROOT, gh, ghTry, git, gitTry, jobDir, jobFiles, listJobs, loadConfig, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
@@ -722,13 +722,16 @@ commands.status = ({ _, flags }) => {
     if (flags.json) return say(JSON.stringify(job, null, 2));
     const d = stageDurations(job);
     const u = usageTotals(job, cfg.pricing);
+    const byStage = Object.entries(usageByStage(job, cfg.pricing));
+    const withCost = ({ tokens, cost }) => `${tokens}${cost === null ? '' : ` (~$${cost.toFixed(2)})`}`;
     say([
       `${job.id}: ${job.title}`,
       `stage=${job.stage} round=${job.round} risk=${job.risk || '?'} surfaces=${job.surfaces.join(',') || '-'} gateFailures=${job.gateFailures}`,
       job.url ? `issue: ${job.url}` : null,
       job.pr ? `pr:    ${job.pr.url}` : null,
       `time:  ${Object.entries(d).map(([s, ms]) => `${s} ${formatDuration(ms)}`).join(', ')}`,
-      `tokens: ${u.tokens}${u.cost === null ? '' : ` (~$${u.cost.toFixed(2)})`}`,
+      `tokens: ${withCost(u)}`,
+      byStage.length ? `  by stage: ${byStage.map(([stage, t]) => `${stage} ${withCost(t)}`).join(', ')}` : null,
       `files: ${jobFiles(job.id).join(', ')}`,
       nextHint(job),
     ].filter(Boolean).join('\n'));
@@ -746,7 +749,7 @@ commands.list = ({ flags }) => {
 
 commands.stats = () => {
   const lessons = loadLessons();
-  say(JSON.stringify({ ...computeStats(listJobs()), lessons: lessons.length, lessonsToPromote: lessonsToPromote(lessons, cfg).map((l) => ({ id: l.id, seen: l.seen, text: l.text })) }, null, 2));
+  say(JSON.stringify({ ...computeStats(listJobs(), cfg.pricing), lessons: lessons.length, lessonsToPromote: lessonsToPromote(lessons, cfg).map((l) => ({ id: l.id, seen: l.seen, text: l.text })) }, null, 2));
 };
 
 // Prints the pull request description exactly as it will be posted, for a human or an agent to check.
