@@ -481,7 +481,7 @@ function prBody(job) {
   const rounds = Object.entries(job.verdicts).filter(([, v]) => Object.keys(v).length).map(([round, v]) => `- Round ${round}: ${Object.entries(v).map(([n, x]) => `${n} ${x.verdict}`).join(', ')}`);
   const spec = read('spec.md');
   const gate = job.lastGate || { checks: [] };
-  const sha = (s) => (s ? s.slice(0, 7) : '');
+  const sha = (s) => s.slice(0, 7);
   const when = !gate.head || !gate.base ? 'These ran on this exact commit before any reviewer saw it.'
     : gate.rechecked ? `These ran on this exact commit (${sha(gate.head)}) after the factory merged ${job.baseRef} at ${sha(gate.base)} into the branch. The reviewers saw the branch before that merge, which brought in only the base's own commits.`
       : `These ran on this exact commit (${sha(gate.head)}, checked against ${job.baseRef} at ${sha(gate.base)}) before any reviewer saw it.`;
