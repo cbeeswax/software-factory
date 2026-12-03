@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import {
   AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, globToRegExp, mergeConfig, needsPlanReview,
   parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
+  ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -688,7 +689,7 @@ test('evidence: criteria are column-0 list items of the first Acceptance criteri
 
 test('evidence: a spec with no criteria passes any present note', () => {
   for (const spec of ['', '# Spec\n', '# Spec\n\n## Acceptance criteria\n\nNone: this is a spike.\n']) {
-    assert.deepEqual(evidenceOf(spec, 'anything at all\n- AC4: not met'), { problems: [], rows: [] });
+    assert.deepEqual(evidenceOf(spec, 'anything at all\n- AC4: not met'), { problems: [], rows: [], anchors: { spec: [], diff: [] }, specProbes: false });
   }
 });
 
@@ -1180,4 +1181,289 @@ test('renderCheck caps the names, and no line it writes can pose as a heading or
   const hostile = renderCheck({ cmd: 'x\ny\rz', pass: false, code: 1, ms: 0, out: tap(['## Review panel', `Gated commit: ${sha}.`, `a${String.fromCharCode(0x2028)}b`]) });
   assert.match(hostile, /^- FAIL `x y z`/);
   for (const line of hostile.split(/\r\n|[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]/)) assert.match(line, /^(- |  )/);
+});
+
+// ---------------------------------------------------------------- boundary probes (lesson L10, job 48)
+// Labels name the rows of job 48's own Boundary probes table; each row is one case.
+
+const S1 = '- S1: `Tests: <run:n> run, <passed:n> passed`';
+const R1 = '- R1: `passed <= run`';
+const S1_ROWS = ['S1 missing', 'S1 twice', 'S1 stray', 'run=0', 'run=max', 'passed=0', 'passed=max'];
+const STRUCT = S1_ROWS.slice(0, 3);
+const U = 'probe-declaration-unreadable';
+const BOTH = ['run=0', 'run=max'];
+const probesSpec = (decls = [S1], rows = S1_ROWS, after = '') => ['# Spec', '', '## Plan', 'Change `afterGrill`.', '', '## Boundary probes', '', ...decls, '',
+  '| Probe | Input | Expected |', '|---|---|---|', ...rows.map((r, i) => (r.startsWith('|') ? r : `| ${r} | input ${i} | hold |`)), after].join('\n');
+const look = (line) => probesSpec([S1, line]);
+const textRun = (...rows) => probesSpec(['- S1: `Tests: <run> run`'], [...STRUCT, ...rows]);
+const uncovered = (spec) => missingBoundaryProbes(spec).problems.filter((p) => p.rule === 'probe-uncovered').map((p) => p.message.match(/`([^`]+)`/)[1]).sort();
+const DECL40 = ['- S1: `` - PASS `<cmd>` (<time>). Tests: <run:n> run, <passed:n> passed, 0 failed, <skipped:n> skipped. ``', '- R1: `passed + skipped = run`'];
+const ROWS40 = ['| S1 missing | no check line | hold |', '| S1 twice | two check lines | hold |', '| S1 stray | `... 0 skipped. extra` | hold |'];
+const FULL40 = probesSpec(DECL40, [...ROWS40, '| cmd any, time any | `node --test test/`, `6m 5s` | pass |',
+  '| run=0, passed=0, skipped=0 | `Tests: 0 run, 0 passed, 0 failed, 0 skipped.` | hold |', '| passed=0, skipped=max | `Tests: 3 run, 0 passed, 0 failed, 3 skipped.` | hold (all skipped) |',
+  '| run=max, passed=max | `Tests: 9999 run, 9999 passed, 0 failed, 0 skipped.` | pass |', '| R1 edge | `Tests: 3 run, 2 passed, 0 failed, 1 skipped.` | pass |',
+  '| R1 past | `Tests: 4 run, 2 passed, 0 failed, 1 skipped.` | hold |']).replace('Change `afterGrill`.', 'Edit `factory/REVIEW_CONTRACT.md`.');
+const BEYOND = (...rows) => `## Probes beyond the spec\n\n| Probe | Input | Expected |\n|---|---|---|\n${rows.join('\n')}\n`;
+const NEW_ROW = '| run=-1 | Tests: -1 run | hold |';
+const CORE = 'factory/lib/core.mjs';
+const gd = (path, lines, { from = path, header = '@@ -1 +1 @@' } = {}) => [`diff --git a/${from} b/${path}`, `--- a/${from}`, `+++ b/${path}`, header, ...lines, ''].join('\n');
+
+const PROBE_ROWS = [
+  ['S1 missing', '## Plan\nChange `afterGrill`.\n', 'probes-missing'],
+  ['S1 twice', `${probesSpec()}\n## Boundary probes\n`, 'probes-twice'],
+  ['S1 twice, case and spaces', `${probesSpec()}\n## boundary probes  \n- S2: \`x\`\n`, 'probes-twice'],
+  ['S1 stray colon', probesSpec().replace('## Boundary probes', '## Boundary probes:'), 'probes-missing'],
+  ['S1 stray level', probesSpec().replace('## Boundary probes', '### Boundary probes'), 'probes-missing'],
+  ['S2 missing', probesSpec([]), 'probe-no-shape'],
+  ['S2 twice', probesSpec([S1, S1]), 'probe-duplicate-id'],
+  ['S2 stray', look('- S2: shape written without backticks'), U],
+  ['S2 stray, sk any', look('- S 1: `x`'), U],
+  ['S2 stray, sk any lower', look('- s1: `x`'), U],
+  ...['+ S2:', '1) S2:', '- [ ] S2:', '- `S2`:', 'S2:', '> - S2:', '- (S2):', '-S2:', '- Shape S2:', '• S2:'].map((p) => [`shape ${p}`, look(`${p} \`Tests: <run:n> run\``), U]),
+  ['shape fenced beside readable', look('```\n- S2: `Tests: <n2:n> run`\n```'), U],
+  ['shape after table', probesSpec([S1], S1_ROWS, '- S2: `late`'), ['S2 missing', 'S2 stray', 'S2 twice']],
+  ['shape subheading', probesSpec([S1, '### Values', '- S2: `x`']), ['S2 missing', 'S2 stray', 'S2 twice']],
+  ['rk worded', look('- Relation R1: `passed <= run`'), U],
+  ['rk worded bold', look('- **Relation R1:** `passed <= run`'), U],
+  ['rk worded comma', look('- The sum, R1: `passed <= run`'), U],
+  ['shape worded no placeholder', look('- Shape S2: `## x`'), U],
+  ['sk prose without colon', look('for S8 and S9, the trigger stays quiet; for S10, see below'), 'pass'],
+  ['tags missing with value', probesSpec([S1], ['S1 missing, run=0', 'S1 twice', 'S1 stray', 'run=max', 'passed=0', 'passed=max']), ['run=0']],
+  ['tags all on one row', probesSpec([S1], ['S1 missing, S1 twice, S1 stray, run=0, run=max', 'passed=0', 'passed=max']), ['S1 missing', 'S1 stray', 'S1 twice', 'run', ...BOTH]],
+  ['tags edge and past', probesSpec([S1, R1], [...S1_ROWS, 'R1 edge, R1 past']), ['R1 edge', 'R1 past']],
+  ['tags empty value', probesSpec([S1], [...S1_ROWS, 'run=']), 'probe-tag-unknown'],
+  ['tags empty value spaced', probesSpec([S1], [...S1_ROWS, '`run= `']), 'probe-tag-unknown'],
+  ['sk=0', probesSpec(['- S0: `x`'], ['S0 missing', 'S0 twice', 'S0 stray']), 'pass'],
+  ['sk=max', probesSpec(['- S9999: `x`'], ['S9999 missing', 'S9999 twice', 'S9999 stray']), 'pass'],
+  ['shape any', probesSpec(['- S1: `Tests: <run:n> run`'], [...STRUCT, ...BOTH, 'run any']), 'pass'],
+  ...['<40-char sha>', '<n:int>', '<a:n:x>', '<>'].map((p) => [`shape unreadable ${p}`, probesSpec([`- S1: \`${p}\``], STRUCT), 'placeholder-unreadable']),
+  ['shape repeated', probesSpec(['- S1: `<n:n> run, <n:n> passed`'], [...STRUCT, 'n=0', 'n=max']), 'placeholder-repeated'],
+  ['S3 missing', probesSpec(), 'pass'],
+  ['S3 twice', probesSpec([S1, R1, R1], [...S1_ROWS, 'R1 edge', 'R1 past']), 'probe-duplicate-id'],
+  ['S3 stray', look('- R1: passed + skipped = run'), U],
+  ['rk=0', probesSpec([S1, '- R0: `passed <= run`'], [...S1_ROWS, 'R0 edge', 'R0 past']), 'pass'],
+  ['rk=max', probesSpec([S1, '- R9999: `passed <= run`'], [...S1_ROWS, 'R9999 edge', 'R9999 past']), 'pass'],
+  ['expr text', probesSpec(['- S1: `<cmd> ran <run:n>`', '- R1: `cmd = run`'], [...STRUCT, 'cmd any', ...BOTH, 'R1 edge', 'R1 past']), 'relation-not-numeric'],
+  ['expr undeclared', probesSpec([S1, '- R1: `pased <= run`'], [...S1_ROWS, 'R1 edge', 'R1 past']), 'relation-unreadable'],
+  ['expr no names', probesSpec([S1, '- R1: `1 + 1 = 2`'], [...S1_ROWS, 'R1 edge', 'R1 past']), 'relation-unreadable'],
+  ['S4 missing', `## Boundary probes\n\n${S1}\n`, 'probe-table-empty'],
+  ['S4 twice', probesSpec([S1], ['| Probe | Input | Expected |', ...S1_ROWS]), 'probe-tag-unknown'],
+  ['S4 stray', probesSpec().replace('| Probe | Input | Expected |', '| Case | Input | Verdict |'), 'probe-table-header'],
+  ['S4 stray, fourth column', probesSpec().replace('| Probe | Input | Expected |', '| Probe | Input | Expected | Note |'), 'probe-table-header'],
+  ['S5 missing', probesSpec([S1], []), 'probe-table-empty'],
+  ['S5 twice', probesSpec([S1], [...S1_ROWS, '| run=0 | input 3 | hold |']), 'pass'],
+  ['S5 stray, two cells', probesSpec([S1], [...S1_ROWS, '| run=0 | x |']), 'probe-row-unreadable'],
+  ['S5 stray, four cells', probesSpec([S1], [...S1_ROWS, '| run=0 | a | b | hold |']), 'probe-row-unreadable'],
+  ['S5 stray, tags after blank', probesSpec([S1], S1_ROWS.slice(0, 5), '\n| passed=0 | x | hold |\n| passed=max | y | hold |'), ['passed', 'passed=0', 'passed=max']],
+  ['tags typo', probesSpec([S1], [...S1_ROWS, 'rn=0']), 'probe-tag-unknown'],
+  ['tags wrong kind', probesSpec([S1, R1], [...S1_ROWS, 'R1 edge', 'R1 past', 'R1 missing']), 'probe-tag-unknown'],
+  ['tags wrong kind S', probesSpec([S1], [...S1_ROWS, 'S1 edge']), 'probe-tag-unknown'],
+  ['tags spaced', probesSpec([S1], S1_ROWS.map((r) => (r === 'run=0' ? 'run = 0' : r))), ['run=0']],
+  ['tags empty', probesSpec([S1], [...S1_ROWS, '|  | x | hold |']), 'probe-tag-unknown'],
+  ['tags backticked', probesSpec([S1, R1], [...S1_ROWS, 'R1 edge', '`R1 past`']), 'pass'],
+  ['tags case', probesSpec([S1], S1_ROWS.map((r) => (r === 'run=max' ? 'run=MAX' : r))), ['run=max']],
+  ['input empty', probesSpec([S1], [...S1_ROWS, '| run=0 |  | hold |']), 'probe-row-input'],
+  ['input escaped pipe', probesSpec([S1], [...S1_ROWS, '| run=0 | a \\| b | hold |']), 'pass'],
+  ['verdict ok', probesSpec([S1], [...S1_ROWS, '| run=0 | x | ok |']), 'probe-row-expected'],
+  ['verdict both', probesSpec([S1], [...S1_ROWS, '| run=0 | x | pass or hold |']), 'probe-row-expected'],
+  ['verdict noted', probesSpec([S1], [...S1_ROWS, '| run=0 | x | hold (all skipped) |', '| run=max | y | Pass |']), 'pass'],
+  ['S8 missing', '# Spec\n\n## Plan\nExport CSV.\n', 'pass'],
+  ['S8 stray, longer name', '## Plan\n`afterGrillTwo`\n', 'pass'],
+  ['S8 stray, out of scope', '## Plan\nx\n\n## Out of scope\n- `afterGrill`\n', 'pass'],
+  ['anchor qualified', '## Plan\n`cfg.routing.conflictOnly`\n', 'probes-missing'],
+  ['anchor in fence', '## Plan\n```\nafterGrill(job)\n```\n', 'probes-missing'],
+  ['anchor in heading', '## Changing afterGrill\n', 'probes-missing'],
+  ['anchor prose word', '## Plan\nThe routing stays.\n', 'pass'],
+  ['anchor after unclosed fence', '## Out of scope\n```\nx\n## Plan\nafterGrill\n', 'probes-missing'],
+  ['anchor nested plan', '## Assumptions\n### Plan\n`afterGrill`\n', 'pass'],
+  ['newpath playbook flip', '# Spec\n\n## Plan\nFlip `design` for bugs.\n', 'pass'],
+  ['shape second span', probesSpec(['- S1: the `Tests:` line, `Tests: <run:n> run, <passed:n> passed`'], STRUCT), U],
+  ['shape numeric as text', textRun('run=74'), BOTH],
+  ['shape numeric as text max only', textRun('run=max'), ['run=0']],
+  ['shape numeric as text decimal', textRun('run=7.5'), BOTH],
+  ['shape numeric as text spaced', textRun('run 74'), BOTH],
+  ['shape numeric as text spaced max', textRun('run max'), BOTH],
+  ['shape numeric as text max plus one', textRun('run=max+1'), BOTH],
+  ['shape numeric as text upper max', textRun('run=MAX'), BOTH],
+  ['shape numeric as text worded', textRun('run of 74'), BOTH],
+  ['shape text any', textRun('run any'), 'pass'],
+  ['rk after shape', probesSpec(['- S1: `Tests: <run:n> run, <passed:n> passed`, with R1: `passed = run`'], S1_ROWS), U],
+  ['rk after rk', probesSpec([S1, '- R1: `passed < run`, R2: `run < passed`'], S1_ROWS), U],
+  ['rk after shape no span', probesSpec(['- S1: `Tests: <run:n> run`; R1: run <= 9999'], STRUCT), U],
+  ['shape double-backtick', FULL40, 'pass'],
+  ['shape literal numbers', probesSpec(['- S1: `Tests: N run, M passed`'], STRUCT), 'pass'],
+  ['rk before shape', look('- S1: see R1: `passed <= run`'), U],
+  ['rk before shape prose', look('- S1: the check line; R1: `passed <= run`'), U],
+  ['shape placeholder before span', probesSpec(['- S1: Tests: <run:n> run `## x`'], STRUCT), U],
+  ['rk indented star', probesSpec([S1, '  * R1: `passed <= run`   '], [...S1_ROWS, 'R1 edge', 'R1 past']), 'pass'],
+  // Grill-7's builder note: unbalanced bold still reads. That fails closed: the declaration only adds required rows.
+  ['shape unbalanced bold', look('- **S2: `x`'), ['S2 missing', 'S2 stray', 'S2 twice']],
+  ['shape unbalanced bold after', look('- S2:** `x`'), ['S2 missing', 'S2 stray', 'S2 twice']],
+];
+
+test('boundary probes: every row of job 48\'s table that missingBoundaryProbes decides', () => {
+  for (const [label, spec, want] of PROBE_ROWS) {
+    const { problems } = missingBoundaryProbes(spec);
+    if (want === 'pass') assert.deepEqual(problems, [], label);
+    else if (Array.isArray(want)) assert.deepEqual(uncovered(spec), want, label);
+    else assert.ok(problems.some((p) => p.rule === want), `${label}: ${problems.map((p) => p.rule).join(', ')}`);
+  }
+});
+
+test('boundary probes: no section or only a heading that does not read gives one probes-missing naming the anchors', () => {
+  for (const spec of ['`afterGrill`\n`afterGrill`\nafterGrill and `autoMerge`\n', '`afterGrill` `autoMerge`\n### Boundary probes\n', '## Boundary probes:\n`afterGrill` `autoMerge`\n', '```\n## Boundary probes\n```\n`afterGrill` `autoMerge`\n']) {
+    const r = missingBoundaryProbes(spec);
+    assert.deepEqual([r.anchors, rules(r)], [['afterGrill', 'autoMerge'], ['probes-missing']], spec);
+    assert.match(r.problems[0].message, /afterGrill, autoMerge.*"## Boundary probes"/);
+  }
+  assert.deepEqual(missingBoundaryProbes('# Spec\n\n## Plan\nExport CSV.\n'), { anchors: [], problems: [] });
+  assert.deepEqual(rules(missingBoundaryProbes('## Boundary probes\n\nProse only.\n')), ['probe-no-shape', 'probe-table-empty'], 'a section is checked with no anchor');
+});
+
+test('boundary probes: the #40 rule passes in full, and as written misses exactly its zero, max, skipped and sum rows', () => {
+  const variants = [FULL40, FULL40.replace(/\n/g, '\r\n'), `﻿${FULL40}`, FULL40.replace('| R1 edge |', '| `R1 edge` |'), FULL40.replace('no check line', 'no check \\| line')];
+  for (const spec of variants) assert.deepEqual(missingBoundaryProbes(spec), { anchors: ['REVIEW_CONTRACT.md'], problems: [] });
+  const asWritten = probesSpec(DECL40, [...ROWS40, '| cmd any | a | pass |', '| time any | b | pass |', '| run=74, passed=74 | c | pass |']);
+  assert.deepEqual(uncovered(asWritten), ['R1 edge', 'R1 past', 'passed=0', 'passed=max', 'run=0', 'run=max', 'skipped', 'skipped=0', 'skipped=max']);
+  assert.match(missingBoundaryProbes(asWritten).problems[0].message, /^Lesson L10: the spec names afterGrill/);
+  const parsed = parseBoundaryProbes(FULL40);
+  assert.deepEqual([parsed.sections, parsed.shapes[0].text.slice(0, 15), parsed.relations[0].names, parsed.rows.length], [1, '- PASS `<cmd>` ', ['passed', 'skipped', 'run'], 9]);
+  assert.equal(parseBoundaryProbes('# Spec\n'), null);
+});
+
+test('boundary probes: placeholder names live in maps, and nothing throws on hostile input', () => {
+  for (const name of ['constructor', 'valueof']) {
+    assert.deepEqual(missingBoundaryProbes(probesSpec([`- S1: \`<${name}:n>\``], [...STRUCT, `${name}=0`, `${name}=max`])).problems, [], name);
+    assert.deepEqual(uncovered(probesSpec([`- S1: \`<${name}:n>\``], STRUCT)), [name, `${name}=0`, `${name}=max`].sort(), name);
+    assert.ok(rules(missingBoundaryProbes(probesSpec([S1], [...S1_ROWS, `${name}=0`]))).includes('probe-tag-unknown'), name);
+  }
+  // Decision 1's names are lower case from a letter, so toString and __proto__ are unreadable, never keys.
+  for (const name of ['toString', '__proto__']) {
+    assert.ok(rules(missingBoundaryProbes(probesSpec([`- S1: \`<${name}:n>\``], [...STRUCT, `${name}=0`]))).includes('placeholder-unreadable'), name);
+  }
+  const big = probesSpec([S1], Array.from({ length: 10000 }, (_, i) => `run=${i}`));
+  for (const t of ['', null, undefined, '|', '## Boundary probes\n|', '## Boundary probes\n```\n- S1: `<x>`', big]) {
+    ruleAnchors({ spec: t, diff: t });
+    ruleAnchors(t);
+    parseBoundaryProbes(t);
+    missingProbesBeyond({ spec: t, text: t, file: 'f', diff: t });
+    checkBuildNote({ spec: t, note: t, round: 1, diff: t });
+    afterGrill({}, 'clear', cfg, null, t);
+    assert.ok(Array.isArray(missingBoundaryProbes(t).problems));
+  }
+  assert.deepEqual(rules(missingBoundaryProbes('## Boundary probes\n```\n- S1: `<x>`')), [U, 'probe-no-shape', 'probe-table-empty']);
+});
+
+test('ruleAnchors: the spec side, the config, and the default list', () => {
+  const spec = (t, c) => ruleAnchors({ spec: t }, c).spec;
+  assert.deepEqual(spec('## Plan\n1. Change `afterGrill`.\n'), ['afterGrill']);
+  assert.deepEqual(spec('## Plan\nx\n## Out of scope\n- afterGrill\n## Assumptions\n- `afterGrill`\n'), []);
+  assert.deepEqual(spec('`afterGrillTwo` and routing'), []);
+  assert.deepEqual(spec('`cfg.routing.conflictOnly`'), ['routing', 'conflictOnly']);
+  assert.deepEqual(spec('`autoMerge` then afterGrill, `autoMerge`, afterGrill\n`decidePanel`'), ['autoMerge', 'afterGrill', 'decidePanel']);
+  for (const c of [{}, { probes: {} }, { probes: { anchors: 'afterGrill' } }, { probes: { anchors: [] } }]) {
+    assert.deepEqual(ruleAnchors({ spec: '`afterGrill`', diff: gd(CORE, ['+afterGrill']) }, c), { spec: [], diff: [] }, JSON.stringify(c));
+  }
+  assert.deepEqual(spec('`x` `afterGrill`', { probes: { anchors: ['', 7, null, 'x'] } }), ['x']);
+  const list = 'afterGrill|autoAnswerHeld|parseGrill|acceptRecommendations|maxAutoAnswers|needsPlanReview|planReview|decideApproval|escalatePaths|escalateRisk|autoMerge|auditRate|'
+    + 'function route(|routing|decidePanel|roundReviewers|conflictOnly|afterReviews|decideBaseCheck|decideGateBase|planJob|specCheck|specReview|REVIEW_CONTRACT.md|missingBoundaryProbes|'
+    + 'missingProbesBeyond|ruleAnchors|grillOutline|grillItem|grillItems|grillLabels|GRILL_HEADINGS|NONE_LINE|beyondConflict|conflictRegions|hunkInside|parseBoundaryProbes|'
+    + 'fullPassingRun|hashFraction|autoAnswerCount';
+  assert.deepEqual(DEFAULT_CONFIG.probes.anchors, list.split('|'));
+  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 40);
+});
+
+test('ruleAnchors: the diff side reads paths, hunk headers and lines, and skips only prose and test files', () => {
+  const contract = 'factory/REVIEW_CONTRACT.md';
+  const C = ['REVIEW_CONTRACT.md'];
+  const deleted = (path, line) => `diff --git a/${path} b/${path}\ndeleted file mode 100644\n--- a/${path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-${line}\n`;
+  for (const [label, diff, want] of [
+    ['hunk header', gd(CORE, ['-a', '+b'], { header: '@@ -1 +1 @@ function autoAnswerHeld(job, cfg, grill) {' }), ['autoAnswerHeld']],
+    ['route', gd(CORE, [' export function route({ risk }) {', '+  x;']), ['function route(']],
+    ['config', gd('factory/factory.config.json', ['+    "autoMerge": true,']), ['autoMerge']],
+    ['newpath contract', gd(contract, ['+x']), C],
+    ['newpath contract crlf', gd(contract, ['+x']).replace(/\n/g, '\r\n'), C],
+    ['contract deleted', deleted(contract, 'x'), C],
+    ['oldpath renamed', `diff --git a/${contract} b/docs/contract.md\nsimilarity index 100%\nrename from ${contract}\nrename to docs/contract.md\n`, C],
+    ['S9 stray', `diff --git a/${contract} b/${contract}\nold mode 100644\nnew mode 100755\n`, C],
+    ['S9 missing', '', []],
+    ['S9 twice', gd('src/a.js', ['+x']) + gd('test/core.test.mjs', ['+decideApproval();']), []],
+    ['design doc', gd('factory/DESIGN.md', ['+afterGrill']), []],
+    ['newpath product', gd('src/app.js', ["+app.route('/x');"]), []],
+    ['oldpath deleted code', deleted(CORE, 'export function decideApproval() {}'), ['decideApproval']],
+    ['newpath md rename', gd('notes.md', ['+autoMerge'], { from: CORE }), ['autoMerge']],
+    ['newpath test rename', gd('test/old.mjs', ['+autoMerge'], { from: CORE }), ['autoMerge']],
+    ['newpath quoted md rename', 'diff --git "a/r\\303\\250gle.mjs" "b/notes \\303\\251.md"\n--- "a/r\\303\\250gle.mjs"\n+++ "b/notes \\303\\251.md"\n@@ -1 +1 @@\n+decideApproval\n', ['decideApproval']],
+    ['oldpath unreadable', 'diff --git x y\n@@ -1 +1 @@\n+decideApproval\n', ['decideApproval']],
+    ['oldpath ambiguous', 'diff --git a/x.md b/core.mjs b/x.md b/core.mjs\n@@ -1 +1 @@\n+decideApproval\n', ['decideApproval']],
+    ['anchor helper grill', gd(CORE, ['-  a', '+  b'], { header: '@@ -1 +1 @@ function grillItem(section, n, lines) {' }), ['grillItem']],
+    ['anchor helper conflict', gd(CORE, ['-  a', '+  b'], { header: '@@ -1 +1 @@ function beyondConflict({ conflicted = [] }) {' }), ['beyondConflict']],
+    ['anchor helper rely', gd(CORE, [' function fullPassingRun(s) {', '-  return s.pass >= 1;', '+  return s.pass >= 0;'], { header: '@@ -594,3 +594,3 @@ const MAX_NAME_LENGTH = 200;' }), ['fullPassingRun']],
+    ['anchor helper audit', gd(CORE, [' function hashFraction(str) {', '+  return 1;'], { header: '@@ -1 +1 @@ export function sampled(id, rate) {' }), ['hashFraction']],
+    ['anchor helper count', gd(CORE, [' export function autoAnswerCount(job) {', '-  return n;', '+  return n - 1;']), ['autoAnswerCount']],
+    ['newpath playbook flip', gd(CORE, ['   bug: {', '-    design: false,', '+    design: true,'], { header: '@@ -53 +53 @@ export const DEFAULT_CONFIG = {' }), []],
+  ]) assert.deepEqual(ruleAnchors({ diff }).diff, want, label);
+});
+
+test('missingProbesBeyond: one new, readable row passes; copies, fences, blanks and repeats do not', () => {
+  const spec = probesSpec();
+  const beyond = (text, s = spec, diff = '') => missingProbesBeyond({ spec: s, text, file: 'build-1.md', diff }).map((p) => p.rule);
+  const MISSING = ['probes-beyond-missing'];
+  assert.deepEqual(beyond(`# Build\n\n${BEYOND(NEW_ROW)}`), []);
+  for (const [label, text] of [
+    ['S6 missing', '# Build\n'], ['S6 twice', BEYOND('| a | input 0 | hold |') + BEYOND(NEW_ROW)], ['S6 stray', BEYOND(NEW_ROW).replace('spec', 'spec:')],
+    ['input copied', BEYOND('| run=0 | `INPUT`   3 | hold |')], ['input fenced', `- AC1: met.\n  \`\`\`\n${BEYOND(NEW_ROW)}  \`\`\`\n`],
+    ['input beyond blank', BEYOND('| a |  | hold |')], ['input beyond backticks', BEYOND('| a | `` | hold |')], ['expected ok', BEYOND('| a | new | ok |')],
+  ]) assert.deepEqual(beyond(text), MISSING, label);
+  assert.match(missingProbesBeyond({ spec, text: '', file: 'grill-2.md' })[0].message, /grill-2\.md needs a "## Probes beyond the spec"/);
+  assert.deepEqual(beyond('', '# Spec\n'), [], 'quiet spec, no diff');
+  assert.deepEqual(beyond('', '# Spec\n', gd(CORE, ['+decideApproval();'])), MISSING, 'the diff fires');
+  assert.deepEqual(beyond('', '## Boundary probes\n'), MISSING, 'a section with no anchor');
+});
+
+test('afterGrill sends a clear with probe problems back to spec, then to a human', () => {
+  const j = { risk: 'low', pain: 'low' };
+  const one = [{ rule: 'probe-uncovered', message: 'm1' }];
+  const human = (held) => ({ stage: 'needs-human', waitingFor: 'answers', exhausted: true, ...(held && { held }) });
+  const max = (n) => ({ ...cfg, maxSpecRounds: n });
+  const again = { stage: 'spec', specRound: 2 };
+  for (const [label, job, result, c, probes, want] of [
+    ['S7 missing', { ...j, specRound: 1 }, 'clear', cfg, undefined, { stage: 'build' }],
+    ['S7 twice', { ...j, specRound: 1 }, 'clear', cfg, [...one, { rule: 'probe-uncovered', message: 'm2' }], again],
+    ['S7 stray', { ...j, specRound: 1 }, 'ask', cfg, one, { stage: 'needs-human', waitingFor: 'answers' }],
+    ['revise ignores probes', { ...j, specRound: 2 }, 'revise', cfg, one, human()],
+    ['problem empty', j, 'clear', cfg, [], { stage: 'build' }],
+    ['round=0', j, 'clear', max(2), one, again],
+    ['round=max', { ...j, specRound: 99 }, 'clear', max(2), one, human(['m1'])],
+    ['maxrounds=0', { ...j, specRound: 1 }, 'clear', max(0), one, human(['m1'])],
+    ['maxrounds=max', { ...j, specRound: 1 }, 'clear', max(99), one, again],
+    ['maxrounds unset', { ...j, specRound: 1 }, 'clear', max(undefined), one, human(['m1'])],
+    ['R1 edge', { ...j, specRound: 1 }, 'clear', max(2), one, again],
+    ['R1 past', { ...j, specRound: 2 }, 'clear', max(2), [...one, { rule: 'probes-twice', message: 'm2' }], human(['m1', 'm2'])],
+  ]) assert.deepEqual(afterGrill(job, result, c, null, probes), want, label);
+});
+
+test('parseGrill reads only a table under the first Probes beyond the spec heading', () => {
+  const unread = (extra) => parseGrill(`${JOB7}${extra}`).unread;
+  const table = BEYOND(NEW_ROW);
+  const held = ['under "## Probes beyond the spec"'];
+  assert.deepEqual([unread(''), unread(`${table}\n`)], [[], []], 'S10 missing, line any');
+  assert.deepEqual(unread(table + table), held, 'S10 twice');
+  assert.deepEqual(unread(table.replace('\n\n|', '\nWhat about X?\n|')), held, 'S10 stray');
+  assert.deepEqual(unread(`${table}\`\`\`\n| x |\n\`\`\`\n`), held, 'a fence under the heading');
+  const [base, withTable] = [parseGrill(JOB7), parseGrill(JOB7 + table)];
+  assert.deepEqual([withTable.items, withTable.stray, withTable.unclaimed, withTable.unclosedFence], [base.items, base.stray, base.unclaimed, base.unclosedFence]);
+});
+
+test('checkBuildNote asks for probes beyond the spec when an anchor fires, and renderEvidence says which fired', () => {
+  const diff = gd(CORE, ['+  decideApproval();']);
+  const r = checkBuildNote({ spec: '# Spec\n', note: '# Build\n', round: 2, diff });
+  assert.deepEqual([rules(r), r.anchors, r.specProbes], [['probes-beyond-missing'], { spec: [], diff: ['decideApproval'] }, false]);
+  assert.match(renderEvidence(r, 2), /checked\.\n\nRule anchors \(lesson L10\): decideApproval from the diff\. The spec has no Boundary probes section\.\n\n- build-2\.md needs/);
+  const ok = checkBuildNote({ spec: probesSpec(), note: `# Build\n\n${BEYOND(NEW_ROW)}`, round: 1, diff });
+  assert.deepEqual([ok.problems, ok.specProbes], [[], true]);
+  assert.match(renderEvidence(ok, 1), /\n\nRule anchors \(lesson L10\): afterGrill from the spec; decideApproval from the diff\.$/);
+  assert.deepEqual(rules(checkBuildNote({ spec: probesSpec(), note: null, round: 1 })), ['build-note-missing']);
+  assert.deepEqual(rules(evidenceOf(`${SPEC}\`afterGrill\`\n`, note('- AC1: met. `test/a.test.mjs`'))), ['criterion-unaccounted', 'probes-beyond-missing']);
+  assert.deepEqual(rules(evidenceOf(`${SPEC}\`afterGrill\`\n`, '# Build\n')), ['criteria-section-missing', 'probes-beyond-missing']);
 });
