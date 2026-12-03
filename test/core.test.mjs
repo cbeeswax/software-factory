@@ -1140,6 +1140,11 @@ test('renderCheck writes one line per check, with counts and failing names', () 
   assert.equal(check({ cmd: 'npm run lint', ms: 3000, out: 'all good' }), '- PASS `npm run lint` (3s). Exit code 0. Test counts unavailable: the output has no node --test summary.');
 });
 
+test('the review contract says when a reviewer may rely on the gate record instead of re-running the suite', () => {
+  const contract = readFileSync(new URL('../factory/REVIEW_CONTRACT.md', import.meta.url), 'utf8');
+  for (const term of ['Gated commit:', 'git rev-parse HEAD', '--untracked-files=no', '0 failed', 'cancelled', 'stale']) assert.ok(contract.includes(term), term);
+});
+
 test('renderCheck caps the names, and no line it writes can pose as a heading or a gate line', () => {
   const tap = (names) => `${names.map((n, i) => `not ok ${i + 1} - ${n}`).join('\n')}\n# tests ${names.length}\n# pass 0\n# fail ${names.length}`;
   const many = renderCheck({ cmd: 'c', pass: false, code: 1, ms: 0, out: tap(Array.from({ length: 25 }, (_, i) => `t${i}`)) }).split('\n');

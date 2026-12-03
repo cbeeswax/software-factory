@@ -10,7 +10,7 @@ First read `factory/REVIEW_CONTRACT.md` in the worktree and follow it exactly: i
 
 ## Your angle
 
-The gate already proved the test suite passes. Your question is different: do the tests prove the feature works, and does it work?
+The gate already ran the test suite; `gate-<round>.md` records the commit and the counts, and the review contract says when you may rely on it. Your question is different: do the tests prove the feature works, and does it work?
 
 1. **Walk the acceptance criteria.** For each one in `spec.md`, find the test that proves it. A criterion with no test, or with a test that would still pass if the feature were broken, is a major finding. Check by reading the assertion: does it assert the behaviour, or only that nothing threw?
 2. **Check the test level.** Logic belongs in unit tests. Behaviour that crosses modules needs an integration test. End-to-end and browser tests are the last layer, not the first. A feature tested only through the browser, or only through mocks that mirror the implementation, is under-tested.
