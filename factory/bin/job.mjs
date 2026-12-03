@@ -5,8 +5,8 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
-  LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, computeStats, decideApproval, decideBaseCheck, formatDuration,
-  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderLessons, scanDiff, slugify, stageDurations, usageTotals,
+  LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, computeStats, decideApproval, decideBaseCheck, formatDuration,
+  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageTotals,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED, ROOT, gh, ghTry, git, gitTry, jobDir, jobFiles, listJobs, loadConfig, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
@@ -313,6 +313,7 @@ commands.intake = ({ _, flags }) => {
   const surfaces = String(flags.surfaces || '').split(',').map((s) => s.trim()).filter(Boolean);
   const unknown = surfaces.filter((s) => !SURFACES.includes(s));
   if (unknown.length) fail(`Unknown surfaces: ${unknown.join(', ')}. Allowed: ${SURFACES.join(', ')}`);
+  if (!existsSync(join(jobDir(job.id), 'intake.md'))) fail(`intake.md is missing from ${jobDir(job.id)}. The intake agent must write it before the job is accepted.`);
   const plan = planJob({ type, risk, pain, surfaces }, cfg);
   Object.assign(job, { type, risk, pain, surfaces, reviewers: plan.reviewers, planReview: plan.planReview, plan: { design: plan.design, specCheck: plan.specCheck, autoMerge: plan.autoMerge, approach: plan.approach, skills: plan.skills, stages: plan.stages } });
   transition(job, plan.design ? 'design' : 'spec', reason);
@@ -426,12 +427,19 @@ function runGate(job, file, title, { intro = '', base } = {}) {
     if (scan.blocking) problems.push('The slop and secrets scan found blocking problems (listed below). Fix the cause; do not suppress checks, skip tests, or commit credentials.');
   }
 
-  const prFile = join(jobDir(job.id), 'pr.md');
-  const prProblems = existsSync(prFile) ? validatePrDescription(readFileSync(prFile, 'utf8')) : [`pr.md is missing from ${jobDir(job.id)}.`];
+  const dir = jobDir(job.id);
+  const read = (f, missing) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8') : missing);
+  const pr = read('pr.md', null);
+  const prProblems = pr === null ? [`pr.md is missing from ${dir}.`] : validatePrDescription(pr);
   if (prProblems.length) {
     problems.push('The pull request description (pr.md in the job folder) is missing or not in the required format. Fix what is listed below.');
     sections.push(`## Pull request description\n\nRequired headings, in this order: ${PR_SECTIONS.join(', ')}.\n\n${prProblems.map((p) => `- ${p}`).join('\n')}`);
   }
+
+  const note = `build-${job.round}.md`;
+  const evidence = checkBuildNote({ spec: read('spec.md', ''), note: read(note, null), files: git(['ls-files', '-z'], wt).split('\0').filter(Boolean), round: job.round });
+  sections.push(renderEvidence(evidence, job.round));
+  if (evidence.problems.length) problems.push(`The build note (${note} in ${dir}) does not prove every acceptance criterion. Fix what is listed under "Acceptance criteria evidence".`);
 
   let checks = { results: [], pass: true, none: false };
   if (!problems.length) {
@@ -520,6 +528,8 @@ commands.verdict = ({ _, flags }) => {
   if (!['pass', 'fail'].includes(verdict)) fail('Verdict must be pass or fail');
   const file = `review-${job.round}-${name}.md`;
   if (!existsSync(join(jobDir(job.id), file))) fail(`${file} is missing from ${jobDir(job.id)}. The reviewer must write its findings there first.`);
+  const refused = checkReview(readFileSync(join(jobDir(job.id), file), 'utf8'), verdict);
+  if (refused.length) fail(`${file} cannot be recorded as ${verdict}:\n${refused.map((p) => `- ${p.message}`).join('\n')}\nRe-run the ${name} reviewer, or record the verdict its file states.`);
   job.verdicts[job.round] = { ...(job.verdicts[job.round] || {}), [name]: { verdict, at: new Date().toISOString(), summary: flags.summary === true ? '' : flags.summary || '' } };
 
   if (verdict === 'fail') recordMistake(job, 'build', `review-fail:${name}`, flags.summary === true ? file : flags.summary || file);
@@ -631,6 +641,7 @@ commands.approve = ({ _, flags }) => {
   const job = loadJob(_[0]);
   requireStage(job, 'approve');
   if (!['merge', 'escalate'].includes(flags.decision)) fail('--decision must be merge or escalate');
+  if (!existsSync(join(jobDir(job.id), 'decision.md'))) fail(`decision.md is missing from ${jobDir(job.id)}. The approver must write it before its recommendation is recorded.`);
   const verdict = decideApproval({ job, recommendation: flags.decision, files: changedFiles(job) }, cfg);
   job.approval = { recommendation: flags.decision, reason: flags.reason === true ? '' : flags.reason || '', escalations: verdict.reasons, at: new Date().toISOString() };
   if (verdict.merge) return tryMerge(job, 'factory');

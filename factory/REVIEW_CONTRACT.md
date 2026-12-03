@@ -17,6 +17,7 @@ The orchestrator gives you a job id, a job directory, a worktree path, and a rou
 - `<job dir>/design.md`, if there is one: the structure that was agreed.
 - `<job dir>/intake.md`: scope and risk.
 - `<job dir>/build-<round>.md`: what the builder says it did. Verify it; do not trust it.
+- `<job dir>/gate-<round>.md`: what the gate checked, including the acceptance criteria evidence table and any warnings, such as "no checks are configured". The table only proves that each cited file exists; whether it proves the criterion is your call.
 - The diff. Run this inside the worktree, using the base ref from `<job dir>/job.json` (`baseRef`):
   `git diff <baseRef>...HEAD`
 - After round 1: your own `<job dir>/review-<previous round>-<you>.md`. Check that each point was fixed. Do not raise new nits on code you already passed; new findings must be about what changed or about something that is actually broken.
@@ -62,3 +63,5 @@ Then finish with exactly one line:
 ```
 RESULT: verdict=<pass|fail> summary="<one line>"
 ```
+
+Code checks the file before your verdict is recorded: the first `# ` heading must end in PASS or FAIL and agree with your verdict, and "What I checked" must not be empty. Otherwise the verdict is refused and you are run again.

@@ -88,8 +88,9 @@ Write `<job dir>/build-<round>.md`:
 The change in a few sentences, then the files, each with one line on why.
 
 ## Acceptance criteria
-- AC1: met. Proven by `path/to/test` ("test name").
-- AC2: ...
+- AC1: met. Proven by `test/export.test.js` ("exports csv").
+- AC2: met. Proven by `./README.md` and `factory/DESIGN.md`.
+- AC3: met. Verified by hand: opened the dashboard and saw the new column sorted by date.
 
 ## Response to feedback
 (Rounds after the first.) Each gate, review or human point, and what you did about it.
@@ -103,6 +104,14 @@ What your own simplification and review pass changed, in a few lines, and anythi
 ## What a human should look at
 The one or two places where your judgement could most plausibly be wrong.
 ```
+
+The gate reads the Acceptance criteria section and fails the build unless it follows these rules:
+
+- One item per criterion id in the spec, starting at column 0. Every round's note accounts for every criterion, not only the ones this round changed. `AC7 to AC10` or `AC11, AC12` counts only for the first id.
+- Cite committed files in backticks with their folder, or `./name` at the root, with forward slashes. Globs and wildcards are not citations. Put test names in quotes, not backticks.
+- A docs or config criterion cites the file it changed (`./README.md`, `factory/DESIGN.md`); a heading in backticks is not a citation.
+- With no file to cite, write `Verified by hand: <how>`. "Met by reading the diff" is not evidence; write `Verified by hand: <what you read and what you saw>`.
+- Only lines indented by two spaces or a tab continue an item, and no blank lines inside an item.
 
 ## The pull request description
 
