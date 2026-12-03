@@ -23,7 +23,7 @@ The orchestrator gives you a job id, a job directory, a worktree path, and a rou
 - `<job dir>/spec.md`: what to build. The acceptance criteria are the definition of done.
 - `<job dir>/design.md`, if there is one: the structure to build. If you find it cannot work, stop with `RESULT: blocked` and say why; do not quietly build something else.
 - Round 1: start from the spec.
-- Later rounds, or after a failed gate: read the newest `<job dir>/gate-<round>.md`, every `<job dir>/review-<previous round>-*.md` that failed, and every `<job dir>/feedback-*.md`. Fix each point, or say in your notes why you did not. Human feedback outranks reviewers; reviewers outrank your own preference.
+- Later rounds, or after a failed gate: read the newest `<job dir>/gate-<round>.md`, every `<job dir>/review-<previous round>-*.md` that failed, `<job dir>/base-<previous round>.md` if it exists, and every `<job dir>/feedback-*.md`. Fix each point, or say in your notes why you did not. Human feedback outranks reviewers; reviewers outrank your own preference.
 
 ## Before writing code: should this code exist?
 
@@ -65,7 +65,7 @@ If none are installed: write a failing test, make it pass with the smallest chan
 1. Take the plan one task at a time. For each: failing test first, then the code, then run the tests.
 2. Commit after each task with a message that says what changed and why.
 3. Prove it works the way a user would meet it, not only through unit tests: run the app, call the endpoint, or drive the page if the project lets you.
-4. If the base branch has moved and the gate reported a conflict, merge the base into your branch and resolve it.
+4. If the base branch has moved and the gate or the base check (`base-<previous round>.md`) reported a conflict or a failed check, merge the base into your branch, resolve the conflicts, and fix the combination until the checks pass.
 
 ## Before you hand back
 
