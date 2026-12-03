@@ -80,7 +80,10 @@ function card(job) {
   const chips = el('div', 'chips');
   if (job.risk) chips.append(el('span', 'chip' + (job.risk === 'high' ? ' fail' : ''), job.risk + ' risk'));
   const verdicts = (job.verdicts || {})[job.round] || {};
-  for (const r of job.reviewers || []) {
+  // Only this round's panel: a round that just resolved a base conflict may have fewer reviewers.
+  const panel = ((job.panels || {})[job.round] || {}).reviewers;
+  const onPanel = (job.reviewers || []).filter((r) => !panel || panel.includes(r.name));
+  for (const r of onPanel.length ? onPanel : job.reviewers || []) {
     const v = verdicts[r.name];
     chips.append(el('span', 'chip' + (v ? ' ' + v.verdict : ''), r.name + (v ? ' ' + v.verdict : '')));
   }

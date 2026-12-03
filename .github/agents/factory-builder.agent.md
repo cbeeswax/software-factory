@@ -65,7 +65,7 @@ If none are installed: write a failing test, make it pass with the smallest chan
 1. Take the plan one task at a time. For each: failing test first, then the code, then run the tests.
 2. Commit after each task with a message that says what changed and why.
 3. Prove it works the way a user would meet it, not only through unit tests: run the app, call the endpoint, or drive the page if the project lets you.
-4. If the base branch has moved and the gate or the base check (`base-<previous round>.md`) reported a conflict or a failed check, merge the base into your branch, resolve the conflicts, and fix the combination until the checks pass.
+4. If the base branch has moved and the gate or the base check (`base-<previous round>.md`) reported a conflict or a failed check, merge the base into your branch, resolve the conflicts, and fix the combination until the checks pass. In a round that exists only to resolve a base conflict, change nothing outside the conflict blocks: any change outside them brings back the full review panel.
 
 ## Before you hand back
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
   AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, globToRegExp, mergeConfig, needsPlanReview,
-  parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage,
+  parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage, decideGateBase, conflictRegions, roundReviewers, decidePanel,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -358,6 +358,124 @@ test('base check: before any re-check, the facts decide between merge, re-check 
 test('base check: a job gated before the head was recorded is decided by containment alone', () => {
   assert.deepEqual(decideBaseCheck(facts({ gatedHead: null, head: H, baseInHead: true }), { round: 1 }, cfg), { next: 'merge', recheck: false });
   assert.deepEqual(decideBaseCheck(facts({ gatedHead: null, head: H }), { round: 1 }, cfg), { next: 'recheck' });
+});
+
+test('gate base: merge a moved base only into a clean branch with work on it, and send a conflict back', () => {
+  const at = (over) => decideGateBase({ baseInHead: false, dirty: false, ahead: 1, merge: null, ...over });
+  assert.deepEqual(at({ merge: 'conflict' }), { next: 'build', rule: 'gate-base-conflict' });
+  assert.deepEqual(at({ merge: 'clean' }), { next: 'gate' });
+  assert.deepEqual(at({ dirty: true }), { next: 'gate' }, 'a dirty tree with a moved base is never merged into');
+  assert.deepEqual(at({ ahead: 0 }), { next: 'gate' });
+  assert.deepEqual(at({ baseInHead: true }), { next: 'gate' });
+  assert.deepEqual(at({}), { next: 'merge' });
+});
+
+// Conflict markers are assembled at runtime, so this file never looks like an unresolved merge.
+const [OPEN, MID, BASE, CLOSE] = ['<', '=', '|', '>'].map((c) => c.repeat(7));
+const block = (ours, theirs) => [`${OPEN} ours`, ours, MID, theirs, `${CLOSE} theirs`];
+
+test('conflict regions: one per block, marker lines included', () => {
+  const two = ['a', ...block('x', 'y'), 'b', ...block('p', 'q'), ''].join('\n');
+  assert.deepEqual(conflictRegions(two), [[2, 6], [8, 12]]);
+  assert.deepEqual(conflictRegions(['a', `${OPEN} ours`, 'x', `${BASE} base`, 'o', MID, 'y', `${CLOSE} theirs`].join('\n')), [[2, 8]], 'a diff3 section stays inside its block');
+  assert.deepEqual(conflictRegions(['a', ...block('x', 'y')].join('\r\n')), [[2, 6]]);
+  assert.deepEqual(conflictRegions(['a', `${OPEN} ours`, 'x', MID, 'y', ''].join('\n')), [[2, 5]], 'an unclosed block runs to the last line');
+  assert.deepEqual(conflictRegions('a\nb\n'), []);
+  assert.deepEqual(conflictRegions(''), []);
+  assert.deepEqual(conflictRegions(undefined), []);
+});
+
+test('parseDiff reads hunk positions, with a left-out count meaning 1', () => {
+  const diff = ['diff --git a/a.txt b/a.txt', '--- a/a.txt', '+++ b/a.txt', '@@ -2,3 +2 @@ ctx', '-x', '-y', '-z', '+w', '@@ -7,0 +6,2 @@', '+n1', '+n2', '@@ -9 +10,0 @@', '-gone'].join('\n');
+  const [f] = parseDiff(diff);
+  assert.deepEqual(f.hunks, [
+    { oldStart: 2, oldLines: 3, newStart: 2, newLines: 1 },
+    { oldStart: 7, oldLines: 0, newStart: 6, newLines: 2 },
+    { oldStart: 9, oldLines: 1, newStart: 10, newLines: 0 },
+  ]);
+  assert.deepEqual([f.path, f.added.length, f.removed, f.isNew], ['a.txt', 3, 4, false]);
+});
+
+test('round reviewers: the recorded panel, in intake order, never empty', () => {
+  const reviewers = [{ name: 'code', model: 'm' }, { name: 'qa', model: 'm' }];
+  assert.deepEqual(roundReviewers({ round: 2, reviewers }), reviewers);
+  assert.deepEqual(roundReviewers({ round: 2, reviewers, panels: { 2: { reviewers: ['qa', 'code'] } } }), reviewers);
+  assert.deepEqual(roundReviewers({ round: 2, reviewers, panels: { 2: { reviewers: ['code'] } } }), [reviewers[0]]);
+  assert.deepEqual(roundReviewers({ round: 2, reviewers, panels: { 1: { reviewers: ['code'] } } }), reviewers);
+  assert.deepEqual(roundReviewers({ round: 2, reviewers, panels: { 2: { reviewers: ['nobody'] } } }), reviewers);
+  assert.deepEqual(roundReviewers({ round: 2, reviewers, panels: { 2: { reviewers: [] } } }), reviewers);
+  assert.deepEqual(roundReviewers({ round: 3, reviewers, panels: { 2: { reviewers: ['code'] } } }, 2), [reviewers[0]]);
+});
+
+// A reopened round 2 of a job whose code and qa reviewers both passed round 1.
+const panelJob = { round: 2, reviewers: [{ name: 'code' }, { name: 'qa' }] };
+const reopened = { round: 2, rule: 'base-conflict', reviewedHead: G, base: H };
+const passed = { code: { verdict: 'pass' }, qa: { verdict: 'pass' } };
+const conflictText = ['one', ...block('job', 'main'), 'seven', 'eight', ''].join('\n'); // block on lines 2-6
+const udiff = (path, ...hunks) => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, ...hunks.flatMap((h) => [h, '-x', '+y'])].join('\n');
+const resolved = (over = {}) => ({ conflicted: ['a.txt'], files: ['a.txt'], diff: udiff('a.txt', '@@ -2,5 +2 @@'), texts: { 'a.txt': conflictText }, ...over });
+const panel = (over = {}, job = panelJob, c = cfg) => decidePanel({ reopened, previous: passed, resolution: resolved(), ...over }, job, c);
+
+test('panel: anything but a reopened round that every reviewer passed, with readable facts, gets the full panel', () => {
+  const full = (d, reason) => assert.deepEqual(d, { reviewers: ['code', 'qa'], rule: 'full', reason, beyond: [] });
+  full(panel({ reopened: null }), 'a normal round');
+  full(panel({ reopened: undefined }), 'a normal round');
+  full(panel({ reopened: { ...reopened, round: 1 } }), 'a normal round');
+  full(panel({ reopened: { ...reopened, rule: 'branch-changed' } }), 'a normal round');
+  const unpassed = panel({ previous: { code: { verdict: 'pass' }, qa: { verdict: 'fail' } } });
+  assert.deepEqual([unpassed.rule, unpassed.reviewers], ['full', ['code', 'qa']]);
+  assert.match(unpassed.reason, /qa/);
+  assert.equal(panel({ previous: { code: { verdict: 'pass' } } }).rule, 'full');
+  full(panel({ resolution: null }), 'the resolution could not be read');
+  const noCode = panel({}, panelJob, mergeConfig(cfg, { routing: { conflictOnly: ['security'] } }));
+  assert.deepEqual([noCode.rule, noCode.reviewers, noCode.beyond], ['full', ['code', 'qa'], []]);
+  assert.doesNotMatch(noCode.reason, /\n/);
+});
+
+test('panel: a resolution inside the conflict blocks gets the conflict-only reviewer, anything beyond brings the full panel back', () => {
+  assert.deepEqual(panel(), { reviewers: ['code'], rule: 'conflict-only', reason: 'only the base conflict was resolved', beyond: [] });
+  const outside = panel({ resolution: resolved({ diff: udiff('a.txt', '@@ -2,5 +2 @@', '@@ -8 +4 @@') }) });
+  assert.deepEqual([outside.rule, outside.reviewers, outside.beyond, outside.reason], ['full', ['code', 'qa'], ['a.txt:8'], 'the resolution changes lines outside the conflict']);
+  const other = panel({ resolution: resolved({ files: ['a.txt', 'c.txt'], diff: `${udiff('a.txt', '@@ -2,5 +2 @@')}\n${udiff('c.txt', '@@ -1 +1 @@')}` }) });
+  assert.deepEqual([other.rule, other.beyond], ['full', ['c.txt']]);
+  assert.deepEqual(panel({ resolution: resolved({ files: ['a.txt', 'gone.txt'] }) }).beyond, ['gone.txt'], 'a deleted file shows only in the file list');
+  assert.deepEqual(panel({ resolution: resolved({ files: ['a.txt'], diff: '' }) }).beyond, ['a.txt'], 'a conflicted file with blocks but no hunks was deleted or changed mode');
+  const plain = { 'a.txt': 'one\ntwo\n' };
+  assert.equal(panel({ resolution: resolved({ texts: plain, wholeFile: ['a.txt'] }) }).rule, 'conflict-only', 'a binary or modify/delete file git reported is all conflict');
+  assert.deepEqual(panel({ resolution: resolved({ texts: plain }) }).beyond, ['a.txt'], 'a conflicted file without markers that git did not report as binary or modify/delete');
+  const unread = 'the resolution could not be read';
+  assert.deepEqual([panel({ resolution: resolved({ texts: {} }) }).rule, panel({ resolution: resolved({ texts: {} }) }).reason], ['full', unread], 'a conflicted file whose text could not be read');
+  assert.equal(panel({ resolution: resolved({ texts: {}, wholeFile: ['a.txt'] }) }).reason, unread, 'even one git reported as binary or modify/delete');
+  const checks = { ...reopened, rule: 'base-checks' };
+  assert.equal(panel({ reopened: checks, resolution: { conflicted: [], files: [], diff: '', texts: {} } }).rule, 'conflict-only', 'a base-checks round that changed nothing');
+  const fix = panel({ reopened: checks, resolution: { conflicted: [], files: ['b.txt'], diff: udiff('b.txt', '@@ -1 +1 @@'), texts: {} } });
+  assert.deepEqual([fix.rule, fix.beyond], ['full', ['b.txt']]);
+  const insertion = (after) => panel({ resolution: resolved({ diff: udiff('a.txt', `@@ -${after},0 +3 @@`) }) });
+  for (const after of [2, 3, 5]) assert.equal(insertion(after).rule, 'conflict-only', `an insertion after line ${after}, between the markers`);
+  assert.deepEqual([insertion(1).rule, insertion(1).beyond], ['full', ['a.txt:1']], 'an insertion just before the opening marker');
+  assert.deepEqual([insertion(6).rule, insertion(6).beyond], ['full', ['a.txt:6']], 'an insertion just after the closing marker');
+  assert.deepEqual(insertion(7).beyond, ['a.txt:7']);
+  assert.deepEqual(insertion(0).beyond, ['a.txt:0'], 'an insertion at the top of the file');
+  assert.deepEqual(panel({ resolution: resolved({ diff: udiff('a.txt', '@@ -5,3 +5 @@') }) }).beyond, ['a.txt:5'], 'a hunk that straddles the block end');
+  const many = Array.from({ length: 30 }, (_, i) => `f${i}.txt`);
+  assert.equal(panel({ resolution: resolved({ files: ['a.txt', ...many] }) }).beyond.length, 20);
+});
+
+test('afterReviews: a round reads its own panel', () => {
+  const reviewers = [{ name: 'code' }, { name: 'qa' }];
+  const panels = { 2: { reviewers: ['code'], rule: 'conflict-only' } };
+  const v = (verdict) => ({ verdict });
+  assert.deepEqual(afterReviews({ round: 2, reviewers, panels, verdicts: { 2: {} } }, cfg).pending, ['code']);
+  assert.equal(afterReviews({ round: 2, reviewers, panels, verdicts: { 2: { code: v('pass') } } }, cfg).stage, 'approve');
+  const failed = afterReviews({ round: 2, reviewers, panels, verdicts: { 2: { code: v('fail') } } }, cfg);
+  assert.deepEqual([failed.stage, failed.round, failed.failed], ['build', 3, ['code']]);
+  const next = decidePanel({ reopened: { ...reopened, round: 2 }, previous: {}, resolution: resolved() }, { round: 3, reviewers }, cfg);
+  assert.deepEqual([next.rule, next.reviewers], ['full', ['code', 'qa']], 'the round after a failed conflict-only review gets the full panel');
+});
+
+test('routing ignores the conflict-only setting', () => {
+  assert.deepEqual(cfg.routing.conflictOnly, ['code']);
+  assert.deepEqual(route({ risk: 'low', surfaces: [] }, cfg).map((r) => r.name), ['code', 'qa']);
 });
 
 test('approval: spot-check audit is deterministic and roughly the configured rate', () => {

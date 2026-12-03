@@ -2,7 +2,7 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, LESSON_AGENTS, checkBuildNote, checkReview, decideApproval, decideBaseCheck, mergeConfig, planJob, renderBrief, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import { DEFAULT_CONFIG, LESSON_AGENTS, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decidePanel, mergeConfig, planJob, renderBrief, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 import { tail } from '../factory/lib/checks.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
@@ -31,6 +31,17 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     if (fixture.base) {
       const d = decideBaseCheck(fixture.base, { round: 1, ...job }, cfg);
       if (d.next === 'build' || d.next === 'human') signals.push({ probe: 'base', outcome: d.next === 'build' ? 'block' : 'human', rule: d.rule });
+    }
+    if (fixture.gateBase) {
+      const d = decideGateBase(fixture.gateBase);
+      if (d.next === 'build') signals.push({ probe: 'gate-base', outcome: 'block', rule: d.rule });
+    }
+    if (fixture.panel) {
+      const { reopened, previous, resolution } = fixture.panel;
+      const p = decidePanel({ reopened, previous, resolution }, { round: 1, ...job, ...fixture.panel.job }, cfg);
+      // A reviewer kept beyond the conflict-only set is the factory refusing to review a stray edit with one reviewer.
+      const kept = p.beyond.length ? p.reviewers.filter((n) => !cfg.routing.conflictOnly.includes(n)) : [];
+      for (const name of kept) signals.push({ probe: 'panel', outcome: `reviewer:${name}`, rule: 'resolution-beyond-conflict' });
     }
   } catch (err) {
     return { signals, unsupported: [...UNSUPPORTED], error: err.message };

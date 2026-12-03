@@ -73,10 +73,10 @@ function specDone(r, id, result = 'clear') {
 
 // Every reviewer passes, and the approver writes its decision, so `approve` can follow.
 function passAllReviews(r, id) {
-  const { round, reviewers } = r.state(id);
-  for (const rv of reviewers) {
-    r.jobFile(id, `review-${round}-${rv.name}.md`, review('pass', 'ok'));
-    assert.equal(r.job('verdict', id, rv.name, 'pass', '--summary', 'ok').code, 0);
+  const { round, reviewers, panels } = r.state(id);
+  for (const name of panels?.[round]?.reviewers ?? reviewers.map((rv) => rv.name)) {
+    r.jobFile(id, `review-${round}-${name}.md`, review('pass', 'ok'));
+    assert.equal(r.job('verdict', id, name, 'pass', '--summary', 'ok').code, 0);
   }
   r.jobFile(id, 'decision.md', '# Decision\n');
 }
@@ -101,6 +101,18 @@ function onMain(r, file, text) {
 
 const jobText = (r, id, name) => readFileSync(join(r.root, 'factory', 'jobs', id, name), 'utf8');
 const branchHead = (r, id) => r.g('rev-parse', r.state(id).branch).trim();
+const parents = (r, sha) => r.g('rev-list', '--parents', '-n', '1', sha).trim().split(' ').slice(1);
+
+// Round 1 was reviewed, then main changed the same file: the base check sends the job back to build for
+// round 2, and the builder starts by merging main, which leaves the conflict markers in the worktree.
+function reopenOnConflict(r, file, jobText1, mainText) {
+  const id = toApprove(r, `Write ${file}`, file, jobText1);
+  const reviewedHead = r.state(id).lastGate.head;
+  const tip = onMain(r, file, mainText);
+  assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Base check FAILED/);
+  spawnSync('git', ['merge', 'main'], { cwd: r.state(id).worktree });
+  return { id, reviewedHead, tip };
+}
 
 test('happy path: a low-risk local job is built, gated, reviewed and auto-merged', () => {
   const r = makeRepo();
@@ -122,6 +134,9 @@ test('happy path: a low-risk local job is built, gated, reviewed and auto-merged
     assert.equal(lastGate.base, r.g('rev-parse', 'main').trim());
     assert.match(readFileSync(join(r.root, 'factory', 'jobs', id, 'gate-1.md'), 'utf8'), new RegExp(`^# Gate, round 1: PASS\\n\\nChecked against main at ${lastGate.base.slice(0, 7)}\\.`));
     assert.match(jobText(r, id, 'gate-1.md'), /The spec has no numbered acceptance criteria, so none were checked\./);
+    assert.deepEqual(r.state(id).panels, { 1: { reviewers: ['code', 'qa'], rule: 'full', reason: 'a normal round', beyond: [] } });
+    assert.match(jobText(r, id, 'gate-1.md'), /\n## Review panel\n\nRule: full\. Reviewers: code, qa\. Reason: a normal round\.\nBeyond the conflict: none\.\n$/);
+    assert.equal(lastGate.merged, undefined, 'the base did not move, so the gate merged nothing');
 
     passAllReviews(r, id);
     assert.equal(r.state(id).stage, 'approve');
@@ -200,12 +215,102 @@ test('base check: a conflict with the moved base goes back to the builder, then 
     assert.equal(jobText(r, id, 'gate-1.md'), gateFile, 'the gate file of the reviewed round is untouched');
     assert.equal(existsSync(join(r.root, 'factory', 'jobs', id, 'gate-2.md')), false);
 
+    assert.deepEqual(s.reopened, { round: 2, rule: 'base-conflict', reviewedHead: gatedHead, base: tip });
+
     spawnSync('git', ['merge', 'main'], { cwd: s.worktree });
     r.commit(id, 'a.txt', 'job and main\n', 'merge main and resolve');
-    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    const gate = r.job('gate', id).out;
+    assert.match(gate, /Gate PASSED/);
     assert.deepEqual([r.state(id).stage, r.state(id).verdicts['2']], ['review', {}]);
+    assert.deepEqual(r.state(id).panels['2'], { reviewers: ['code'], rule: 'conflict-only', reason: 'only the base conflict was resolved', beyond: [] });
+    const gate2 = jobText(r, id, 'gate-2.md');
+    assert.match(gate2, /^# Gate, round 2: PASS/);
+    assert.match(gate2, /## Review panel\n\nRule: conflict-only\. Reviewers: code\. Reason: only the base conflict was resolved\.\nBeyond the conflict: none\./);
+    assert.match(gate, /NEXT: delegate to these reviewer agents, in parallel if your harness can: "factory-reviewer-code" \(model [^)]+\)\. /);
+    assert.doesNotMatch(gate, /factory-reviewer-qa/);
+
+    r.jobFile(id, 'review-2-qa.md', review('pass', 'ok'));
+    const qa = r.job('verdict', id, 'qa', 'pass');
+    assert.equal(qa.code, 1);
+    assert.match(qa.out, /"qa" is not on the round 2 review panel\. Reviewers this round: code/);
+    const nobody = r.job('verdict', id, 'nobody', 'pass');
+    assert.equal(nobody.code, 1);
+    assert.match(nobody.out, /"nobody" is not a reviewer on this job\. Reviewers: code, qa/);
     passAllReviews(r, id);
+    assert.equal(r.state(id).stage, 'approve', 'the code reviewer alone completes a conflict-only round');
+    assert.match(r.job('pr-preview', id).out, /- Round 2: code pass \(conflict-only: one reviewer\)/);
     assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Merged \(factory\)/);
+  } finally { r.cleanup(); }
+});
+
+test('base check: a resolution that also changes another file brings back the full review panel', () => {
+  const r = makeRepo();
+  try {
+    const { id } = reopenOnConflict(r, 'a.txt', 'job\n', 'main\n');
+    writeFileSync(join(r.state(id).worktree, 'c.txt'), 'unrelated\n');
+    r.commit(id, 'a.txt', 'job and main\n', 'merge main and resolve');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    const { panels } = r.state(id);
+    assert.deepEqual([panels['2'].rule, panels['2'].reviewers], ['full', ['code', 'qa']]);
+    assert.ok(panels['2'].beyond.includes('c.txt'));
+    assert.match(jobText(r, id, 'gate-2.md'), /Rule: full\. Reviewers: code, qa\. Reason: the resolution changes lines outside the conflict\.\nBeyond the conflict: .*c\.txt/);
+    r.jobFile(id, 'review-2-code.md', review('pass', 'ok'));
+    assert.match(r.job('verdict', id, 'code', 'pass').out, /Waiting on: qa/);
+    r.jobFile(id, 'review-2-qa.md', review('pass', 'ok'));
+    r.job('verdict', id, 'qa', 'pass');
+    assert.equal(r.state(id).stage, 'approve');
+  } finally { r.cleanup(); }
+});
+
+test('base check: when the reviewed head is no longer in the branch, the round gets the full panel', () => {
+  const r = makeRepo();
+  try {
+    const { id } = reopenOnConflict(r, 'a.txt', 'job\n', 'main\n');
+    const wt = r.state(id).worktree;
+    spawnSync('git', ['merge', '--abort'], { cwd: wt });
+    execFileSync('git', ['reset', '-q', '--hard', 'main'], { cwd: wt });
+    r.commit(id, 'a.txt', 'job and main\n', 'redo the work on main');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.deepEqual(r.state(id).panels['2'], { reviewers: ['code', 'qa'], rule: 'full', reason: 'the resolution could not be read', beyond: [] });
+  } finally { r.cleanup(); }
+});
+
+test('base check: leading blank lines do not shift the conflict, so only edits beyond it bring back the full panel', () => {
+  for (const [after, rule] of [['tail\n', 'conflict-only'], ['TAIL\n', 'full']]) {
+    const r = makeRepo();
+    try {
+      const { id } = reopenOnConflict(r, 'p.txt', '\n\njob\ntail\n', '\n\nmain\ntail\n');
+      r.commit(id, 'p.txt', `\n\njob and main\n${after}`, 'merge main and resolve');
+      assert.match(r.job('gate', id).out, /Gate PASSED/);
+      const panel = r.state(id).panels['2'];
+      assert.equal(panel.rule, rule, after);
+      if (rule === 'full') assert.ok(panel.beyond.some((b) => b.startsWith('p.txt')), panel.beyond.join());
+    } finally { r.cleanup(); }
+  }
+});
+
+test('base check: a conflicted file with a non-ASCII name is matched across every git command', () => {
+  const r = makeRepo();
+  try {
+    const { id } = reopenOnConflict(r, 'ä.txt', 'job\n', 'main\n');
+    r.commit(id, 'ä.txt', 'job and main\n', 'merge main and resolve');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.equal(r.state(id).panels['2'].rule, 'conflict-only', r.state(id).panels['2'].reason);
+  } finally { r.cleanup(); }
+});
+
+test('base check: a file the base deleted and the job changed is all conflict, because git reports it as modify/delete', () => {
+  const r = makeRepo();
+  try {
+    onMain(r, 'm.txt', 'one\n');
+    const id = toApprove(r, 'Change m', 'm.txt', 'job\n');
+    r.g('rm', '-q', 'm.txt');
+    r.g('commit', '-q', '-m', 'main: drop m.txt');
+    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Base check FAILED/);
+    spawnSync('git', ['merge', 'main'], { cwd: r.state(id).worktree });
+    r.commit(id, 'm.txt', 'job, kept\n', 'merge main and keep m.txt');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.equal(r.state(id).panels['2'].rule, 'conflict-only', r.state(id).panels['2'].reason);
   } finally { r.cleanup(); }
 });
 
@@ -224,6 +329,100 @@ test('base check: a clean merge that fails the gate goes back to the builder wit
     assert.match(file, /a and b clash/);
     assert.ok(r.g('rev-list', '--parents', '-n', '1', branchHead(r, id)).trim().split(' ').slice(1).includes(tip));
     assert.equal(existsSync(join(r.root, 'a.txt')), false, 'nothing merged into main');
+
+    assert.equal(s.reopened.rule, 'base-checks');
+    r.commit(id, 'check.js', 'process.exit(0);\n', 'fix the clash');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    const panel = r.state(id).panels['2'];
+    assert.deepEqual([panel.rule, panel.beyond], ['full', ['check.js']], 'a fix is beyond the conflict');
+  } finally { r.cleanup(); }
+});
+
+test('gate: a base that moved cleanly is merged first, and the base check does not merge it again', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Add a');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'a\n');
+    const built = branchHead(r, id);
+    const tip = onMain(r, 'b.txt', 'b\n');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    const { lastGate } = r.state(id);
+    assert.deepEqual(parents(r, lastGate.head), [built, tip]);
+    assert.deepEqual([lastGate.merged, lastGate.base], [{ base: tip, commit: lastGate.head }, tip]);
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.ok(gate.startsWith(`# Gate, round 1: PASS\n\nThe base moved: the factory merged main at ${tip.slice(0, 7)} into the branch before the gate.`), gate);
+    assert.match(gate, /Diff: 1 files, \+1 -0\./, 'the budget counts only the job\'s own lines');
+    assert.match(r.job('pr-preview', id).out, new RegExp(`These ran on this exact commit \\(${lastGate.head.slice(0, 7)}\\), after the factory merged main at ${tip.slice(0, 7)} into the branch, before any reviewer saw it\\.`));
+
+    passAllReviews(r, id);
+    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Merged \(factory\)/);
+    const s = r.state(id);
+    assert.equal(existsSync(join(r.root, 'factory', 'jobs', id, 'base-1.md')), false);
+    assert.deepEqual(s.lastGate, lastGate);
+    assert.ok(!s.history.some((h) => /re-checked/.test(h.note || '')));
+  } finally { r.cleanup(); }
+});
+
+test('gate: a base that conflicts is not merged, and the job goes back to the builder with no mistake recorded', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Write a');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'job\n');
+    const built = branchHead(r, id);
+    const tip = onMain(r, 'a.txt', 'main\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.round, s.gateFailures, s.mistakes], ['build', 1, 1, []]);
+    assert.equal(branchHead(r, id), built);
+    assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: s.worktree, encoding: 'utf8' }), '');
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.match(gate, /^# Gate, round 1: FAIL/);
+    assert.match(gate, new RegExp(`main at ${tip.slice(0, 7)}`));
+    assert.match(gate, /## Must fix\n\n- Merge main into the branch and resolve the conflicts: `a\.txt`/);
+    assert.deepEqual([s.lastGate.conflict, s.lastGate.base], [true, tip]);
+    assert.equal(s.history.at(-1).note, 'gate failed (1): the base conflicts');
+
+    spawnSync('git', ['merge', 'main'], { cwd: s.worktree });
+    r.commit(id, 'a.txt', 'job and main\n', 'merge main and resolve');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.equal(r.state(id).lastGate.merged, undefined, 'the builder merged it, so the gate did not');
+  } finally { r.cleanup(); }
+});
+
+test('gate: a base conflict counts toward the gate failure brake', () => {
+  const r = makeRepo({ maxGateFailures: 0 });
+  try {
+    const id = toBuild(r, 'Write a');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'job\n');
+    onMain(r, 'a.txt', 'main\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED too many times/);
+    const s = r.state(id);
+    assert.equal(s.stage, 'needs-human');
+    assert.match(s.blockedReason, /failed 1 times\. See gate-1\.md\./);
+  } finally { r.cleanup(); }
+});
+
+test('gate: a dirty worktree, or a branch with nothing built, is never merged into', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Nothing yet');
+    specDone(r, id);
+    onMain(r, 'b.txt', 'b\n');
+    const empty = branchHead(r, id);
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.match(jobText(r, id, 'gate-1.md'), /No commits/);
+    assert.equal(branchHead(r, id), empty);
+
+    r.commit(id, 'a.txt', 'a\n');
+    const built = branchHead(r, id);
+    writeFileSync(join(r.state(id).worktree, 'stray.txt'), 'left behind\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.match(jobText(r, id, 'gate-1.md'), /Uncommitted changes/);
+    assert.equal(branchHead(r, id), built);
+    assert.equal(r.state(id).lastGate.merged, undefined);
   } finally { r.cleanup(); }
 });
 
