@@ -83,7 +83,7 @@ A job reference is a job id or its issue number.
    - No `RESULT:` line: the agent failed. Delegate again once, then block.
    - `verdict` refused because the review file disagrees with the verdict or says nothing it checked: the reviewer failed. Delegate to it again under rule 3 (if it fails twice, run `block`). Never edit its file.
    - `intake` accept and `approve` are refused until the agent has written `intake.md` or `decision.md`. Treat a refusal as a failed agent in the same way.
-   - If the agent's result reports token usage, record it: `job.mjs usage <job> --stage <stage> --model <model> --tokens <n>`.
+   - Whenever the harness reports token usage for an agent run, record it before running the follow-up command: `job.mjs usage <job> --stage <stage> --model <model> --tokens <n>`. Use the job's stage as `job.mjs status` shows it when the agent was delegated (for example `intake`, `spec`, `grill`, `build`, `review`), and `retro` for the `factory-retro` agent. Use the model name the harness reports; if it reports none, leave out `--model` (it is recorded as `unknown`).
 5. `gate` is not an agent. It is a command, and it can take minutes because it runs the project's real tests. Run it and follow its `NEXT:` (review on a pass, back to the builder on a fail). `approve` and `approve-human` can take as long as `gate`: when the base branch moved, they merge it into the job's branch and run the gate again before merging, and may send the job back to the builder.
 6. A job stops when it is `merged`, `rejected` or `needs-human`. When one stops, run `queue` again and start the next pending issue.
 7. **Learn.** When a finished job made mistakes on the way (a failed gate, a failed review, a spec gap, a correction from a human), its `NEXT:` names the `factory-retro` agent, and `queue` lists it under `toLearn`. Delegate to it, then run `job.mjs learned <job>`. Do this before starting new jobs where you can: the lessons go into the briefs of the jobs that follow. Skipping it means the factory repeats the mistake.
@@ -106,7 +106,7 @@ After their reply, keep the job moving.
 
 ## Reporting
 
-When the factory goes quiet, give the user a short report: what merged (with links), what is waiting on them and the exact question for each, what was rejected and why, anything that went wrong, and what the factory learned (new lessons, and any lesson that recurred). If lessons changed, remind them to commit `factory/memory` and `factory/LESSONS.md` so the next run and their teammates have them. Lead with what needs them. Use `job.mjs status <job>` for times and token counts if they ask about cost.
+When the factory goes quiet, give the user a short report: what merged (with links), what is waiting on them and the exact question for each, what was rejected and why, anything that went wrong, and what the factory learned (new lessons, and any lesson that recurred). If lessons changed, remind them to commit `factory/memory` and `factory/LESSONS.md` so the next run and their teammates have them. Lead with what needs them. If they ask about cost, use `job.mjs status <job>` for one job's times and tokens per stage, and `job.mjs stats` for recorded tokens totalled by stage and by model across jobs.
 
 ## Files
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
   DEFAULT_CONFIG, PR_SECTIONS, checkBuildNote, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, globToRegExp, mergeConfig, needsPlanReview,
-  parseDiff, route, scanDiff, scanSecrets, slugify,
+  parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -294,6 +294,46 @@ test('computeStats summarises jobs for a retro', () => {
   assert.equal(s.reworkRounds, 1);
   assert.deepEqual(s.reviewerFails, { code: 1 });
   assert.deepEqual(s.blockedReasons, { 'Risk is high': 1 });
+});
+
+test('usageByStage totals one job by stage, in first-recorded order, priced like usageTotals', () => {
+  const job = { usage: [{ stage: 'spec', model: 'opus', tokens: 1000000 }, { stage: 'build', model: 'x', tokens: 500 }, { stage: 'spec', model: 'opus', tokens: 0 }] };
+  const byStage = usageByStage(job, { opus: 15 });
+  assert.deepEqual(byStage, { spec: { tokens: 1000000, cost: 15 }, build: { tokens: 500, cost: null } });
+  assert.deepEqual(Object.keys(byStage), ['spec', 'build']);
+  assert.deepEqual(usageByStage({ usage: [] }), {});
+  assert.deepEqual(usageByStage({}), {});
+  assert.deepEqual(usageByStage({ usage: null }), {});
+  assert.deepEqual(usageByStage({ usage: [{ model: 'x', tokens: null }, { stage: 'constructor', model: 'x' }, { stage: 'build', tokens: 7 }] }), {
+    unknown: { tokens: 0, cost: null }, constructor: { tokens: 0, cost: null }, build: { tokens: 7, cost: null },
+  });
+});
+
+test('computeStats totals recorded tokens by stage and model across jobs', () => {
+  const s = computeStats([
+    { stage: 'merged', usage: [{ stage: 'spec', model: 'opus', tokens: 1000000 }, { stage: 'build', tokens: 500 }] },
+    { stage: 'build', usage: [{ stage: 'spec', model: 'sonnet', tokens: 2000 }] },
+    { stage: 'build', usage: [] },
+    { stage: 'build' },
+    { stage: 'build', usage: null },
+  ], { opus: 15 });
+  assert.equal(s.tokens, 1002500);
+  assert.equal(s.cost, 15);
+  assert.deepEqual(s.tokensByStage, { spec: { tokens: 1002000, cost: 15 }, build: { tokens: 500, cost: null } });
+  assert.deepEqual(s.tokensByModel, { opus: { tokens: 1000000, cost: 15 }, unknown: { tokens: 500, cost: null }, sonnet: { tokens: 2000, cost: null } });
+  assert.deepEqual(s.byStage, { merged: 1, build: 4 }, 'byStage still counts jobs at each pipeline stage');
+});
+
+test('computeStats reports no tokens when nothing was recorded, and works without pricing', () => {
+  const empty = computeStats([{ stage: 'build' }, { stage: 'build', usage: [] }]);
+  assert.equal(empty.tokens, 0);
+  assert.equal(empty.cost, null);
+  assert.deepEqual(empty.tokensByStage, {});
+  assert.deepEqual(empty.tokensByModel, {});
+  const unpriced = computeStats([{ stage: 'build', usage: [{ stage: 'spec', model: 'opus', tokens: 10 }] }]);
+  assert.equal(unpriced.cost, null);
+  assert.deepEqual(unpriced.tokensByStage, { spec: { tokens: 10, cost: null } });
+  assert.deepEqual(unpriced.tokensByModel, { opus: { tokens: 10, cost: null } });
 });
 
 const PR_OK = "## Summary\n\n### What\nPeople can now switch the app to a dark colour scheme from the settings page.\n\n### Why\nSeveral users asked for it because the bright screen is tiring to read at night.\n\n### How\nThe settings page saves the choice through a new preferences service, and the page reads it on load.\n\n## Component diagram\n\n```mermaid\nflowchart LR\n  ui[Settings page]:::changed --> api[Preferences service]:::added\n  api --> store[(User store)]:::unchanged\n```\n\n## Sequence diagram\n\n```mermaid\nsequenceDiagram\n  actor User\n  User->>Settings page: turns on dark mode\n  Settings page-->>User: page switches to dark\n```\n\n## Tests\n- Saving and reading the preference: automated tests.\n- Switching themes in the browser: checked by hand.\n";
