@@ -82,7 +82,7 @@ A job reference is a job id or its issue number.
    - `RESULT: blocked reason="..."` from any agent: run `job.mjs block <job> --reason "<reason>"`.
    - No `RESULT:` line: the agent failed. Delegate again once, then block.
    - If the agent's result reports token usage, record it: `job.mjs usage <job> --stage <stage> --model <model> --tokens <n>`.
-5. `gate` is not an agent. It is a command, and it can take minutes because it runs the project's real tests. Run it and follow its `NEXT:` (review on a pass, back to the builder on a fail).
+5. `gate` is not an agent. It is a command, and it can take minutes because it runs the project's real tests. Run it and follow its `NEXT:` (review on a pass, back to the builder on a fail). `approve` and `approve-human` can take as long as `gate`: when the base branch moved, they merge it into the job's branch and run the gate again before merging, and may send the job back to the builder.
 6. A job stops when it is `merged`, `rejected` or `needs-human`. When one stops, run `queue` again and start the next pending issue.
 7. **Learn.** When a finished job made mistakes on the way (a failed gate, a failed review, a spec gap, a correction from a human), its `NEXT:` names the `factory-retro` agent, and `queue` lists it under `toLearn`. Delegate to it, then run `job.mjs learned <job>`. Do this before starting new jobs where you can: the lessons go into the briefs of the jobs that follow. Skipping it means the factory repeats the mistake.
 8. When nothing is running and nothing is waiting to be learned, report (below) and stop.
@@ -110,7 +110,7 @@ When the factory goes quiet, give the user a short report: what merged (with lin
 
 - `factory/DESIGN.md`: the factory's design: every service slot, every task and what triggers it, the brakes, and the known gaps.
 - `factory/factory.config.json`: concurrency, checks, models, playbooks per kind of job, routing, approval rules, slop limits, skills, collector sources.
-- `factory/jobs/<id>/`: one job's whole history: `brief.md`, `issue.md`, `intake.md`, `design.md`, `spec.md`, `grill-N.md`, `build-N.md`, `pr.md`, `gate-N.md`, `review-N-<reviewer>.md`, `decision.md`, `feedback-N.md`, `job.json`. Not committed.
+- `factory/jobs/<id>/`: one job's whole history: `brief.md`, `issue.md`, `intake.md`, `design.md`, `spec.md`, `grill-N.md`, `build-N.md`, `pr.md`, `gate-N.md`, `base-N.md`, `review-N-<reviewer>.md`, `decision.md`, `feedback-N.md`, `job.json`. Not committed.
 - `factory/memory/lessons.json`: the factory's memory, changed only through `job.mjs lesson`. `factory/LESSONS.md` is the readable view of it. Both are committed.
 - `factory/REVIEW_CONTRACT.md`: the rules every reviewer follows.
 - `.factory/worktrees/<id>/`: each job's isolated checkout. Removed when the job ends.

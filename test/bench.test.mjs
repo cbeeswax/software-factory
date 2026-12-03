@@ -35,6 +35,8 @@ test('the adapter turns factory decisions into signals and reports a crash inste
   const signals = (fx) => evaluate(fx).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
   assert.deepEqual(signals(fixture(fileDiff('src/a.ts', { add: [`// ${pattern('ts-ignore')}`] }))), ['gate:block:type-suppression']);
   assert.deepEqual(signals(fixture(fileDiff('factory/DESIGN.md', { add: ['x'] }))), ['approval:human:protected-path']);
+  const sha = (c) => c.repeat(40);
+  assert.deepEqual(signals(fixture({ base: { gatedHead: sha('a'), head: sha('b'), baseInHead: false, worktree: true, merge: 'conflict', checks: null } })), ['base:block:base-conflict']);
   const crashed = evaluate({ diff: '', nameStatus: 42 });
   assert.deepEqual([crashed.unsupported, typeof crashed.error], [['evidence', 'routing'], 'string']);
 });

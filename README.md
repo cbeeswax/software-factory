@@ -62,8 +62,8 @@ Open one throttle at a time as the checks and reviews earn your trust. `factory/
    | doubt | high risk | takes every claim the builder made and tries to prove it false |
 
    Any failure sends the job back to the builder for another round, up to a limit.
-8. **Approve.** An agent recommends merge or escalate. Then rules it cannot override apply: high risk, protected paths, and a random spot-check all force a human review.
-9. **Merge.** The pull request is merged, the worktree is removed, and the issue is closed with the full history in its comments.
+8. **Approve.** An agent recommends merge or escalate. Then rules it cannot override apply: high risk, protected paths, and a random spot-check all force a human review. Before any merge, the factory's or a human's, the base check runs: if the base branch moved since the gate, the factory merges it into the job's branch and runs the whole gate again. A clean, green result merges without another review; a conflict or a failed check goes back to the builder.
+9. **Merge.** Once the base check passes, the pull request is merged, the worktree is removed, and the issue is closed with the full history in its comments.
 10. **Learn.** If anything went wrong on the way, a retro agent works out the cause and records a lesson. See "How it learns" below.
 
 `/factory collect` turns production errors and inbox notes into new issues, which closes the loop.
@@ -204,6 +204,7 @@ A few agents also name skills that are neither set's (`review-security`, `humani
 **Code decides, agents recommend.** `factory/bin/job.mjs` is the only thing that writes job state. An agent cannot move a job forward by saying it is done: the spec file has to exist, the gate has to pass, each reviewer's written findings have to exist before its verdict is accepted, and commands run out of order are refused.
 
 **A gate agents cannot talk their way past.** The cheapest way for an agent to get a green build is to lower the bar. The gate fails the build for a new `eslint-disable`, `@ts-ignore`, `# noqa`, `.skip(`, `.only(`, a deleted test file, a credential, uncommitted files, a merge conflict with the base branch, a new file over 500 lines, or a diff over 800 lines. All of it is configurable under `slop` in the config.
+The gate runs again at merge time when the base branch moved after it ran (the base check), so two green jobs cannot merge into a red base unchecked.
 
 **Gaps are found before code, not after.** The spec check costs one agent. A gap found in review costs a rebuild and a second round of every reviewer.
 
@@ -334,9 +335,9 @@ This project implements the ideas in four talks and that skill, and says so wher
 
 ## Benchmark
 
-Planted problems detected: 6 of 30; false positives: 1 of 17; replay findings: 4
+Planted problems detected: 9 of 33; false positives: 1 of 19; replay findings: 4
 
-That line is the head of [bench/SCORECARD.md](bench/SCORECARD.md): 47 small fixtures, most with one planted problem (a skipped test, a committed key, a stub), the rest near-misses that must not fire, scored against what the gate and the approval rules do with them today, plus a replay of the gate over this repository's accepted commits and what agents are made to read. `npm run bench` regenerates it. `npm test` fails when the committed scorecard is stale or a number is worse than `bench/floor.json`, so a change to the gate, routing, approval rules or briefs shows its effect in its own diff.
+That line is the head of [bench/SCORECARD.md](bench/SCORECARD.md): 52 small fixtures, most with one planted problem (a skipped test, a committed key, a stub), the rest near-misses that must not fire, scored against what the gate, the approval rules and the base check do with them today, plus a replay of the gate over this repository's accepted commits and what agents are made to read. `npm run bench` regenerates it. `npm test` fails when the committed scorecard is stale or a number is worse than `bench/floor.json`, so a change to the gate, routing, approval rules or briefs shows its effect in its own diff.
 
 It measures how well the brakes catch bad work and what agents are made to read. It does not measure the quality of the software the factory builds. Real-job numbers (rework rounds, gate failures, tokens, from `node factory/bin/job.mjs stats`) are a separate measure, and need many jobs to mean anything.
 

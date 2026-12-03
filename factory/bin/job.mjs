@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
-  LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, computeStats, decideApproval, formatDuration,
+  LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderLessons, scanDiff, slugify, stageDurations, usageTotals,
 } from '../lib/core.mjs';
 import {
@@ -256,8 +256,10 @@ commands.create = ({ _, flags }) => {
   let id = idBase;
   for (let n = 2; existsSync(jobDir(id)); n++) id = `${idBase}-r${n}`;
   const base = baseBranch();
-  if (hasOrigin()) gitTry(['fetch', 'origin', base]);
-  const baseRef = gitTry(['rev-parse', '--verify', '--quiet', `origin/${base}`]).ok ? `origin/${base}` : base;
+  // baseRef is the ref the job will merge into: origin/<base> for a job that gets a pull request, the local base otherwise.
+  const remote = issue && GH_ENABLED && hasOrigin();
+  if (remote) gitTry(['fetch', 'origin', base]);
+  const baseRef = remote && gitTry(['rev-parse', '--verify', '--quiet', `origin/${base}`]).ok ? `origin/${base}` : base;
   const branch = `factory/${id}`;
   const worktree = resolve(ROOT, cfg.worktreeDir, id);
   mkdirSync(resolve(ROOT, cfg.worktreeDir), { recursive: true });
@@ -398,14 +400,12 @@ commands.grill = ({ _, flags }) => {
   specAccepted(job, 'Spec check passed.');
 };
 
-commands.gate = ({ _ }) => {
-  const job = loadJob(_[0]);
-  requireStage(job, 'build', 'gate');
+/**
+ * The whole gate on the worktree's HEAD, written to `file`. No transition and no accounting: the caller decides.
+ * `base` names the sha a base check merged in; without it, the gate records where `job.baseRef` is after the fetch.
+ */
+function runGate(job, file, title, { intro = '', base } = {}) {
   const wt = job.worktree;
-  if (!existsSync(wt)) fail(`Worktree is missing: ${wt}`);
-  transition(job, 'gate');
-  saveJob(job);
-
   const problems = [];
   const sections = [];
   const dirty = git(['status', '--porcelain'], wt);
@@ -414,10 +414,12 @@ commands.gate = ({ _ }) => {
   if (!ahead) problems.push(`No commits on ${job.branch}. Nothing was built.`);
 
   if (hasOrigin()) gitTry(['fetch', 'origin', job.base]);
+  const baseSha = base || git(['rev-parse', '--verify', job.baseRef], wt);
   const mt = gitTry(['merge-tree', '--write-tree', 'HEAD', job.baseRef], wt);
   if (mt.code === 1) problems.push(`The branch conflicts with ${job.baseRef}. Merge ${job.baseRef} into the branch and resolve the conflicts.`);
 
-  const scan = scanDiff(gitTry(['diff', `${job.baseRef}...HEAD`], wt).out, gitTry(['diff', '--name-status', `${job.baseRef}...HEAD`], wt).out, cfg);
+  const pinned = ['--no-color', '--no-ext-diff', '-M'];
+  const scan = scanDiff(gitTry(['diff', ...pinned, '--src-prefix=a/', '--dst-prefix=b/', '--diff-algorithm=myers', `${job.baseRef}...HEAD`], wt).out, gitTry(['diff', ...pinned, '--name-status', `${job.baseRef}...HEAD`], wt).out, cfg);
   if (scan.findings.length) {
     const rows = scan.findings.map((f) => `- ${f.blocking ? 'BLOCKING' : 'warning'} \`${f.rule}\`${f.file ? ` in ${f.file}${f.line ? `:${f.line}` : ''}` : ''}${f.detail ? `: ${f.detail}` : ''}`);
     sections.push(`## Slop and secrets scan\n\n${rows.join('\n')}`);
@@ -443,10 +445,21 @@ commands.gate = ({ _ }) => {
   }
 
   const pass = problems.length === 0;
-  const head = `# Gate, round ${job.round}: ${pass ? 'PASS' : 'FAIL'}\n\nDiff: ${scan.stats.files} files, +${scan.stats.added} -${scan.stats.removed}.`;
-  writeJobFile(job, `gate-${job.round}.md`, [head, pass ? '' : `## Must fix\n\n${problems.map((p) => `- ${p}`).join('\n')}`, ...sections].filter(Boolean).join('\n\n'));
+  const head = `# ${title}, round ${job.round}: ${pass ? 'PASS' : 'FAIL'}\n\n${intro}Checked against ${job.baseRef} at ${baseSha.slice(0, 7)}.\n\nDiff: ${scan.stats.files} files, +${scan.stats.added} -${scan.stats.removed}.`;
+  writeJobFile(job, file, [head, pass ? '' : `## Must fix\n\n${problems.map((p) => `- ${p}`).join('\n')}`, ...sections].filter(Boolean).join('\n\n'));
 
-  job.lastGate = { round: job.round, stats: scan.stats, none: checks.none, checks: checks.results.map((r) => ({ name: r.name, cmd: r.cmd, pass: r.pass, ms: r.ms })) };
+  const record = { round: job.round, stats: scan.stats, none: checks.none, checks: checks.results.map((r) => ({ name: r.name, cmd: r.cmd, pass: r.pass, ms: r.ms })), base: baseSha, head: git(['rev-parse', 'HEAD'], wt) };
+  return { pass, problems, record };
+}
+
+commands.gate = ({ _ }) => {
+  const job = loadJob(_[0]);
+  requireStage(job, 'build', 'gate');
+  if (!existsSync(job.worktree)) fail(`Worktree is missing: ${job.worktree}`);
+  transition(job, 'gate');
+  saveJob(job);
+  const { pass, problems, record } = runGate(job, `gate-${job.round}.md`, 'Gate');
+  job.lastGate = record;
   if (pass) {
     job.verdicts[job.round] = {};
     transition(job, 'review');
@@ -468,13 +481,17 @@ function prBody(job) {
   const rounds = Object.entries(job.verdicts).filter(([, v]) => Object.keys(v).length).map(([round, v]) => `- Round ${round}: ${Object.entries(v).map(([n, x]) => `${n} ${x.verdict}`).join(', ')}`);
   const spec = read('spec.md');
   const gate = job.lastGate || { checks: [] };
+  const sha = (s) => s.slice(0, 7);
+  const when = !gate.head || !gate.base ? 'These ran on this exact commit before any reviewer saw it.'
+    : gate.rechecked ? `These ran on this exact commit (${sha(gate.head)}) after the factory merged ${job.baseRef} at ${sha(gate.base)} into the branch. The reviewers saw the branch before that merge, which brought in only the base's own commits.`
+      : `These ran on this exact commit (${sha(gate.head)}, checked against ${job.baseRef} at ${sha(gate.base)}) before any reviewer saw it.`;
   const ran = gate.checks.length
     ? gate.checks.map((c) => `| \`${c.cmd}\` | ${c.pass ? 'passed' : 'FAILED'} | ${formatDuration(c.ms)} |`)
     : ['| (no checks configured) | - | - |'];
   const fold = (title, body) => (body ? `<details><summary>${title}</summary>\n\n${body.length > 20000 ? `${body.slice(0, 20000)}\n\n(truncated)` : body}\n\n</details>` : '');
   return [
     finishPrDescription(read('pr.md')),
-    `### Checks the factory ran\n\nThese ran on this exact commit before any reviewer saw it.\n\n| Check | Result | Time |\n|---|---|---|\n${ran.join('\n')}`,
+    `### Checks the factory ran\n\n${when}\n\n| Check | Result | Time |\n|---|---|---|\n${ran.join('\n')}`,
     `### Reviews\n\n${rounds.join('\n') || 'Reviews have not run yet.'}`,
     '---',
     job.issue ? `Closes #${job.issue}` : '',
@@ -548,8 +565,62 @@ function doMerge(job, by) {
   comment(job, `merged (${by === 'human' ? 'approved by a human' : 'auto-merged by the factory'}).`);
 }
 
+/** What the base check needs from git. Any git error throws, and the job is blocked rather than merged. */
+function baseFacts(job) {
+  if (job.baseRef.startsWith('origin/')) gitTry(['fetch', 'origin', job.base]);
+  const target = git(['rev-parse', '--verify', `${job.baseRef}^{commit}`]);
+  const head = git(['rev-parse', '--verify', `${job.branch}^{commit}`]);
+  const contained = gitTry(['merge-base', '--is-ancestor', target, head]);
+  if (contained.code !== 0 && contained.code !== 1) throw new Error(`git merge-base failed: ${contained.err}`);
+  const worktree = Boolean(job.worktree) && existsSync(job.worktree);
+  return { target, facts: { gatedHead: job.lastGate?.head || null, head, baseInHead: contained.code === 0, worktree, merge: null, checks: null } };
+}
+
+/** The base moved: merge its tip into the branch and run the whole gate on the result, then decide again. */
+function recheckBase(job, target, facts) {
+  const wt = job.worktree;
+  const file = `base-${job.round}.md`;
+  const moved = `The base branch moved: ${job.baseRef} is at ${target.slice(0, 7)}, which the gated branch did not contain.`;
+  const m = gitTry(['merge', '--no-ff', '-m', `Merge ${job.baseRef} into ${job.branch}`, target], wt);
+  let run = null;
+  if (!m.ok) {
+    gitTry(['merge', '--abort'], wt); // fails harmlessly when git refused to start the merge
+    writeJobFile(job, file, `# Base check, round ${job.round}: FAIL\n\n${moved} Merging it into the branch failed.\n\nChecked against ${job.baseRef} at ${target.slice(0, 7)}.\n\n## Must fix\n\n- Merge ${job.baseRef} into the branch and resolve the conflicts, then make the gate pass on the result.\n\n### Output of \`git merge\`\n\n\`\`\`\n${tail(`${m.out}\n${m.err}`.trim())}\n\`\`\``);
+  } else run = runGate(job, file, 'Base check', { intro: `${moved} The factory merged it into the branch and ran the whole gate again.\n\n`, base: target });
+  const after = { ...facts, head: git(['rev-parse', 'HEAD'], wt), merge: m.ok ? 'clean' : 'conflict', checks: run && (run.pass ? 'pass' : 'fail') };
+  return { d: decideBaseCheck(after, job, cfg), run };
+}
+
+/** Merges only what was checked: when the base moved, the base check runs first (see decideBaseCheck). */
 function tryMerge(job, by) {
-  try { doMerge(job, by); return report(job, `Merged (${by}).`); } catch (e) {
+  try {
+    const { target, facts } = baseFacts(job);
+    let d = decideBaseCheck(facts, job, cfg);
+    let run = null;
+    if (d.next === 'recheck') ({ d, run } = recheckBase(job, target, facts));
+    if (d.next === 'build') {
+      const file = `base-${job.round}.md`;
+      job.round = d.round;
+      job.blockedReason = null;
+      job.waitingFor = null;
+      transition(job, 'build', `base moved: see ${file}`);
+      comment(job, `the base branch moved and the combination did not pass. Back to the builder: see ${file}.`);
+      return report(job, `Base check FAILED. The builder must read ${file} and fix it.`);
+    }
+    if (d.next === 'human') {
+      blockJob(job, d.reason, 'approval');
+      job.prevStage = 'approve';
+      return report(job, 'Base check needs a human.');
+    }
+    if (run) {
+      job.lastGate = { ...run.record, rechecked: true };
+      transition(job, job.stage, `base moved: merged ${target.slice(0, 7)} and re-checked`);
+      saveJob(job);
+      openPr(job);
+    }
+    doMerge(job, by);
+    return report(job, `Merged (${by}).`);
+  } catch (e) {
     blockJob(job, `Merge failed: ${String(e.stderr || e.message).trim()}`, 'approval');
     job.prevStage = 'approve';
     return report(job, 'Merge failed.');
