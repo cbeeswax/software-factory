@@ -1,0 +1,23 @@
+// Fixed inputs for the cost measures: what agents are made to read.
+import { fileDiff } from './fixture.mjs';
+
+export const BRIEF_JOB = { title: 'Bench job', type: 'feature', risk: 'medium', pain: 'high', surfaces: ['logic', 'docs'] };
+
+// Two lessons for everyone and two per role. One is for bugs and one for UI work, so this job drops both;
+// the other 14 are more than a brief holds (12), so selection also truncates.
+const TAGS = ['all', 'intake', 'design', 'spec', 'grill', 'builder', 'reviewers', 'approver'];
+export const LESSONS = TAGS.flatMap((agent, i) => [0, 1].map((k) => {
+  const n = 2 * i + k + 1;
+  return {
+    id: `L${n}`, text: `Lesson ${n} for ${agent}: check the step this role keeps getting wrong before handing over.`,
+    agents: [agent], types: n === 3 ? ['bug'] : [], surfaces: n === 5 ? ['ui'] : [], jobs: [], seen: (n % 4) + 1,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: `2026-02-${String(n).padStart(2, '0')}T00:00:00.000Z`,
+  };
+}));
+
+const source = (name) => Array.from({ length: 20 }, (_, i) => `export const ${name}${i} = ${i};`);
+export const WHOLE_DIFF = ['alpha', 'beta', 'gamma', 'delta'].map((name) => fileDiff(`src/${name}.js`, { status: 'A', add: source(name) }).diff).join('');
+export const ROUND2_DELTA = fileDiff('src/gamma.js', { remove: ['export const gamma3 = 3;'], add: ['export const gamma3 = 33;'] }).diff;
+
+export const FIRST_FAILURE = 'FIRST FAILURE: expected 2, got 3';
+export const CHECK_OUTPUT = [FIRST_FAILURE, ...Array.from({ length: 999 }, (_, i) => `ok ${i + 2} - noise check ${i + 2} passed`)].join('\n');

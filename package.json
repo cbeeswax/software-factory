@@ -14,6 +14,7 @@
   },
   "scripts": {
     "test": "node --test test/",
+    "bench": "node bench/run.mjs",
     "dashboard": "node factory/dashboard/server.mjs",
     "queue": "node factory/bin/job.mjs queue",
     "collect": "node factory/bin/collect.mjs"

@@ -13,7 +13,8 @@ This repository is the factory itself: a Claude Code skill, a set of subagents, 
 - `factory/lib/env.mjs`, `factory/lib/checks.mjs`: git, GitHub, the filesystem and shell commands.
 - `factory/bin/job.mjs`: the job state machine and the only writer of `job.json`.
 - `factory/bin/collect.mjs`, `skills.mjs`, `guard.mjs`, `checks.mjs`, `factory/dashboard/`: the collector, the skills installer, the secret-blocking hook, the checks runner, the dashboard.
-- `test/`: `core.test.mjs` for the pure logic, `job.test.mjs` for the lifecycle against real throwaway git repositories.
+- `test/`: `core.test.mjs` for the pure logic, `job.test.mjs` for the lifecycle against real throwaway git repositories, `bench.test.mjs` for the benchmark's ratchet.
+- `bench/`: the seeded-defect benchmark (not installed into projects). Cases in `bench/cases/`, the one seam over factory code in `bench/adapter.mjs`, the generated `bench/SCORECARD.md` and `bench/scorecard.json`, and the floor they may not fall below in `bench/floor.json`.
 
 ## Working here
 
@@ -24,6 +25,7 @@ This repository is the factory itself: a Claude Code skill, a set of subagents, 
 - Agents never write job state. If a change makes an agent edit `job.json`, the design is wrong.
 - Scripts must work on Windows, macOS and Linux: use `execFileSync` with argument arrays, never string-built shell commands, except for user-configured check commands.
 - Test fixtures that look like credentials are assembled at runtime from pieces, so secret scanners (including this factory's own) do not flag the repository.
+- A change to the gate, routing, approval rules or briefs must move a scorecard number or add a case to `bench/cases/`, and its pull request description states the before and after numbers. Run `npm run bench` and commit `bench/SCORECARD.md` and `bench/scorecard.json`.
 
 ## Software factory
 
