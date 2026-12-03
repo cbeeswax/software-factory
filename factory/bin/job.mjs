@@ -505,6 +505,7 @@ function gateBaseConflict(job, file, target, m) {
 /**
  * What the builder changed in a reopened round: the diff from the reviewed head merged with `target` (conflict
  * markers left in) to HEAD. Read untrimmed, so leading blank lines keep their line numbers. Null on any git failure.
+ * A conflicted path whose text cannot be read is left out of `texts`, which brings back the full panel.
  */
 function resolutionFacts(job, target) {
   const reviewed = job.reopened.reviewedHead;
@@ -516,8 +517,17 @@ function resolutionFacts(job, target) {
   };
   try {
     run(['merge-base', '--is-ancestor', reviewed, 'HEAD']);
-    const [tree, ...rest] = run(['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', reviewed, target], [0, 1]).split('\0');
-    const conflicted = [...new Set(rest.slice(0, rest.indexOf('') < 0 ? rest.length : rest.indexOf('')))];
+    const [tree, ...rest] = run(['merge-tree', '--write-tree', '--name-only', '-z', reviewed, target], [0, 1]).split('\0');
+    const end = rest.indexOf('') < 0 ? rest.length : rest.indexOf('');
+    const conflicted = [...new Set(rest.slice(0, end))];
+    // Messages follow: <number of paths>, the paths, a stable conflict type, the message text.
+    const wholeFile = [];
+    for (let i = end + 1; i < rest.length && rest[i];) {
+      const n = Number(rest[i]);
+      const paths = rest.slice(i + 1, i + 1 + n);
+      if (['CONFLICT (binary)', 'CONFLICT (modify/delete)'].includes(rest[i + 1 + n])) wholeFile.push(...paths);
+      i += n + 3;
+    }
     const diff = ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--no-renames'];
     const texts = Object.create(null);
     for (const path of conflicted) {
@@ -529,6 +539,7 @@ function resolutionFacts(job, target) {
       files: run([...diff, '--name-only', '-z', tree, 'HEAD']).split('\0').filter(Boolean),
       diff: run([...diff, '-U0', '--src-prefix=a/', '--dst-prefix=b/', '--diff-algorithm=myers', tree, 'HEAD']),
       texts,
+      wholeFile,
     };
   } catch {
     return null;

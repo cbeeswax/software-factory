@@ -322,19 +322,23 @@ export function roundReviewers(job, round = job.round) {
   return kept.length ? kept : job.reviewers;
 }
 
-// A hunk is inside when its old lines fit in one region; a pure insertion comes after line oldStart.
+// A hunk is inside when its old lines fit in one region. A pure insertion comes after line oldStart, so it is
+// inside only between the marker lines: never directly before the opening marker or after the closing one.
 const hunkInside = ({ oldStart, oldLines }, regions) => regions.some(([start, end]) => (oldLines === 0
-  ? start - 1 <= oldStart && oldStart <= end
+  ? start <= oldStart && oldStart < end
   : start <= oldStart && oldStart + oldLines - 1 <= end));
 
 /** What a round's resolution changed outside the conflict blocks: `path`, or `path:<oldStart>` per hunk. */
-function beyondConflict({ conflicted = [], files = [], diff = '', texts = {} }) {
+function beyondConflict({ conflicted = [], files = [], diff = '', texts = {}, wholeFile = [] }) {
   const hunks = new Map(parseDiff(diff).map((f) => [f.path, f.hunks]));
   const beyond = [];
   for (const path of new Set([...files, ...hunks.keys()])) {
     if (!conflicted.includes(path)) { beyond.push(path); continue; }
-    const regions = conflictRegions(Object.hasOwn(texts, path) ? texts[path] : undefined);
-    if (!regions.length) continue; // binary, modify/delete or no text: the whole file is the conflict
+    const regions = conflictRegions(texts[path]);
+    if (!regions.length) { // no markers: only a binary or modify/delete conflict git reported is all conflict
+      if (!wholeFile.includes(path)) beyond.push(path);
+      continue;
+    }
     const own = hunks.get(path) || [];
     if (!own.length) { beyond.push(path); continue; } // deleted outright, or a mode-only change
     for (const h of own) if (!hunkInside(h, regions)) beyond.push(`${path}:${h.oldStart}`);
@@ -346,7 +350,9 @@ function beyondConflict({ conflicted = [], files = [], diff = '', texts = {} }) 
  * Who reviews this round. A round reopened only because the base moved, after every reviewer passed the round
  * before, gets cfg.routing.conflictOnly when every change since the reviewed head (merged with the base) lies
  * inside a conflict block. Anything else, including any fact that could not be read, gets the full panel.
- * `resolution` is null or { conflicted, files, diff, texts }, gathered by job.mjs.
+ * `resolution` is null or { conflicted, files, diff, texts, wholeFile }, gathered by job.mjs: `texts` holds the
+ * merged text of each conflicted path that could be read, `wholeFile` the paths git reported as binary or
+ * modify/delete conflicts.
  */
 export function decidePanel({ reopened, previous, resolution }, job, cfg = DEFAULT_CONFIG) {
   const all = job.reviewers.map((r) => r.name);
@@ -354,7 +360,8 @@ export function decidePanel({ reopened, previous, resolution }, job, cfg = DEFAU
   if (!reopened || reopened.round !== job.round || !['base-conflict', 'base-checks'].includes(reopened.rule)) return full('a normal round');
   const unpassed = all.filter((n) => !(previous && Object.hasOwn(previous, n) && previous[n].verdict === 'pass'));
   if (unpassed.length) return full(`not every reviewer passed the round before (${unpassed.join(', ')})`);
-  if (!resolution) return full('the resolution could not be read');
+  const unread = (path) => !Object.hasOwn(resolution.texts || {}, path);
+  if (!resolution || (resolution.conflicted || []).some(unread)) return full('the resolution could not be read');
   const beyond = beyondConflict(resolution);
   if (beyond.length) return full('the resolution changes lines outside the conflict', beyond.slice(0, 20));
   const reviewers = all.filter((n) => (cfg.routing.conflictOnly || []).includes(n));

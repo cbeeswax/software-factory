@@ -299,6 +299,21 @@ test('base check: a conflicted file with a non-ASCII name is matched across ever
   } finally { r.cleanup(); }
 });
 
+test('base check: a file the base deleted and the job changed is all conflict, because git reports it as modify/delete', () => {
+  const r = makeRepo();
+  try {
+    onMain(r, 'm.txt', 'one\n');
+    const id = toApprove(r, 'Change m', 'm.txt', 'job\n');
+    r.g('rm', '-q', 'm.txt');
+    r.g('commit', '-q', '-m', 'main: drop m.txt');
+    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Base check FAILED/);
+    spawnSync('git', ['merge', 'main'], { cwd: r.state(id).worktree });
+    r.commit(id, 'm.txt', 'job, kept\n', 'merge main and keep m.txt');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.equal(r.state(id).panels['2'].rule, 'conflict-only', r.state(id).panels['2'].reason);
+  } finally { r.cleanup(); }
+});
+
 test('base check: a clean merge that fails the gate goes back to the builder with the merge commit kept', () => {
   const r = makeRepo();
   try {
