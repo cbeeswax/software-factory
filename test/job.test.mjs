@@ -73,6 +73,27 @@ function passAllReviews(r, id) {
   }
 }
 
+// A job built, gated and reviewed, waiting for `approve`.
+function toApprove(r, title, file, text) {
+  const id = toBuild(r, title);
+  specDone(r, id);
+  r.commit(id, file, text);
+  assert.match(r.job('gate', id).out, /Gate PASSED/);
+  passAllReviews(r, id);
+  return id;
+}
+
+// Another job merges first: a commit lands on main in the main checkout. Returns its sha.
+function onMain(r, file, text) {
+  writeFileSync(join(r.root, file), text);
+  r.g('add', '-A');
+  r.g('commit', '-q', '-m', `main: ${file}`);
+  return r.g('rev-parse', 'HEAD').trim();
+}
+
+const jobText = (r, id, name) => readFileSync(join(r.root, 'factory', 'jobs', id, name), 'utf8');
+const branchHead = (r, id) => r.g('rev-parse', r.state(id).branch).trim();
+
 test('happy path: a low-risk local job is built, gated, reviewed and auto-merged', () => {
   const r = makeRepo();
   try {
@@ -104,6 +125,109 @@ test('happy path: a low-risk local job is built, gated, reviewed and auto-merged
     assert.equal(readFileSync(join(r.root, 'hello.txt'), 'utf8'), 'hello\n');
     assert.equal(existsSync(s.worktree), false, 'worktree is removed after merge');
     assert.deepEqual(s.history.map((h) => h.stage), ['intake', 'spec', 'build', 'gate', 'review', 'approve', 'merged']);
+    assert.deepEqual(s.lastGate, lastGate, 'the base did not move, so nothing was checked again');
+    assert.equal(existsSync(join(r.root, 'factory', 'jobs', id, 'base-1.md')), false);
+  } finally { r.cleanup(); }
+});
+
+test('base check: the base moved and merges cleanly, so the job is re-gated and merges with no new review', () => {
+  const r = makeRepo();
+  try {
+    const id = toApprove(r, 'Add a', 'a.txt', 'a\n');
+    const gated = r.state(id).lastGate;
+    assert.match(r.job('pr-preview', id).out, new RegExp(`These ran on this exact commit \\(${gated.head.slice(0, 7)}, checked against main at ${gated.base.slice(0, 7)}\\) before any reviewer saw it\\.`));
+    const tip = onMain(r, 'b.txt', 'b\n');
+    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Merged \(factory\)/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.mergedBy, s.round, s.gateFailures, s.mistakes, Object.keys(s.verdicts)], ['merged', 'factory', 1, 0, [], ['1']]);
+    assert.equal(readFileSync(join(r.root, 'a.txt'), 'utf8'), 'a\n');
+    assert.equal(readFileSync(join(r.root, 'b.txt'), 'utf8'), 'b\n');
+    const file = jobText(r, id, 'base-1.md');
+    assert.match(file, /^# Base check, round 1: PASS\n\nThe base branch moved/);
+    assert.match(file, new RegExp(`Checked against main at ${tip.slice(0, 7)}\\.`));
+    assert.deepEqual([s.lastGate.rechecked, s.lastGate.base], [true, tip]);
+    assert.ok(r.g('rev-list', '--parents', '-n', '1', s.lastGate.head).trim().split(' ').slice(1).includes(tip), 'the merged head has the main tip as a parent');
+    assert.ok(s.history.some((h) => h.note === `base moved: merged ${tip.slice(0, 7)} and re-checked`));
+    const preview = r.job('pr-preview', id).out;
+    assert.match(preview, new RegExp(`These ran on this exact commit \\(${s.lastGate.head.slice(0, 7)}\\) after the factory merged main at ${tip.slice(0, 7)} into the branch`));
+    assert.doesNotMatch(preview, /before any reviewer saw it/);
+  } finally { r.cleanup(); }
+});
+
+test('base check: a human who approved is not asked again when the base merges cleanly', () => {
+  const r = makeRepo({ approval: { auditRate: 0, autoMerge: true, escalatePaths: ['billing.txt'] } });
+  try {
+    const id = toApprove(r, 'Touch billing', 'billing.txt', '10\n');
+    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Escalated to a human/);
+    assert.equal(r.state(id).waitingFor, 'approval');
+    const tip = onMain(r, 'b.txt', 'b\n');
+    assert.match(r.job('approve-human', id).out, /Merged \(human\)/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.mergedBy], ['merged', 'human']);
+    const notes = s.history.filter((h) => h.stage === 'needs-human').map((h) => h.note);
+    assert.match(notes[0], /Touches protected paths/);
+    assert.deepEqual(notes.slice(1), [`base moved: merged ${tip.slice(0, 7)} and re-checked`], 'never blocked again, only the base check noted');
+    assert.match(jobText(r, id, 'base-1.md'), /^# Base check, round 1: PASS/);
+  } finally { r.cleanup(); }
+});
+
+test('base check: a conflict with the moved base goes back to the builder, then through gate and every review again', () => {
+  const r = makeRepo();
+  try {
+    const id = toApprove(r, 'Write a', 'a.txt', 'job\n');
+    const gateFile = jobText(r, id, 'gate-1.md');
+    const gatedHead = r.state(id).lastGate.head;
+    const tip = onMain(r, 'a.txt', 'main\n');
+    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Base check FAILED/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.round, s.gateFailures, s.mistakes, s.blockedReason, s.waitingFor], ['build', 2, 0, [], null, null]);
+    assert.equal(s.history.at(-1).note, 'base moved: see base-1.md');
+    assert.equal(branchHead(r, id), gatedHead, 'the merge was aborted');
+    assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: s.worktree, encoding: 'utf8' }), '');
+    const file = jobText(r, id, 'base-1.md');
+    assert.match(file, /^# Base check, round 1: FAIL/);
+    assert.match(file, new RegExp(`main at ${tip.slice(0, 7)}`));
+    assert.match(file, /Merge main into the branch and resolve the conflicts/);
+    assert.equal(jobText(r, id, 'gate-1.md'), gateFile, 'the gate file of the reviewed round is untouched');
+    assert.equal(existsSync(join(r.root, 'factory', 'jobs', id, 'gate-2.md')), false);
+
+    spawnSync('git', ['merge', 'main'], { cwd: s.worktree });
+    r.commit(id, 'a.txt', 'job and main\n', 'merge main and resolve');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.deepEqual([r.state(id).stage, r.state(id).verdicts['2']], ['review', {}]);
+    passAllReviews(r, id);
+    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Merged \(factory\)/);
+  } finally { r.cleanup(); }
+});
+
+test('base check: a clean merge that fails the gate goes back to the builder with the merge commit kept', () => {
+  const r = makeRepo();
+  try {
+    const id = toApprove(r, 'Add a', 'a.txt', 'a\n');
+    writeFileSync(join(r.root, 'check.js'), 'const fs = require("fs");\nif (fs.existsSync("a.txt") && fs.existsSync("b.txt")) { console.error("a and b clash"); process.exit(1); }\n');
+    const tip = onMain(r, 'b.txt', 'b\n');
+    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Base check FAILED/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.round, s.gateFailures, s.mistakes], ['build', 2, 0, []]);
+    const file = jobText(r, id, 'base-1.md');
+    assert.match(file, /^# Base check, round 1: FAIL/);
+    assert.match(file, /Check `node check\.js` failed/);
+    assert.match(file, /a and b clash/);
+    assert.ok(r.g('rev-list', '--parents', '-n', '1', branchHead(r, id)).trim().split(' ').slice(1).includes(tip));
+    assert.equal(existsSync(join(r.root, 'a.txt')), false, 'nothing merged into main');
+  } finally { r.cleanup(); }
+});
+
+test('base check: a branch that changed after the gate is not merged', () => {
+  const r = makeRepo();
+  try {
+    const id = toApprove(r, 'Add a', 'a.txt', 'a\n');
+    r.commit(id, 'late.txt', 'unreviewed\n');
+    r.job('approve', id, '--decision', 'merge', '--reason', 'ok');
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage], ['needs-human', 'approval', 'approve']);
+    assert.match(s.blockedReason, /changed after it was gated/);
+    assert.equal(existsSync(join(r.root, 'a.txt')), false, 'nothing merged into main');
   } finally { r.cleanup(); }
 });
 
@@ -405,6 +529,7 @@ test('the gate requires a pull request description in the fixed format', () => {
     specDone(r, id);
     r.commit(id, 'a.txt', 'v1\n');
     const gateFile = () => readFileSync(join(r.root, 'factory', 'jobs', id, 'gate-1.md'), 'utf8');
+    assert.match(r.job('pr-preview', id).out, /\n\nThese ran on this exact commit before any reviewer saw it\.\n\n/, 'no gate yet: no shas to name');
 
     rmSync(join(r.root, 'factory', 'jobs', id, 'pr.md'));
     assert.match(r.job('gate', id).out, /Gate FAILED/);
