@@ -241,6 +241,7 @@ Everything is in `factory/factory.config.json`.
 | `specReview` | `true` | Run the spec check before building. |
 | `maxSpecRounds` | `2` | Times the spec writer may revise on its own before the open gaps go to a human. |
 | `maxAutoAnswers` | `2` | Times per job the factory may accept the spec check's recommended answers itself when no item needs a human. `0` turns this off. |
+| `probes.anchors` | 40 names (`afterGrill`, `decideApproval`, `REVIEW_CONTRACT.md`, ...) | Names of the functions, config keys and files that decide whether a job skips a human, a reviewer or a stage. A spec or diff that names one needs a `## Boundary probes` section and a probe beyond it (lesson L10). Hand-maintained; `[]` turns the check off. |
 | `playbooks` | see `core.mjs` | Per kind of job: whether it is designed and spec-checked, how the builder approaches it, which skills fit. |
 | `routing` | see `core.mjs` | Which reviewers run for which risk levels, kinds of job and areas of code. |
 | `memory.maxLessonsInBrief` | `12` | How many lessons a job brief carries. |

@@ -16,6 +16,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 - `<job dir>/design.md`, if the job had a design stage. Its decisions are settled: build the spec on them, copy them into "Decisions that are hard to reverse", and carry its open questions into Assumptions. Do not redesign.
 - `<job dir>/grill-*.md`: the spec check's findings on an earlier draft. For the newest one, close every item under "Gaps the spec writer should close" in the spec itself, and record each recommended answer you adopt under Assumptions.
 - `<job dir>/feedback-*.md`: human feedback and answers. They override the spec check's recommendations and your previous choices.
+- `<job dir>/probes-*.md`: what the factory's Boundary probes check found wrong in an earlier draft. Fix every item.
 - The worktree: read the code this will touch. Match its existing patterns and names.
 
 ## Skills
@@ -25,6 +26,17 @@ Load these if your harness has them (in Claude Code, through the Skill tool; wit
 ## How much to plan
 
 The brief says what kind of job this is. A bug spec states the wrong behaviour, the intended behaviour, and how to reproduce it; a refactor spec states what must not change and how that will be proven; a spike spec states the question to answer. Plan in proportion to how expensive a wrong decision would be. A copy change needs five lines. A schema change needs the schema written out, the migration path, and the alternatives you rejected. Do not pad a small job with ceremony, and do not wave through a decision that other code will be built on.
+
+## Boundary probes
+
+When the spec names a function, config key or file that decides whether a job skips a human, a reviewer or a stage (the names in `probes.anchors` in `DEFAULT_CONFIG`, `factory/lib/core.mjs`), `job.mjs spec-done` refuses it until its `## Boundary probes` section passes, and lists what is wrong in `probes-<spec round>.md`. A spec that has the section is always checked. The rule's pass condition is an allowlist: name the exact input shapes it passes, and probe every boundary.
+
+- Declare each allowed input line as `- S1: ` followed by one code span holding its shape, and nothing else on the line (a double-backtick span when the shape holds backticks). Declare each relation between values as `- R1: ` and one code span, such as `passed + skipped = run`. A line that looks like a declaration but is not exactly one is a problem and declares nothing.
+- Every value in a shape is a placeholder: `<name>` for text, `<name:n>` for a number, the name lower case and used once. Type every number as `<name:n>`: code cannot check a literal number.
+- Then a `| Probe | Input | Expected |` table. Probe holds comma-separated tags; Expected is `pass` or `hold`, with an optional note in parentheses. Rows end at the first line that does not start with `|`.
+- Coverage: per shape the tags `S1 missing`, `S1 twice` and `S1 stray`; per placeholder one tag naming it (`cmd any`); per number `run=0` and `run=max`, where max is the largest value the rule should accept or could see; per relation `R1 edge` and `R1 past`. Where a bound exists, add a `run=max+1` row as well. One row cannot hold both ends of a value or both sides of a relation.
+
+A change that adds a function or config key deciding a skip must add its name to `probes.anchors` in `DEFAULT_CONFIG`; the list is hand-maintained.
 
 ## Output
 
@@ -56,6 +68,9 @@ Ordered, small tasks. Each names the files it touches and the test that proves i
 ## Test plan
 Which criteria are proven by unit tests, which by integration tests, and which need a browser or a
 manual check. Prefer the lowest level that proves the behaviour.
+
+## Boundary probes
+(When the spec names a rule that skips a human, a reviewer or a stage; see "Boundary probes" above.)
 
 ## Assumptions
 Anything you decided without being told.
