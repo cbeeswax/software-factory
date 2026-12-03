@@ -246,7 +246,7 @@ Everything is in `factory/factory.config.json`.
 | `skills.autoInstall` | `true` | Install missing agent skills automatically. |
 | `skills.sources` | see file | Which skills the factory expects, and the repository each comes from. |
 | `skills.optional` | see file | Skills some agents name and use when present, which the factory never installs. |
-| `checks` | auto-detected | Commands the gate runs in the job's worktree. |
+| `checks` | auto-detected | Commands the gate runs in the job's worktree. See [Recommended checks](#recommended-checks) for external tools worth adding. |
 | `setup` | auto-detected | Commands that prepare a fresh worktree, such as `npm ci`. |
 | `models` | see file | Model per stage, and per risk level for reviewers. |
 | `approval.autoMerge` | `false` | Allow merges with no human. Off until you trust the checks and reviews. |
@@ -259,6 +259,33 @@ Everything is in `factory/factory.config.json`.
 | `slop.mode` | `fail` | `fail` blocks on slop findings; `warn` only reports them. Credentials always block. |
 | `collect.sources` | inbox | Where new work comes from (below). |
 | `pricing` | `{}` | Dollars per million tokens by model name, to show cost estimates on the dashboard. |
+
+### Recommended checks
+
+The gate's built-in scan reads only the diff. It does not look for secrets buried in earlier commits, lint your code, find unused or duplicated code, audit your dependencies or validate design tokens. These external tools cover that ground. The factory does not install or run any of them: you install the ones you want, add them to `checks` in `factory/factory.config.json`, and the gate runs them like any other check. A non-zero exit fails the gate.
+
+| Concern | Command | What it fails on |
+|---|---|---|
+| Secrets in history | `gitleaks git --log-opts="<base>..HEAD"` | Secrets in the commits the change adds. |
+| Lint | `npx @biomejs/biome ci --changed --since=<base>` | Lint and format problems in the files the change touches, including ones those files already had. |
+| Unused code, duplication, cycles (JS and TS only; pin the version, for example `npx fallow@<version> audit ...`) | `npx fallow audit --base <base>` | Findings the change introduces. Existing findings do not fail it. |
+| Duplication in any language | `npx jscpd . --baseline-from-ref <base> --fail-on-new-clones 0` | Clones that are not in `<base>`. Leave `threshold` out of the jscpd config, or old clones fail it too. |
+| Vulnerable dependencies | `osv-scanner scan source -r .` | Every known-vulnerable dependency in the whole tree, new or not. It has no mode limited to the change. |
+| Design tokens | `npx -p @google/design.md designmd lint DESIGN.md` | Errors anywhere in the file, not only the lines the change touched. `DESIGN.md` here is your project's own design-token file in the [`@google/design.md`](https://github.com/google-labs-code/design.md) format, not `factory/DESIGN.md`. |
+
+`<base>` stands for the job's base branch or ref. The gate does not fill it in: it runs each command exactly as written, so write your own ref into the command, for example `origin/main`. That ref must exist in the job's worktree, which it does for a remote branch the worktree's repository has fetched.
+
+Each command runs through the platform shell (`cmd.exe` on Windows, `/bin/sh` elsewhere), so it must work in both. Inside the JSON config, escape the inner double quotes as `\"`:
+
+```json
+"checks": [
+  { "name": "test", "cmd": "npm test" },
+  { "name": "secrets", "cmd": "gitleaks git --log-opts=\"origin/main..HEAD\"" },
+  { "name": "lint", "cmd": "npx @biomejs/biome ci --changed --since=origin/main" },
+  { "name": "duplication", "cmd": "npx jscpd . --baseline-from-ref origin/main --fail-on-new-clones 0" },
+  { "name": "dependencies", "cmd": "osv-scanner scan source -r ." }
+]
+```
 
 ### Sources of work
 

@@ -19,7 +19,7 @@ One term here is this factory's own. A **job** is one ticket's whole journey: th
 
 Every trigger is an accelerator. These are the brakes, and the factory starts with all three on.
 
-- **Automated checks:** the gate. The project's own checks, plus the scan for credentials, suppressed checks, skipped or deleted tests, oversized changes, and a missing pull request description.
+- **Automated checks:** the gate. The project's own checks, plus the scan for credentials, suppressed checks, skipped or deleted tests, oversized changes, and a missing pull request description. The README's "Recommended checks" section lists external tools a project can add to its own checks for what that scan does not cover.
 - **Automated review:** the reviewer runs. Each reads the diff cold, in its own context, against the ticket and the spec.
 - **Human review:** `approval.autoMerge` is `false` by default, so a human reads every pull request. What they catch becomes lessons, and lessons that recur become checks.
 - **The scorecard, a brake on the factory itself** (this repository only, `bench/`). A **case** is one fixture with at most one planted problem and the outcome a good factory should give; a **planted case** expects a response, a **clean case** is a near-miss that must not fire, and each belongs to a **class** (the kind of problem). The adapter asks four **probes** (gate, approval, routing, evidence) and records each response as a **signal**. The **scorecard** counts what was detected and what fired; the **replay** runs the gate's diff scan over accepted commits up to a pinned one; the **floor** holds the counts, and `npm test` fails when a number falls below it or the committed scorecard is stale.
