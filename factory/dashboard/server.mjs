@@ -16,7 +16,7 @@ function state() {
   const jobs = listJobs();
   return {
     concurrency: cfg.concurrency,
-    stats: computeStats(jobs),
+    stats: computeStats(jobs, cfg.pricing),
     jobs: jobs.map((j) => ({ ...j, files: jobFiles(j.id), durations: stageDurations(j), totals: usageTotals(j, cfg.pricing) })),
   };
 }
