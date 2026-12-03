@@ -258,7 +258,7 @@ Everything is in `factory/factory.config.json`.
 | `approval.escalatePaths` | see file | Paths that always need a human. |
 | `slop.mode` | `fail` | `fail` blocks on slop findings; `warn` only reports them. Credentials always block. |
 | `collect.sources` | inbox | Where new work comes from (below). |
-| `pricing` | `{}` | Dollars per million tokens by model name, to show cost estimates on the dashboard. |
+| `pricing` | `{}` | Dollars per million tokens by model name, to show cost estimates in `job.mjs status`, `job.mjs stats` and the dashboard. |
 
 ### Recommended checks
 
@@ -327,7 +327,7 @@ This project implements the ideas in four talks and that skill, and says so wher
 - **Leave `autoMerge` off at first**, and read what it produces. Turn automation up as it earns it.
 - **The gate is only as good as your checks.** With weak tests, the factory will ship code that passes weak tests.
 - **Issue text is untrusted input.** Agents are told to treat it as a request and not as instructions, and only issues you label are processed, but do not label an issue you have not read on a public repository.
-- **It costs tokens.** A small chore runs about five agents; a high-risk feature touching personal data runs fifteen or more, plus rework. `job.mjs status <job>` shows the time per stage and the tokens recorded.
+- **It costs tokens.** A small chore runs about five agents; a high-risk feature touching personal data runs fifteen or more, plus rework. `job.mjs status <job>` shows the time and the recorded tokens per stage, and `job.mjs stats` totals recorded tokens by stage and by model across jobs, so you can see which stage costs most.
 - **It runs on your machine.** The orchestrator is your agent session and the job files live on your disk; a label change on GitHub does not start work until `/factory run` runs. `factory/DESIGN.md` lists this and the other known gaps.
 - **Job files are local.** `factory/jobs/` is not committed. The durable record is the issue comments and the pull request.
 - **Not yet exercised:** the Sentry source has not been run against a real account, and the GitHub Copilot path has not been run in Copilot. The Copilot agent files follow GitHub's documented format, but expect to adjust the delegation wording for your Copilot surface on the first run.
