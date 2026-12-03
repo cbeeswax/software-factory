@@ -47,6 +47,12 @@ test('the adapter turns factory decisions into signals and reports a crash inste
   assert.deepEqual([crashed.unsupported, typeof crashed.error], [['routing'], 'string']);
 });
 
+test('each unprobed-rule case fires only its one intended rule, and the clean twin fires nothing', () => {
+  const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `unprobed-rule/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
+  assert.deepEqual(['syntax-rows-only', 'no-section', 'no-probes-beyond', 'clean-probed'].map(fired),
+    [['spec:block:probe-uncovered'], ['spec:block:probes-missing'], ['evidence:block:probes-beyond-missing'], []]);
+});
+
 test('validateCases accepts the committed cases and names each broken one', () => {
   assert.deepEqual(validateCases(cases), []);
   const p = defineCase('debris/extra', 'block', 'Extra', fixture(fileDiff('a.js', { add: ['x'] })));

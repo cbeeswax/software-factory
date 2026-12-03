@@ -2,7 +2,7 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, LESSON_AGENTS, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decidePanel, mergeConfig, planJob, renderBrief, renderCheck, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import { DEFAULT_CONFIG, LESSON_AGENTS, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decidePanel, mergeConfig, missingBoundaryProbes, planJob, renderBrief, renderCheck, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 import { tail } from '../factory/lib/checks.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
@@ -21,8 +21,9 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     const files = fixture.nameStatus.split(/\r?\n/).filter(Boolean).map((row) => row.split('\t').at(-1));
     const evidence = [];
     if (fixture.spec !== undefined || fixture.build !== undefined) {
-      evidence.push(...checkBuildNote({ spec: fixture.spec ?? '', note: fixture.build ?? null, files: fixture.files ?? files, round: 1 }).problems);
+      evidence.push(...checkBuildNote({ spec: fixture.spec ?? '', note: fixture.build ?? null, files: fixture.files ?? files, round: 1, diff: fixture.diff }, cfg).problems);
     }
+    if (fixture.spec !== undefined) for (const p of missingBoundaryProbes(fixture.spec, cfg).problems) signals.push({ probe: 'spec', outcome: 'block', rule: p.rule });
     for (const r of fixture.reviews ?? []) evidence.push(...checkReview(r.text, r.verdict));
     for (const p of evidence) signals.push({ probe: 'evidence', outcome: 'block', rule: p.rule });
     // A fixture without a gate record is about something else, so its gate counts as one that ran checks.

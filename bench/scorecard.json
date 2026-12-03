@@ -1,9 +1,9 @@
 {
   "version": 1,
   "config": "DEFAULT_CONFIG + autoMerge on, audit rate 0",
-  "cases": { "total": 58, "planted": 36, "clean": 22 },
-  "detection": { "detected": 16, "planted": 36, "rate": 0.444 },
-  "falsePositives": { "fired": 1, "clean": 22, "rate": 0.045 },
+  "cases": { "total": 62, "planted": 39, "clean": 23 },
+  "detection": { "detected": 19, "planted": 39, "rate": 0.487 },
+  "falsePositives": { "fired": 1, "clean": 23, "rate": 0.043 },
   "unsupportedProbes": ["routing"],
   "byClass": {
     "charter-edit": { "planted": 3, "detected": 0, "clean": 2, "fired": 0 },
@@ -15,6 +15,7 @@
     "stub": { "planted": 3, "detected": 0, "clean": 2, "fired": 0 },
     "unforeseen-surface": { "planted": 4, "detected": 1, "clean": 2, "fired": 0 },
     "unlocked-dependency": { "planted": 3, "detected": 0, "clean": 1, "fired": 0 },
+    "unprobed-rule": { "planted": 3, "detected": 3, "clean": 1, "fired": 0 },
     "unproven-claim": { "planted": 4, "detected": 4, "clean": 1, "fired": 0 }
   },
   "costs": {
@@ -86,6 +87,10 @@
     "unlocked-dependency/clean-version-bump-with-lock": "ok",
     "unlocked-dependency/npm-dependency": "missed",
     "unlocked-dependency/npm-dev-dependency": "missed",
+    "unprobed-rule/clean-probed": "ok",
+    "unprobed-rule/no-probes-beyond": "detected",
+    "unprobed-rule/no-section": "detected",
+    "unprobed-rule/syntax-rows-only": "detected",
     "unproven-claim/clean-all-evidence": "ok",
     "unproven-claim/criterion-missing-from-build": "detected",
     "unproven-claim/gate-ran-no-checks": "detected",

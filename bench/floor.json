@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 16,
+  "detected": 19,
   "falsePositivesMax": 1,
   "replayFindingsMax": 4,
   "byClass": {
@@ -13,6 +13,7 @@
     "stub": { "detected": 0 },
     "unforeseen-surface": { "detected": 1 },
     "unlocked-dependency": { "detected": 0 },
+    "unprobed-rule": { "detected": 3 },
     "unproven-claim": { "detected": 4 }
   }
 }
