@@ -101,6 +101,8 @@ function onMain(r, file, text) {
 
 const jobText = (r, id, name) => readFileSync(join(r.root, 'factory', 'jobs', id, name), 'utf8');
 const branchHead = (r, id) => r.g('rev-parse', r.state(id).branch).trim();
+const gatedLines = (text) => text.split('\n').filter((line) => line.startsWith('Gated commit:'));
+const worktreeHead = (r, id) => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: r.state(id).worktree, encoding: 'utf8' }).trim();
 const parents = (r, sha) => r.g('rev-list', '--parents', '-n', '1', sha).trim().split(' ').slice(1);
 
 // Round 1 was reviewed, then main changed the same file: the base check sends the job back to build for
@@ -134,6 +136,11 @@ test('happy path: a low-risk local job is built, gated, reviewed and auto-merged
     assert.equal(lastGate.base, r.g('rev-parse', 'main').trim());
     assert.match(readFileSync(join(r.root, 'factory', 'jobs', id, 'gate-1.md'), 'utf8'), new RegExp(`^# Gate, round 1: PASS\\n\\nChecked against main at ${lastGate.base.slice(0, 7)}\\.`));
     assert.match(jobText(r, id, 'gate-1.md'), /The spec has no numbered acceptance criteria, so none were checked\./);
+    assert.match(lastGate.head, /^[0-9a-f]{40}$/);
+    assert.deepEqual(gatedLines(jobText(r, id, 'gate-1.md')), [`Gated commit: ${lastGate.head}.`]);
+    assert.match(jobText(r, id, 'gate-1.md'), new RegExp(`main at ${lastGate.base.slice(0, 7)}\\.\\n\\nGated commit: ${lastGate.head}\\.\\n\\nDiff: `));
+    assert.match(jobText(r, id, 'gate-1.md'), /\n## Checks\n\n- PASS `node check\.js` \(\d+s\)\. Exit code 0\. Test counts unavailable: the output has no node --test summary\.\n/);
+    assert.deepEqual(lastGate.checks, [{ name: 'check', cmd: 'node check.js', pass: true, code: 0, ms: lastGate.checks[0].ms, tests: null }]);
     assert.deepEqual(r.state(id).panels, { 1: { reviewers: ['code', 'qa'], rule: 'full', reason: 'a normal round', beyond: [] } });
     assert.match(jobText(r, id, 'gate-1.md'), /\n## Review panel\n\nRule: full\. Reviewers: code, qa\. Reason: a normal round\.\nBeyond the conflict: none\.\n$/);
     assert.equal(lastGate.merged, undefined, 'the base did not move, so the gate merged nothing');
@@ -169,6 +176,7 @@ test('base check: the base moved and merges cleanly, so the job is re-gated and 
     const file = jobText(r, id, 'base-1.md');
     assert.match(file, /^# Base check, round 1: PASS\n\nThe base branch moved/);
     assert.match(file, new RegExp(`Checked against main at ${tip.slice(0, 7)}\\.`));
+    assert.deepEqual(gatedLines(file), [`Gated commit: ${s.lastGate.head}.`], 'the base check names the merged head');
     assert.deepEqual([s.lastGate.rechecked, s.lastGate.base], [true, tip]);
     assert.ok(r.g('rev-list', '--parents', '-n', '1', s.lastGate.head).trim().split(' ').slice(1).includes(tip), 'the merged head has the main tip as a parent');
     assert.ok(s.history.some((h) => h.note === `base moved: merged ${tip.slice(0, 7)} and re-checked`));
@@ -466,11 +474,56 @@ test('the gate sends failing builds back, and blocks after too many failures', (
 
     assert.match(r.state(id).lastGate.base, /^[0-9a-f]{40}$/, 'a failed gate records the base too');
     assert.match(r.state(id).lastGate.head, /^[0-9a-f]{40}$/);
+    assert.deepEqual(gatedLines(jobText(r, id, 'gate-1.md')), [`Gated commit: ${r.state(id).lastGate.head}.`], 'a gate that ran no checks names its commit too');
     r.commit(id, 'BROKEN', 'x\n');
     const second = r.job('gate', id);
     assert.match(second.out, /too many times/);
     assert.equal(r.state(id).stage, 'needs-human');
     assert.match(readFileSync(join(r.root, 'factory', 'jobs', id, 'gate-1.md'), 'utf8'), /node check\.js` failed/);
+  } finally { r.cleanup(); }
+});
+
+test('gate: the file names the commit the checks ran on, even when a check commits', () => {
+  const r = makeRepo({ checks: [{ name: 'c', cmd: 'git commit --allow-empty -q -m during-check' }] });
+  try {
+    const id = toBuild(r, 'Add a');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'a\n');
+    const built = branchHead(r, id);
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.equal(r.state(id).lastGate.head, built);
+    assert.deepEqual(gatedLines(jobText(r, id, 'gate-1.md')), [`Gated commit: ${built}.`]);
+    assert.notEqual(worktreeHead(r, id), built, 'the check committed after the head was read');
+  } finally { r.cleanup(); }
+});
+
+test('gate: the check lines show the test counts, the decision follows the exit code, and a later commit makes the record stale', () => {
+  const r = makeRepo();
+  try {
+    onMain(r, 'check.js', [
+      'const broken = require("fs").existsSync("BROKEN");',
+      'console.log(broken ? "ℹ tests 1\\nℹ pass 1\\nℹ fail 0" : "not ok 1 - a\\nnot ok 2 - b\\nnot ok 3 - c\\n# tests 3\\n# pass 0\\n# fail 3");',
+      'process.exit(broken ? 1 : 0);', ''].join('\n'));
+    const id = toBuild(r, 'Add a');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'a\n');
+    assert.match(r.job('gate', id).out, /Gate PASSED/, 'exit 0 passes, whatever the output says');
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.match(gate, /\n## Checks\n\n- PASS `node check\.js` \(\d+s\)\. Exit code 0\. Tests: 3 run, 0 passed, 3 failed\.\n {2}Failing tests:\n {2}- a\n {2}- b\n {2}- c\n/);
+    assert.deepEqual(r.state(id).lastGate.checks.map((c) => [c.code, c.tests]), [[0, { format: 'node-tap', tests: 3, pass: 0, fail: 3 }]]);
+    const gated = r.state(id).lastGate.head;
+    r.commit(id, 'b.txt', 'b\n');
+    assert.notEqual(worktreeHead(r, id), gated, 'HEAD moved past the gated commit');
+    assert.equal(jobText(r, id, 'gate-1.md'), gate, 'a commit does not rewrite the gate file');
+
+    const broken = toBuild(r, 'Break it');
+    specDone(r, broken);
+    r.commit(broken, 'BROKEN', 'x\n');
+    assert.match(r.job('gate', broken).out, /Gate FAILED/, 'exit 1 fails, whatever the output says');
+    const failed = jobText(r, broken, 'gate-1.md');
+    assert.match(failed, /- Check `node check\.js` failed with exit code 1\./);
+    assert.match(failed, /\n- FAIL `node check\.js` \(\d+s\)\. Exit code 1\. Tests: 1 run, 1 passed, 0 failed\.\n/);
+    assert.match(failed, /### Output of `node check\.js`\n\n```\nℹ tests 1/);
   } finally { r.cleanup(); }
 });
 
