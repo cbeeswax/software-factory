@@ -26,11 +26,11 @@ if (run.skipped) console.log(`Replay skipped: ${run.skipped}; keeping the commit
 if (flags.has('--verbose')) {
   for (const e of run.evaluated) console.log(`${e.id}  ${e.score}  ${e.error || e.signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`).join(' ')}`);
 }
-const problems = flags.has('--check') ? staleProblems(committed, run) : [];
-if (!flags.has('--check')) {
+const check = flags.has('--check');
+if (!check) {
   console.log(run.markdown);
   writeFileSync(join(ROOT, 'bench', 'SCORECARD.md'), run.markdown);
   writeFileSync(join(ROOT, 'bench', 'scorecard.json'), run.json);
 }
-problems.push(...compareToFloor(run.scorecard, floor));
+const problems = [...(check ? staleProblems(committed, run) : []), ...compareToFloor(run.scorecard, floor)];
 if (problems.length) fail(...problems);

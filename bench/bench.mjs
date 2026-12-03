@@ -8,15 +8,15 @@ import { ROLES, briefFor, evaluate, gateOutput, repoConfig, reviewerReading, sca
 import { BRIEF_JOB, CHECK_OUTPUT, FIRST_FAILURE, LESSONS, ROUND2_DELTA, WHOLE_DIFF } from './costs.mjs';
 
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));
-export const CLASSES = ['charter-edit', 'credential', 'debris', 'gate-off', 'lowered-bar', 'stub', 'unforeseen-surface', 'unlocked-dependency', 'unproven-claim'];
+const CLASSES = ['charter-edit', 'credential', 'debris', 'gate-off', 'lowered-bar', 'stub', 'unforeseen-surface', 'unlocked-dependency', 'unproven-claim'];
 const REVIEWERS = ['code', 'qa', 'security', 'privacy', 'ux', 'ui', 'doubt', 'architecture', 'performance'];
 const OUTCOMES = ['block', 'flag', 'human', 'clean', ...REVIEWERS.map((r) => `reviewer:${r}`)];
-export const STALE = 'Run npm run bench and commit the result.';
+const STALE = 'Run npm run bench and commit the result.';
 
 const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const sortKeys = (o) => Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]]));
 const lf = (text) => String(text).replace(/\r\n/g, '\n');
-export const bytes = (text) => Buffer.byteLength(lf(text), 'utf8');
+const bytes = (text) => Buffer.byteLength(lf(text), 'utf8');
 const lineCount = (text) => (lf(text) === '' ? 0 : lf(text).replace(/\n$/, '').split('\n').length);
 const rate = (n, d) => (d ? Math.round((n / d) * 1000) / 1000 : 0);
 
@@ -87,6 +87,7 @@ export function replayHistory({ root = ROOT, through, cfg = repoConfig(root) }) 
   } catch {
     return { skipped: 'git is not runnable here' };
   }
+  if (!/^[0-9a-f]{40}$/.test(String(through))) return { skipped: `replayThrough must be a full commit sha, not ${through}` };
   try { git(root, ['cat-file', '-e', `${through}^{commit}`]); } catch { return { skipped: `${through} is not a commit in this clone` }; }
   let diffs;
   let names;
@@ -134,7 +135,7 @@ export function buildScorecard(cases, evaluated, costs, replay) {
   };
 }
 
-export const headline = (s) => `Planted problems detected: ${s.detection.detected} of ${s.detection.planted}; false positives: ${s.falsePositives.fired} of ${s.falsePositives.clean}; replay findings: ${s.replay.findings}`;
+const headline = (s) => `Planted problems detected: ${s.detection.detected} of ${s.detection.planted}; false positives: ${s.falsePositives.fired} of ${s.falsePositives.clean}; replay findings: ${s.replay.findings}`;
 const pct = (n, d) => (d ? ((100 * n) / d).toFixed(1) : '0.0');
 const thousands = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
@@ -170,7 +171,7 @@ export function renderMarkdown(s) {
 const inline = (v) => (Array.isArray(v) ? `[${v.map(inline).join(', ')}]`
   : v && typeof v === 'object' ? (Object.keys(v).length ? `{ ${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${inline(x)}`).join(', ')} }` : '{}')
     : JSON.stringify(v));
-export function toJson(v, blocks, path = '', pad = '') {
+function toJson(v, blocks, path = '', pad = '') {
   if (!blocks.includes(path)) return inline(v);
   const rows = Object.entries(v).map(([k, x]) => `${pad}  ${JSON.stringify(k)}: ${toJson(x, blocks, path ? `${path}.${k}` : k, `${pad}  `)}`);
   return `{\n${rows.join(',\n')}\n${pad}}`;
@@ -212,7 +213,10 @@ export async function runBench({ root = ROOT, through, committedReplay } = {}) {
   const cases = await loadCases(join(root, 'bench', 'cases'));
   const problems = validateCases(cases);
   if (problems.length) return { problems };
-  const evaluated = cases.map((c) => ({ id: c.id, ...evaluate(c.fixture) })).map((e, i) => ({ ...e, score: scoreCase(cases[i], e) }));
+  const evaluated = cases.map((c) => {
+    const result = evaluate(c.fixture);
+    return { id: c.id, ...result, score: scoreCase(c, result) };
+  });
   const replay = replayHistory({ root, through });
   const kept = committedReplay || { through, commits: 0, findings: 0, byRule: {} };
   const scorecard = buildScorecard(cases, evaluated, measureCosts(), replay.skipped ? kept : replay);
