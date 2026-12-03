@@ -866,22 +866,29 @@ function grillItem(section, n, lines) {
   return { section, n, recommendation, needsHuman, reason, paths };
 }
 
+// The one thing a section may hold besides its items: a line saying it has none.
+const NONE_LINE = /^\s*(?:\*\*)?none\.?(?:\*\*)?\s*$/i;
+
 /**
  * grill-<n>.md read as the items the factory may answer. Never throws. Whatever it cannot read gives
- * fewer items, a `stray` marker or `unclosedFence`, and each of those keeps the job for a human.
+ * fewer items, a `stray` marker, `unclaimed` lines (anything in the two sections that is not an item or a
+ * bare "None."), or `unclosedFence`, and each of those keeps the job for a human.
  */
 export function parseGrill(text) {
   const lines = fenced(text, true);
   const owned = new Set();
   const items = [];
+  let unclaimed = 0;
   for (const [section, name] of GRILL_SECTIONS) {
-    grillItems(sectionLines(lines, name) || []).forEach((item, i) => {
+    const body = sectionLines(lines, name) || [];
+    grillItems(body).forEach((item, i) => {
       for (const l of item) owned.add(l);
       items.push(grillItem(section, i + 1, item));
     });
+    unclaimed += body.filter((l) => !owned.has(l) && l.line.trim() && !NONE_LINE.test(l.line)).length;
   }
   const stray = lines.filter((l) => !l.inFence && !owned.has(l) && grillLabels(l.line).some((f) => f.name === 'needs a human')).length;
-  return { items, stray, unclosedFence: lines.unclosed };
+  return { items, stray, unclaimed, unclosedFence: lines.unclosed };
 }
 
 /** How many times the factory has accepted the recommended answers on this job, from its history. */
@@ -898,6 +905,7 @@ function autoAnswerHeld(job, cfg, grill) {
   else if (done >= max) held.push(`the factory has already accepted recommendations ${done} time(s) on this job (maxAutoAnswers is ${max})`);
   const items = grill.items || [];
   if (!items.length) held.push('the spec check file has no questions or gaps the factory can read');
+  if (grill.unclaimed > 0) held.push(`the spec check file has ${grill.unclaimed} line(s) in its questions or gaps that are not part of an item or a bare "None."`);
   if (grill.stray > 0) held.push(`the spec check file has ${grill.stray} "Needs a human:" marker(s) outside the questions and gaps it can read`);
   if (grill.unclosedFence === true) held.push('the spec check file has a code fence that never closes');
   const globs = cfg.approval?.escalatePaths || [];

@@ -103,14 +103,14 @@ test('afterGrill: clear, revise, ask, and the limit on automatic revisions', () 
   assert.deepEqual(afterGrill(job, 'ask', cfg), { stage: 'needs-human', waitingFor: 'answers' });
 });
 
-// Shaped like the real spec check files: job 7's grill-2.md (a "None." paragraph, gaps citing paths) and the template's question.
+// Shaped like the real spec check files: a bare "None." for questions, gaps citing paths (job 7's grill-2.md), and the template's question.
 const GAPS = '## Gaps the spec writer should close\n- **Gap:** one.\n  **Answer:** do A.\n  **Evidence:** `factory/lib/core.mjs` line 3.\n  **Needs a human:** no\n- **Gap:** docs.\n  **Answer:** update ``./README.md`` and `factory/DESIGN.md`.\n  **Evidence:** conventional default.\n  **Needs a human:** no\n';
-const JOB7 = `# Spec check, round 2: REVISE\n\n## Verdict\nGaps.\n\n## Questions for a human\nNone. The strictness trade-off is settled.\n\n${GAPS}\n## Claims checked\n- The format line \`**Needs a human:** no\` is quoted in a code span.\n`;
+const JOB7 = `# Spec check, round 2: REVISE\n\n## Verdict\nGaps.\n\n## Questions for a human\nNone.\n\n${GAPS}\n## Claims checked\n- The format line \`**Needs a human:** no\` is quoted in a code span.\n`;
 const QUESTION = '## Questions for a human\n1. **Which one?**\n   - Why it matters: cost.\n   - Options: A edit factory/lib/core.mjs / B leave it\n   - Recommended: A\n   - Needs a human: yes, scope\n';
 const gapItem = (body) => parseGrill(`## Gaps the spec writer should close\n- **Gap:** g.\n${body}`).items[0];
 
 test('parseGrill never throws and handles a BOM and CRLF', () => {
-  for (const t of ['', null, undefined, 42]) assert.deepEqual(parseGrill(t), { items: [], stray: 0, unclosedFence: false });
+  for (const t of ['', null, undefined, 42]) assert.deepEqual(parseGrill(t), { items: [], stray: 0, unclaimed: 0, unclosedFence: false });
   assert.deepEqual(parseGrill(`﻿${JOB7.replace(/\n/g, '\r\n')}`), parseGrill(JOB7));
 });
 
@@ -121,6 +121,7 @@ test('parseGrill reads items, recommendations, markers and paths from the real f
       { section: 'gap', n: 2, recommendation: 'update ``./README.md`` and `factory/DESIGN.md`.', needsHuman: false, reason: '', paths: ['README.md', 'factory/DESIGN.md'] },
     ],
     stray: 0,
+    unclaimed: 0,
     unclosedFence: false,
   });
   assert.deepEqual(parseGrill(QUESTION).items, [{ section: 'question', n: 1, recommendation: 'A', needsHuman: true, reason: 'scope', paths: ['factory/lib/core.mjs'] }]);
@@ -162,6 +163,19 @@ test('parseGrill reports what it cannot attribute, so the decision can fail clos
   assert.deepEqual([unclosed.items.length, unclosed.stray, unclosed.unclosedFence], [1, 0, true]);
 });
 
+test('parseGrill counts every line in the two sections that is not an item or a bare "None."', () => {
+  const allNo = '## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n  **Needs a human:** no\n';
+  const unclaimed = (extra) => parseGrill(`${allNo}${extra}`).unclaimed;
+  assert.equal(unclaimed('\nQuestion 2: should we delete all data? Recommended: yes.\n'), 1, 'a paragraph');
+  assert.equal(unclaimed('\n### Q2 delete all data?\nRecommended: yes\n'), 2, 'a heading block without a marker');
+  assert.equal(unclaimed('\n### Q2 delete all data?\n\n- Recommended: yes\n- Needs a human: no\n'), 1, 'a heading over list items');
+  assert.equal(unclaimed('\n| question | answer |\n|---|---|\n| delete? | yes |\n'), 3, 'a table');
+  assert.equal(unclaimed('\n```\ndelete everything\n```\n'), 3, 'a fence outside any item');
+  assert.equal(parseGrill(`## Questions for a human\nNone. One open point: should we delete all data?\n\n${allNo}`).unclaimed, 1, 'None with prose after it');
+  for (const none of ['None', 'None.', 'none.', '**None.**', '  None.  ']) assert.equal(parseGrill(`## Questions for a human\n${none}\n\n${allNo}`).unclaimed, 0, none);
+  assert.equal(parseGrill(`${allNo}\n## Claims checked\nAnything goes here.\n`).unclaimed, 0, 'other sections are not counted');
+});
+
 test('afterGrill accepts the recommendations itself only when nothing needs a human', () => {
   const job = { risk: 'low', pain: 'low', specRound: 2, history: [] };
   const clean = parseGrill(JOB7.replace('`factory/DESIGN.md`', '`docs/DESIGN.md`'));
@@ -183,6 +197,13 @@ test('afterGrill accepts the recommendations itself only when nothing needs a hu
   assert.deepEqual(held(job, 'revise', parseGrill(JOB7)), ['gap 2 names a protected path: factory/DESIGN.md']);
   assert.deepEqual(held(job, 'revise', parseGrill('# nothing\n')), ['the spec check file has no questions or gaps the factory can read']);
   assert.deepEqual(held(job, 'revise', { items: [] }), ['the spec check file has no questions or gaps the factory can read']);
+  const allNoGap = '## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n  **Needs a human:** no\n';
+  assert.deepEqual(afterGrill(job, 'ask', cfg, parseGrill(allNoGap)), auto, 'the same file without the extra lines is answered');
+  const unclaimed = (n) => [`the spec check file has ${n} line(s) in its questions or gaps that are not part of an item or a bare "None."`];
+  assert.deepEqual(held(job, 'ask', parseGrill(JOB7.replace('None.', 'None. Should we delete all data? Recommended: yes.').replace('`factory/DESIGN.md`', '`docs/DESIGN.md`'))), unclaimed(1), 'prose after None');
+  assert.deepEqual(held(job, 'ask', parseGrill(`${allNoGap}\nQuestion 2: should we delete all data? Recommended: yes.\n`)), unclaimed(1), 'a paragraph');
+  assert.deepEqual(held(job, 'ask', parseGrill(`${allNoGap}\n### Q2 delete all data?\nRecommended: yes\n`)), unclaimed(2), 'a heading block');
+  assert.deepEqual(held(job, 'ask', parseGrill(`${allNoGap}\n| delete? | yes |\n`)), unclaimed(1), 'a table row');
   assert.deepEqual(held(job, 'revise', { ...clean, stray: 2, unclosedFence: true }), ['the spec check file has 2 "Needs a human:" marker(s) outside the questions and gaps it can read', 'the spec check file has a code fence that never closes']);
   assert.deepEqual(held(job, 'ask', parseGrill(`${QUESTION}\n## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:**\n- **Gap:** h\n  **Answer:** x\n  **Needs a human:** yes\n`)), [
     'question 1 needs a human: scope',
