@@ -38,6 +38,8 @@ export const DEFAULT_CONFIG = {
     doubt: { minRisk: 'high' },
     architecture: { minRisk: 'high', pain: 'high', types: ['refactor'] },
     performance: { surfaces: ['perf'] },
+    // Who reviews a round that only resolved a conflict with a moved base (see decidePanel).
+    conflictOnly: ['code'],
   },
   // What kind of job it is decides how it is built. `design: 'auto'` runs the design stage when
   // the job is not low risk or is expensive to reverse.
@@ -219,9 +221,10 @@ export function installCommand(installer, source, skills) {
 export function afterReviews(job, cfg = DEFAULT_CONFIG) {
   const round = job.round;
   const verdicts = (job.verdicts && job.verdicts[round]) || {};
-  const pending = job.reviewers.map((r) => r.name).filter((n) => !verdicts[n]);
+  const names = roundReviewers(job).map((r) => r.name);
+  const pending = names.filter((n) => !verdicts[n]);
   if (pending.length) return { done: false, pending };
-  const failed = job.reviewers.map((r) => r.name).filter((n) => verdicts[n].verdict === 'fail');
+  const failed = names.filter((n) => verdicts[n].verdict === 'fail');
   if (!failed.length) return { done: true, stage: 'approve', failed };
   if (round >= cfg.maxRounds) {
     return { done: true, stage: 'needs-human', failed, reason: `Still failing review after ${round} rounds: ${failed.join(', ')}` };
@@ -283,6 +286,82 @@ export function decideBaseCheck({ gatedHead, head, baseInHead, worktree, merge, 
   return { next: 'recheck' };
 }
 
+// ---------------------------------------------------------------- the base at the gate, and each round's review panel
+
+/**
+ * At the gate: does a moved base need merging before the checks run? job.mjs gathers the facts; this decides.
+ * Called first with merge null, and again with merge filled in when a merge was tried.
+ * The factory never merges into a dirty tree or into a branch with nothing built: the gate fails on those itself.
+ */
+export function decideGateBase({ baseInHead, dirty, ahead, merge }) {
+  if (merge === 'conflict') return { next: 'build', rule: 'gate-base-conflict' };
+  if (merge === 'clean' || dirty || !ahead || baseInHead) return { next: 'gate' };
+  return { next: 'merge' };
+}
+
+/** Line ranges (1-based, inclusive, marker lines included) of the conflict blocks git wrote into a file. */
+export function conflictRegions(text) {
+  if (typeof text !== 'string' || !text) return [];
+  const lines = text.split(/\r?\n/);
+  const last = lines.at(-1) === '' ? lines.length - 1 : lines.length;
+  const regions = [];
+  let start = 0;
+  lines.forEach((line, i) => {
+    if (!start && /^<{7}(?: |$)/.test(line)) start = i + 1;
+    else if (start && /^>{7}(?: |$)/.test(line)) { regions.push([start, i + 1]); start = 0; }
+  });
+  if (start) regions.push([start, last]);
+  return regions;
+}
+
+/** The reviewers for one round: the round's recorded panel, or the full intake panel when none was recorded. */
+export function roundReviewers(job, round = job.round) {
+  const panel = job.panels?.[round];
+  if (!panel) return job.reviewers;
+  const kept = job.reviewers.filter((r) => (panel.reviewers || []).includes(r.name));
+  return kept.length ? kept : job.reviewers;
+}
+
+// A hunk is inside when its old lines fit in one region; a pure insertion comes after line oldStart.
+const hunkInside = ({ oldStart, oldLines }, regions) => regions.some(([start, end]) => (oldLines === 0
+  ? start - 1 <= oldStart && oldStart <= end
+  : start <= oldStart && oldStart + oldLines - 1 <= end));
+
+/** What a round's resolution changed outside the conflict blocks: `path`, or `path:<oldStart>` per hunk. */
+function beyondConflict({ conflicted = [], files = [], diff = '', texts = {} }) {
+  const hunks = new Map(parseDiff(diff).map((f) => [f.path, f.hunks]));
+  const beyond = [];
+  for (const path of new Set([...files, ...hunks.keys()])) {
+    if (!conflicted.includes(path)) { beyond.push(path); continue; }
+    const regions = conflictRegions(Object.hasOwn(texts, path) ? texts[path] : undefined);
+    if (!regions.length) continue; // binary, modify/delete or no text: the whole file is the conflict
+    const own = hunks.get(path) || [];
+    if (!own.length) { beyond.push(path); continue; } // deleted outright, or a mode-only change
+    for (const h of own) if (!hunkInside(h, regions)) beyond.push(`${path}:${h.oldStart}`);
+  }
+  return beyond;
+}
+
+/**
+ * Who reviews this round. A round reopened only because the base moved, after every reviewer passed the round
+ * before, gets cfg.routing.conflictOnly when every change since the reviewed head (merged with the base) lies
+ * inside a conflict block. Anything else, including any fact that could not be read, gets the full panel.
+ * `resolution` is null or { conflicted, files, diff, texts }, gathered by job.mjs.
+ */
+export function decidePanel({ reopened, previous, resolution }, job, cfg = DEFAULT_CONFIG) {
+  const all = job.reviewers.map((r) => r.name);
+  const full = (reason, beyond = []) => ({ reviewers: all, rule: 'full', reason, beyond });
+  if (!reopened || reopened.round !== job.round || !['base-conflict', 'base-checks'].includes(reopened.rule)) return full('a normal round');
+  const unpassed = all.filter((n) => !(previous && Object.hasOwn(previous, n) && previous[n].verdict === 'pass'));
+  if (unpassed.length) return full(`not every reviewer passed the round before (${unpassed.join(', ')})`);
+  if (!resolution) return full('the resolution could not be read');
+  const beyond = beyondConflict(resolution);
+  if (beyond.length) return full('the resolution changes lines outside the conflict', beyond.slice(0, 20));
+  const reviewers = all.filter((n) => (cfg.routing.conflictOnly || []).includes(n));
+  if (!reviewers.length) return full('no conflict-only reviewer is on this job');
+  return { reviewers, rule: 'conflict-only', reason: 'only the base conflict was resolved', beyond: [] };
+}
+
 const PLACEHOLDER = /example|changeme|change_me|placeholder|your[-_ ]?|xxxx|\*\*\*\*|<[^>]+>|\$\{|process\.env|os\.environ|dummy|redacted|test[-_]?(key|secret|token|password)/i;
 
 const SECRET_RULES = [
@@ -320,7 +399,7 @@ const SUPPRESSION_RULES = [
   ['focused-test', /\b(?:it|test|describe)\.only\(|\bf(?:it|describe)\(/],
 ];
 
-/** Splits a unified diff into per-file added lines. */
+/** Splits a unified diff into per-file added lines and hunk positions (a count left out of a hunk header means 1). */
 export function parseDiff(diff) {
   const files = [];
   let cur = null;
@@ -330,7 +409,7 @@ export function parseDiff(diff) {
     if (line.startsWith('diff --git ')) { cur = null; inHeader = true; continue; }
     if (inHeader && line.startsWith('+++ ')) {
       const p = line.slice(4).trim();
-      cur = p === '/dev/null' ? null : { path: p.replace(/^b\//, ''), added: [], removed: 0, isNew: false };
+      cur = p === '/dev/null' ? null : { path: p.replace(/^b\//, ''), added: [], removed: 0, isNew: false, hunks: [] };
       if (cur) files.push(cur);
       continue;
     }
@@ -338,6 +417,8 @@ export function parseDiff(diff) {
     if (!cur) continue;
     if (line.startsWith('@@')) {
       inHeader = false;
+      const h = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+      if (h) cur.hunks.push({ oldStart: Number(h[1]), oldLines: Number(h[2] ?? 1), newStart: Number(h[3]), newLines: Number(h[4] ?? 1) });
       const m = line.match(/\+(\d+)/);
       newLine = m ? Number(m[1]) : 1;
       if (/^@@ -0,0 /.test(line)) cur.isNew = true;
