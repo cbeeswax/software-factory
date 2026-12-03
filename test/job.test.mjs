@@ -87,6 +87,11 @@ test('happy path: a low-risk local job is built, gated, reviewed and auto-merged
     const gate = r.job('gate', id);
     assert.match(gate.out, /Gate PASSED/);
     assert.equal(r.state(id).stage, 'review');
+    const { lastGate } = r.state(id);
+    assert.match(lastGate.base, /^[0-9a-f]{40}$/);
+    assert.equal(lastGate.head, execFileSync('git', ['rev-parse', 'HEAD'], { cwd: r.state(id).worktree, encoding: 'utf8' }).trim());
+    assert.equal(lastGate.base, r.g('rev-parse', 'main').trim());
+    assert.match(readFileSync(join(r.root, 'factory', 'jobs', id, 'gate-1.md'), 'utf8'), new RegExp(`^# Gate, round 1: PASS\\n\\nChecked against main at ${lastGate.base.slice(0, 7)}\\.`));
 
     passAllReviews(r, id);
     assert.equal(r.state(id).stage, 'approve');
@@ -111,6 +116,8 @@ test('the gate sends failing builds back, and blocks after too many failures', (
     assert.equal(r.state(id).stage, 'build');
     assert.match(readFileSync(join(r.root, 'factory', 'jobs', id, 'gate-1.md'), 'utf8'), /No commits/);
 
+    assert.match(r.state(id).lastGate.base, /^[0-9a-f]{40}$/, 'a failed gate records the base too');
+    assert.match(r.state(id).lastGate.head, /^[0-9a-f]{40}$/);
     r.commit(id, 'BROKEN', 'x\n');
     const second = r.job('gate', id);
     assert.match(second.out, /too many times/);

@@ -398,14 +398,12 @@ commands.grill = ({ _, flags }) => {
   specAccepted(job, 'Spec check passed.');
 };
 
-commands.gate = ({ _ }) => {
-  const job = loadJob(_[0]);
-  requireStage(job, 'build', 'gate');
+/**
+ * The whole gate on the worktree's HEAD, written to `file`. No transition and no accounting: the caller decides.
+ * `base` names the sha a base check merged in; without it, the gate records where `job.baseRef` is after the fetch.
+ */
+function runGate(job, file, title, { intro = '', base } = {}) {
   const wt = job.worktree;
-  if (!existsSync(wt)) fail(`Worktree is missing: ${wt}`);
-  transition(job, 'gate');
-  saveJob(job);
-
   const problems = [];
   const sections = [];
   const dirty = git(['status', '--porcelain'], wt);
@@ -414,10 +412,12 @@ commands.gate = ({ _ }) => {
   if (!ahead) problems.push(`No commits on ${job.branch}. Nothing was built.`);
 
   if (hasOrigin()) gitTry(['fetch', 'origin', job.base]);
+  const baseSha = base || git(['rev-parse', '--verify', job.baseRef], wt);
   const mt = gitTry(['merge-tree', '--write-tree', 'HEAD', job.baseRef], wt);
   if (mt.code === 1) problems.push(`The branch conflicts with ${job.baseRef}. Merge ${job.baseRef} into the branch and resolve the conflicts.`);
 
-  const scan = scanDiff(gitTry(['diff', `${job.baseRef}...HEAD`], wt).out, gitTry(['diff', '--name-status', `${job.baseRef}...HEAD`], wt).out, cfg);
+  const pinned = ['--no-color', '--no-ext-diff', '-M'];
+  const scan = scanDiff(gitTry(['diff', ...pinned, '--src-prefix=a/', '--dst-prefix=b/', '--diff-algorithm=myers', `${job.baseRef}...HEAD`], wt).out, gitTry(['diff', ...pinned, '--name-status', `${job.baseRef}...HEAD`], wt).out, cfg);
   if (scan.findings.length) {
     const rows = scan.findings.map((f) => `- ${f.blocking ? 'BLOCKING' : 'warning'} \`${f.rule}\`${f.file ? ` in ${f.file}${f.line ? `:${f.line}` : ''}` : ''}${f.detail ? `: ${f.detail}` : ''}`);
     sections.push(`## Slop and secrets scan\n\n${rows.join('\n')}`);
@@ -443,10 +443,21 @@ commands.gate = ({ _ }) => {
   }
 
   const pass = problems.length === 0;
-  const head = `# Gate, round ${job.round}: ${pass ? 'PASS' : 'FAIL'}\n\nDiff: ${scan.stats.files} files, +${scan.stats.added} -${scan.stats.removed}.`;
-  writeJobFile(job, `gate-${job.round}.md`, [head, pass ? '' : `## Must fix\n\n${problems.map((p) => `- ${p}`).join('\n')}`, ...sections].filter(Boolean).join('\n\n'));
+  const head = `# ${title}, round ${job.round}: ${pass ? 'PASS' : 'FAIL'}\n\n${intro}Checked against ${job.baseRef} at ${baseSha.slice(0, 7)}.\n\nDiff: ${scan.stats.files} files, +${scan.stats.added} -${scan.stats.removed}.`;
+  writeJobFile(job, file, [head, pass ? '' : `## Must fix\n\n${problems.map((p) => `- ${p}`).join('\n')}`, ...sections].filter(Boolean).join('\n\n'));
 
-  job.lastGate = { round: job.round, stats: scan.stats, none: checks.none, checks: checks.results.map((r) => ({ name: r.name, cmd: r.cmd, pass: r.pass, ms: r.ms })) };
+  const record = { round: job.round, stats: scan.stats, none: checks.none, checks: checks.results.map((r) => ({ name: r.name, cmd: r.cmd, pass: r.pass, ms: r.ms })), base: baseSha, head: git(['rev-parse', 'HEAD'], wt) };
+  return { pass, problems, record };
+}
+
+commands.gate = ({ _ }) => {
+  const job = loadJob(_[0]);
+  requireStage(job, 'build', 'gate');
+  if (!existsSync(job.worktree)) fail(`Worktree is missing: ${job.worktree}`);
+  transition(job, 'gate');
+  saveJob(job);
+  const { pass, problems, record } = runGate(job, `gate-${job.round}.md`, 'Gate');
+  job.lastGate = record;
   if (pass) {
     job.verdicts[job.round] = {};
     transition(job, 'review');
