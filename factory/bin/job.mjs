@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
-  decideGateBase, decidePanel, renderCheck, roundReviewers, summarizeTestOutput,
+  decideGateBase, decidePanel, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobs, loadConfig, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
@@ -362,6 +362,11 @@ commands['spec-done'] = ({ _ }) => {
   const job = loadJob(_[0]);
   requireStage(job, 'spec');
   if (!existsSync(join(jobDir(job.id), 'spec.md'))) fail(`spec.md is missing from ${jobDir(job.id)}. The spec agent must write it.`);
+  const probes = missingBoundaryProbes(readFileSync(join(jobDir(job.id), 'spec.md'), 'utf8'), cfg);
+  if (probes.problems.length) {
+    const file = writeProbes(job, probes);
+    fail(`spec.md does not pass the Boundary probes check (lesson L10). Fix these, listed in ${file}:\n${probes.problems.map((p) => `- ${p.message}`).join('\n')}`);
+  }
   if (job.plan ? job.plan.specCheck : cfg.specReview) {
     transition(job, 'grill');
     return report(job, 'Spec written. It goes to the spec check next.');
@@ -369,7 +374,14 @@ commands['spec-done'] = ({ _ }) => {
   specAccepted(job, 'Spec written.');
 };
 
-const PLAN_REASON = 'Plan review: read spec.md and approve it, or give feedback, before any code is written.';
+/** probes-<specRound>.md: what stops the spec at the Boundary probes check. Returns the file name. */
+function writeProbes(job, { anchors, problems }) {
+  const file = `probes-${job.specRound || 1}.md`;
+  writeJobFile(job, file, `# Boundary probes, spec round ${job.specRound || 1}: FAIL\n\nAnchors that fired: ${anchors.join(', ') || 'none (the spec has a Boundary probes section, so it is checked)'}.\n\n## Problems\n\n${problems.map((p) => `- ${p.message}`).join('\n')}\n\nThe format is under "Boundary probes" in \`.claude/agents/factory-spec.md\`.\n`);
+  return file;
+}
+
+const PLAN_REASON ='Plan review: read spec.md and approve it, or give feedback, before any code is written.';
 
 function specAccepted(job, headline) {
   if (job.planReview && !job.planApproved) {
@@ -386,17 +398,31 @@ commands.grill = ({ _, flags }) => {
   if (!['clear', 'revise', 'ask'].includes(flags.result)) fail('--result must be clear, revise or ask');
   const file = 'grill-' + job.specRound + '.md';
   if (!existsSync(join(jobDir(job.id), file))) fail(file + ' is missing from ' + jobDir(job.id) + '. The spec check agent must write it.');
-  const next = afterGrill(job, flags.result, cfg, parseGrill(readFileSync(join(jobDir(job.id), file), 'utf8')));
+  if (!existsSync(join(jobDir(job.id), 'spec.md'))) fail('spec.md is missing from ' + jobDir(job.id) + '. The spec check has nothing to check.');
+  const text = readFileSync(join(jobDir(job.id), file), 'utf8');
+  const spec = readFileSync(join(jobDir(job.id), 'spec.md'), 'utf8');
+  const beyond = missingProbesBeyond({ spec, text, file }, cfg);
+  if (beyond.length) fail(beyond.map((p) => p.message).join('\n'));
+  // Backstop: spec.md edited after spec-done no longer passes its Boundary probes.
+  const probes = missingBoundaryProbes(spec, cfg);
+  const next = afterGrill(job, flags.result, cfg, parseGrill(text), probes.problems);
+  const probeFile = flags.result === 'clear' && probes.problems.length ? writeProbes(job, probes) : null;
   if (flags.result !== 'clear') recordMistake(job, 'spec', flags.result === 'ask' ? 'spec-open-question' : 'spec-gap', flags.summary === true ? file : flags.summary || file);
   if (next.autoAnswered) {
     const n = acceptRecommendations(job, 'factory');
     comment(job, "accepted the spec check's recommended answers in " + file + ' itself; no item needed a human. Plan review and approval still apply.');
     return report(job, "The factory accepted the spec check's recommended answers (no item needed a human). The spec writer will fold them in from feedback-" + n + '.md.');
   }
+  const see = probeFile || file;
   if (next.stage === 'spec') {
     job.specRound = next.specRound;
-    transition(job, 'spec', 'spec has gaps: see ' + file);
-    return report(job, 'The spec has gaps the spec writer can close. It must address ' + file + '.');
+    transition(job, 'spec', 'spec has gaps: see ' + see);
+    return report(job, 'The spec has gaps the spec writer can close. It must address ' + see + '.');
+  }
+  if (probeFile) {
+    blockJob(job, `The spec's Boundary probes still fail after ${job.specRound} attempts. Fix spec.md as ${probeFile} lists, then approve or give feedback.`, 'answers');
+    comment(job, `the spec's Boundary probes section still has problems (lesson L10). See ${probeFile} in the job folder.`);
+    return report(job, `The spec's Boundary probes still fail. See ${probeFile}.`);
   }
   if (next.waitingFor === 'answers') {
     const lead = next.exhausted ? 'The spec still has gaps after ' + job.specRound + ' attempts.' : 'The spec has open questions only a person can answer.';
@@ -429,7 +455,9 @@ function runGate(job, file, title, { intro = '', base } = {}) {
   const gated = git(['rev-parse', 'HEAD'], wt);
 
   const pinned = ['--no-color', '--no-ext-diff', '-M'];
-  const scan = scanDiff(gitTry(['diff', ...pinned, '--src-prefix=a/', '--dst-prefix=b/', '--diff-algorithm=myers', `${job.baseRef}...HEAD`], wt).out, gitTry(['diff', ...pinned, '--name-status', `${job.baseRef}...HEAD`], wt).out, cfg);
+  // Trimmed by gitTry: read for findings and anchor names only, never for line positions (L11).
+  const diff = gitTry(['diff', ...pinned, '--src-prefix=a/', '--dst-prefix=b/', '--diff-algorithm=myers', `${job.baseRef}...HEAD`], wt).out;
+  const scan = scanDiff(diff, gitTry(['diff', ...pinned, '--name-status', `${job.baseRef}...HEAD`], wt).out, cfg);
   if (scan.findings.length) {
     const rows = scan.findings.map((f) => `- ${f.blocking ? 'BLOCKING' : 'warning'} \`${f.rule}\`${f.file ? ` in ${f.file}${f.line ? `:${f.line}` : ''}` : ''}${f.detail ? `: ${f.detail}` : ''}`);
     sections.push(`## Slop and secrets scan\n\n${rows.join('\n')}`);
@@ -446,7 +474,7 @@ function runGate(job, file, title, { intro = '', base } = {}) {
   }
 
   const note = `build-${job.round}.md`;
-  const evidence = checkBuildNote({ spec: read('spec.md', ''), note: read(note, null), files: git(['ls-files', '-z'], wt).split('\0').filter(Boolean), round: job.round });
+  const evidence = checkBuildNote({ spec: read('spec.md', ''), note: read(note, null), files: git(['ls-files', '-z'], wt).split('\0').filter(Boolean), round: job.round, diff }, cfg);
   sections.push(renderEvidence(evidence, job.round));
   if (evidence.problems.length) problems.push(`The build note (${note} in ${dir}) does not prove every acceptance criterion. Fix what is listed under "Acceptance criteria evidence".`);
 
