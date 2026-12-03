@@ -1414,6 +1414,7 @@ test('missingProbesBeyond: one new, readable row passes; copies, fences, blanks 
     ['S6 missing', '# Build\n'], ['S6 twice', BEYOND('| a | input 0 | hold |') + BEYOND(NEW_ROW)], ['S6 stray', BEYOND(NEW_ROW).replace('spec', 'spec:')],
     ['input copied', BEYOND('| run=0 | `INPUT`   3 | hold |')], ['input fenced', `- AC1: met.\n  \`\`\`\n${BEYOND(NEW_ROW)}  \`\`\`\n`],
     ['input beyond blank', BEYOND('| a |  | hold |')], ['input beyond backticks', BEYOND('| a | `` | hold |')], ['expected ok', BEYOND('| a | new | ok |')],
+    ['zero-width input', BEYOND('| a | ​ | hold |')], ['copy with a zero-width space', BEYOND('| a | input​ 3 | hold |')],
   ]) assert.deepEqual(beyond(text), MISSING, label);
   assert.match(missingProbesBeyond({ spec, text: '', file: 'grill-2.md' })[0].message, /grill-2\.md needs a "## Probes beyond the spec"/);
   assert.deepEqual(beyond('', '# Spec\n'), [], 'quiet spec, no diff');

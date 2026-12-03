@@ -1170,7 +1170,8 @@ export function missingProbesBeyond({ spec, text, file, diff = '' } = {}, cfg = 
   const anchors = ruleAnchors({ spec, diff }, cfg);
   const own = parseBoundaryProbes(spec);
   if (!anchors.spec.length && !anchors.diff.length && !own) return [];
-  const flat = (s) => s.replace(/`/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  // Invisible characters go too, so a zero-width space neither fills an Input nor makes a copied row new.
+  const flat = (s) => s.replace(/[`\p{Cf}\p{Cc}]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
   const known = new Set((own?.rows || []).map((r) => flat(r.input)));
   const { rows } = probeTable(sectionLines(fenced(text, true), 'Probes beyond the spec') || []);
   if (rows.some((r) => EXPECTED.test(r.expected) && flat(r.input) && !known.has(flat(r.input)))) return [];
@@ -1230,13 +1231,13 @@ export function checkBuildNote({ spec, note, files = [], round, diff = '' }, cfg
 /** The "## Acceptance criteria evidence" section of gate-<round>.md. */
 export function renderEvidence({ problems, rows, anchors, specProbes }, round) {
   const fired = [['the spec', anchors?.spec], ['the diff', anchors?.diff]].filter(([, a]) => a?.length);
-  const probeLine = fired.length ? [`Rule anchors (lesson L10): ${fired.map(([where, a]) => `${a.join(', ')} from ${where}`).join('; ')}.${anchors.diff.length && !specProbes ? ' The spec has no Boundary probes section.' : ''}`] : [];
+  const probeLine = fired.length ? ['', `Rule anchors (lesson L10): ${fired.map(([where, a]) => `${a.join(', ')} from ${where}`).join('; ')}.${anchors.diff.length && !specProbes ? ' The spec has no Boundary probes section.' : ''}`] : [];
   const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
   const evidence = (r) => (r.files.length ? r.files.map((f) => `\`${f}\``).join(', ') : r.byHand ? `by hand: ${r.byHand}` : '-');
   const body = problems.some((p) => p.rule === 'build-note-missing') ? [`build-${round}.md is missing, so no criterion is accounted for.`]
     : rows.length ? ['| Criterion | Status | Evidence |\n|---|---|---|', ...rows.map((r) => `| ${cell(r.id)} | ${r.status} | ${cell(evidence(r))} |`)]
       : ['The spec has no numbered acceptance criteria, so none were checked.'];
-  return ['## Acceptance criteria evidence', '', body.join('\n'), ...probeLine.flatMap((l) => ['', l]), ...(problems.length ? ['', problems.map((p) => `- ${p.message}`).join('\n')] : [])].join('\n');
+  return ['## Acceptance criteria evidence', '', body.join('\n'), ...probeLine, ...(problems.length ? ['', problems.map((p) => `- ${p.message}`).join('\n')] : [])].join('\n');
 }
 
 /** What is wrong with recording `verdict` ('pass' or 'fail') for this review file. Empty means it may be recorded. */
