@@ -2,7 +2,7 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, LESSON_AGENTS, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decidePanel, mergeConfig, planJob, renderBrief, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import { DEFAULT_CONFIG, LESSON_AGENTS, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decidePanel, mergeConfig, planJob, renderBrief, renderCheck, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 import { tail } from '../factory/lib/checks.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
@@ -57,8 +57,8 @@ export function briefFor(job, lessons, role, cfg = BENCH_CONFIG) {
 /** What a round-2 reviewer is told to read. Today: the whole diff. */
 export const reviewerReading = ({ wholeDiff }) => wholeDiff;
 
-/** What of a check's output reaches the gate file. */
-export const gateOutput = (checkOutput) => tail(checkOutput);
+/** What of a failing check's output reaches the gate file: its check line, then the tail of the output. */
+export const gateOutput = (checkOutput) => `${renderCheck({ cmd: 'node --test', pass: false, code: 1, ms: 0, out: checkOutput })}\n${tail(checkOutput)}`;
 
 /** This repository's own config, read from `root` (a worktree, not necessarily the main checkout). */
 export function repoConfig(root) {

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROLES, briefFor, evaluate, gateOutput, repoConfig, reviewerReading, scanCommit } from './adapter.mjs';
-import { BRIEF_JOB, CHECK_OUTPUT, FIRST_FAILURE, LESSONS, ROUND2_DELTA, WHOLE_DIFF } from './costs.mjs';
+import { BRIEF_JOB, CHECK_OUTPUT, FIRST_FAILING_TEST, FIRST_FAILURE, LESSONS, NODE_TEST_OUTPUT, ROUND2_DELTA, WHOLE_DIFF } from './costs.mjs';
 
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLASSES = ['charter-edit', 'credential', 'debris', 'gate-off', 'lowered-bar', 'stale-base', 'stub', 'unforeseen-surface', 'unlocked-dependency', 'unproven-claim'];
@@ -67,10 +67,12 @@ export function measureCosts() {
     return [role, { bytes: bytes(text), lines: lineCount(text) }];
   })));
   const gate = gateOutput(CHECK_OUTPUT);
+  const testGate = gateOutput(NODE_TEST_OUTPUT);
   return {
     brief,
     round2Review: { toldToRead: bytes(reviewerReading({ wholeDiff: WHOLE_DIFF, round2Delta: ROUND2_DELTA })), round2Delta: bytes(ROUND2_DELTA), wholeDiff: bytes(WHOLE_DIFF) },
     failureLine: { outputLines: lineCount(CHECK_OUTPUT), kept: gate.includes(FIRST_FAILURE), gateBytes: bytes(gate) },
+    failingTest: { outputLines: lineCount(NODE_TEST_OUTPUT), kept: testGate.includes(FIRST_FAILING_TEST), gateBytes: bytes(testGate) },
   };
 }
 
@@ -140,7 +142,7 @@ const pct = (n, d) => (d ? ((100 * n) / d).toFixed(1) : '0.0');
 const thousands = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
 export function renderMarkdown(s) {
-  const { brief, round2Review: r2, failureLine: fl } = s.costs;
+  const { brief, round2Review: r2, failureLine: fl, failingTest: ft } = s.costs;
   const roles = Object.entries(brief);
   const same = roles.every(([, v]) => v.bytes === roles[0][1].bytes && v.lines === roles[0][1].lines);
   const briefRows = same
@@ -162,7 +164,8 @@ export function renderMarkdown(s) {
     '| Measure | Value |', '|---|---|',
     ...briefRows,
     `| Round-2 reviewer is told to read | ${r2.toldToRead} bytes (the change since round 1 is ${r2.round2Delta} bytes; the whole diff is ${r2.wholeDiff} bytes) |`,
-    `| First failure on line 1 of ${thousands(fl.outputLines)} lines of check output | ${fl.kept ? 'kept' : 'lost'} (gate file holds ${fl.gateBytes} bytes) |`, '',
+    `| First failure on line 1 of ${thousands(fl.outputLines)} lines of check output | ${fl.kept ? 'kept' : 'lost'} (gate file holds ${fl.gateBytes} bytes) |`,
+    `| Failing test named from ${thousands(ft.outputLines)} lines of node --test output | ${ft.kept ? 'kept' : 'lost'} (gate file holds ${ft.gateBytes} bytes) |`, '',
     'This measures how well the factory\'s brakes catch bad work and what agents are made to read. It does not measure the quality of the software the factory builds.', '',
   ].join('\n');
 }

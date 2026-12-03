@@ -21,3 +21,11 @@ export const ROUND2_DELTA = fileDiff('src/gamma.js', { remove: ['export const ga
 
 export const FIRST_FAILURE = 'FIRST FAILURE: expected 2, got 3';
 export const CHECK_OUTPUT = [FIRST_FAILURE, ...Array.from({ length: 999 }, (_, i) => `ok ${i + 2} - noise check ${i + 2} passed`)].join('\n');
+
+// node --test TAP output whose one failing test is far above the tail the gate keeps.
+export const FIRST_FAILING_TEST = 'rejects an expired token';
+export const NODE_TEST_OUTPUT = [
+  `not ok 1 - ${FIRST_FAILING_TEST}`, '  ---', '  duration_ms: 1.5', "  failureType: 'testCodeFailure'", '  ...',
+  ...Array.from({ length: 992 }, (_, i) => `ok ${i + 2} - noise test ${i + 2} passed`),
+  '# tests 993', '# pass 992', '# fail 1',
+].join('\n');
