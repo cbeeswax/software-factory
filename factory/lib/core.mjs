@@ -20,6 +20,7 @@ export const DEFAULT_CONFIG = {
   planReview: 'high-pain',
   specReview: true,
   maxSpecRounds: 2,
+  maxAutoAnswers: 2,
   models: {
     intake: 'fable',
     decompose: 'opus',
@@ -189,12 +190,17 @@ export function needsPlanReview({ risk, pain }, cfg = DEFAULT_CONFIG) {
 /**
  * The spec critic has reported. `clear` moves on, `revise` sends the gaps back to the spec
  * writer (a limited number of times), `ask` stops for answers only a human can give.
+ * With `grill` (parseGrill's result), the factory accepts the recommended answers itself
+ * instead of stopping, when no item needs a human; otherwise `held` says why it did not.
  */
-export function afterGrill(job, result, cfg = DEFAULT_CONFIG) {
+export function afterGrill(job, result, cfg = DEFAULT_CONFIG, grill = null) {
   if (result === 'clear') return needsPlanReview(job, cfg) && !job.planApproved ? { stage: 'needs-human', waitingFor: 'plan' } : { stage: 'build' };
-  if (result === 'ask') return { stage: 'needs-human', waitingFor: 'answers' };
-  if ((job.specRound || 1) >= cfg.maxSpecRounds) return { stage: 'needs-human', waitingFor: 'answers', exhausted: true };
-  return { stage: 'spec', specRound: (job.specRound || 1) + 1 };
+  const exhausted = result !== 'ask';
+  if (exhausted && (job.specRound || 1) < cfg.maxSpecRounds) return { stage: 'spec', specRound: (job.specRound || 1) + 1 };
+  const stop = { stage: 'needs-human', waitingFor: 'answers', ...(exhausted ? { exhausted: true } : {}) };
+  if (!grill) return stop;
+  const held = autoAnswerHeld(job, cfg, grill);
+  return held.length ? { ...stop, held } : { stage: 'spec', specRound: (job.specRound || 1) + 1, autoAnswered: true };
 }
 
 /** Which configured skills are not installed, grouped by the source that provides them. */
@@ -445,7 +451,7 @@ export function usageByStage(job, pricing = {}) {
 
 /** Aggregate numbers across jobs: the raw material for a factory retro. */
 export function computeStats(jobs, pricing = {}) {
-  const stats = { jobs: jobs.length, byStage: {}, merged: 0, rejected: 0, autoMerged: 0, humanMerged: 0, reworkRounds: 0, gateFailures: 0, reviewerFails: {}, blockedReasons: {}, avgStageMs: {}, tokens: 0, cost: null, tokensByStage: {}, tokensByModel: {} };
+  const stats = { jobs: jobs.length, byStage: {}, merged: 0, rejected: 0, autoMerged: 0, humanMerged: 0, reworkRounds: 0, gateFailures: 0, reviewerFails: {}, blockedReasons: {}, specEscalationsAvoided: 0, avgStageMs: {}, tokens: 0, cost: null, tokensByStage: {}, tokensByModel: {} };
   const sums = {};
   const counts = {};
   for (const j of jobs) {
@@ -458,6 +464,7 @@ export function computeStats(jobs, pricing = {}) {
       for (const [name, v] of Object.entries(round)) if (v.verdict === 'fail') stats.reviewerFails[name] = (stats.reviewerFails[name] || 0) + 1;
     }
     for (const h of j.history || []) if (h.stage === 'needs-human' && h.note) stats.blockedReasons[h.note] = (stats.blockedReasons[h.note] || 0) + 1;
+    stats.specEscalationsAvoided += autoAnswerCount(j);
     for (const [stage, ms] of Object.entries(stageDurations(j))) { sums[stage] = (sums[stage] || 0) + ms; counts[stage] = (counts[stage] || 0) + 1; }
     for (const u of j.usage || []) {
       addUsage(stats, u, pricing);
@@ -634,11 +641,12 @@ const normalise = (text) => String(text ?? '').replace(/^﻿/, '').replace(/\r\n
  * Each line, with whether it is inside a fenced code block (opening and closing lines included).
  * A fence closes by CommonMark's rule: the same character, at least as long as the opener, nothing after it.
  * `anyIndent` lets a fence open at any indentation, as it may inside a build-note item.
+ * The array's `unclosed` property says whether a fence is still open after the last line.
  */
 function fenced(text, anyIndent = false) {
   const opener = anyIndent ? /^[ \t]*(`{3,}|~{3,})/ : /^ {0,3}(`{3,}|~{3,})/;
   let open = null;
-  return normalise(text).split('\n').map((line) => {
+  const lines = normalise(text).split('\n').map((line) => {
     if (open) {
       const close = line.match(/^[ \t]*(`{3,}|~{3,}) *$/);
       if (close && close[1][0] === open[0] && close[1].length >= open.length) open = null;
@@ -648,6 +656,8 @@ function fenced(text, anyIndent = false) {
     if (m) open = m[1];
     return { line, inFence: Boolean(m), opens: Boolean(m) };
   });
+  lines.unclosed = Boolean(open);
+  return lines;
 }
 
 /** The lines of the first `## <name>` heading outside a fence, up to the next `#` or `##` heading outside one. Null when absent. */
@@ -788,6 +798,117 @@ export function checkReview(text, verdict) {
     problems.push({ rule: 'nothing-checked', message: 'The review has no "## What I checked" section with anything in it. Say what was read and run.' });
   }
   return problems;
+}
+
+// ---------------------------------------------------------------- the spec check's recommended answers
+
+/** The history note left each time the factory accepts the spec check's recommended answers itself. */
+export const AUTO_ANSWER_NOTE = 'factory accepted the recommended answers';
+
+const GRILL_SECTIONS = [['question', 'Questions for a human'], ['gap', 'Gaps the spec writer should close']];
+const GRILL_LABEL = '(Gap|Answer|Recommended|Evidence|Needs a human|Why it matters|Options)';
+const PAREN = '(?: \\([^)]*\\))?';
+// `**Label:**`, `**Label (x):**`, `**Label**:` or `**Label** (x):` anywhere; `Label:` only at the start of a line or list item.
+const BOLD_LABEL = new RegExp(`\\*\\*${GRILL_LABEL}(?:${PAREN}:\\*\\*|\\*\\*${PAREN}:)`, 'gi');
+const PLAIN_LABEL = new RegExp(`^[ \\t]*(?:(?:[-*]|\\d+\\.) )?${GRILL_LABEL}${PAREN}:`, 'i');
+// Inline code spans become spaces of the same length, so a quoted label is no label and positions stay put.
+const blankCode = (line) => line.replace(/(?<!`)(`+)(?!`)(.*?[^`])\1(?!`)/g, (m) => ' '.repeat(m.length));
+
+/** The field labels on one line: where each starts (`at`), where its value starts (`from`), and its name in lower case. */
+function grillLabels(line) {
+  const blank = blankCode(line);
+  const plain = blank.match(PLAIN_LABEL);
+  const found = plain ? [{ at: 0, from: plain[0].length, name: plain[1] }] : [];
+  for (const m of blank.matchAll(BOLD_LABEL)) found.push({ at: m.index, from: m.index + m[0].length, name: m[1] });
+  return found.map((f) => ({ ...f, name: f.name.toLowerCase() }));
+}
+
+/** A section's items, each its lines: a column-0 list item, then blank or indented lines, and any fence it opens. */
+function grillItems(section) {
+  const items = [];
+  let item = null;
+  for (const l of section) {
+    if (!l.inFence && LIST_ITEM.test(l.line)) items.push(item = [l]);
+    else if (item && (l.inFence ? !l.opens || INDENTED.test(l.line) : !l.line.trim() || INDENTED.test(l.line))) item.push(l);
+    else item = null;
+  }
+  return items;
+}
+
+/** Path-like tokens: they contain a slash, and are not part of a URL. Globs are kept. */
+function grillPaths(text) {
+  const paths = [];
+  for (const m of text.matchAll(/[A-Za-z0-9_.\-*?\/\\~@+]+/g)) {
+    if (!/[/\\]/.test(m[0]) || (m[0].startsWith('//') && text[m.index - 1] === ':')) continue;
+    const p = m[0].replace(/\\/g, '/').replace(/\.+$/, '').replace(/^(?:\.?\/)+/, '');
+    if (p && !paths.includes(p)) paths.push(p);
+  }
+  return paths;
+}
+
+function grillItem(section, n, lines) {
+  const text = lines.map((l) => l.line).join('\n');
+  const marks = [];
+  let offset = 0;
+  for (const l of lines) {
+    if (!l.inFence) for (const f of grillLabels(l.line)) marks.push({ ...f, at: offset + f.at, from: offset + f.from });
+    offset += l.line.length + 1;
+  }
+  const fields = marks.map((m, i) => ({ name: m.name, value: text.slice(m.from, marks[i + 1]?.at ?? text.length).trim() }));
+  const values = (...names) => fields.filter((f) => names.includes(f.name)).map((f) => f.value);
+  const recommendation = values('answer', 'recommended').filter(Boolean).join('\n') || null;
+  const markers = values('needs a human').map((v) => v.replace(/^\*+/, ''));
+  const word = (v) => v.match(/^(yes|no)\b/i)?.[1].toLowerCase();
+  const yes = markers.find((v) => word(v) === 'yes');
+  const needsHuman = yes !== undefined ? true : markers.length && markers.every((v) => word(v) === 'no') ? false : null;
+  const reason = yes === undefined ? '' : yes.slice(3).replace(/^[\s,:;.\-–—]+/, '');
+  const paths = grillPaths([recommendation || '', ...(section === 'question' ? values('options') : [])].join('\n'));
+  return { section, n, recommendation, needsHuman, reason, paths };
+}
+
+/**
+ * grill-<n>.md read as the items the factory may answer. Never throws. Whatever it cannot read gives
+ * fewer items, a `stray` marker or `unclosedFence`, and each of those keeps the job for a human.
+ */
+export function parseGrill(text) {
+  const lines = fenced(text, true);
+  const owned = new Set();
+  const items = [];
+  for (const [section, name] of GRILL_SECTIONS) {
+    grillItems(sectionLines(lines, name) || []).forEach((item, i) => {
+      for (const l of item) owned.add(l);
+      items.push(grillItem(section, i + 1, item));
+    });
+  }
+  const stray = lines.filter((l) => !l.inFence && !owned.has(l) && grillLabels(l.line).some((f) => f.name === 'needs a human')).length;
+  return { items, stray, unclosedFence: lines.unclosed };
+}
+
+/** How many times the factory has accepted the recommended answers on this job, from its history. */
+export function autoAnswerCount(job) {
+  return (job.history || []).filter((h) => h.note === AUTO_ANSWER_NOTE).length;
+}
+
+/** Why the factory may not accept this spec check's recommendations itself. Empty means it may. */
+function autoAnswerHeld(job, cfg, grill) {
+  const held = [];
+  const max = cfg.maxAutoAnswers;
+  const done = autoAnswerCount(job);
+  if (!(max > 0)) held.push('automatic answers are off (maxAutoAnswers is 0)');
+  else if (done >= max) held.push(`the factory has already accepted recommendations ${done} time(s) on this job (maxAutoAnswers is ${max})`);
+  const items = grill.items || [];
+  if (!items.length) held.push('the spec check file has no questions or gaps the factory can read');
+  if (grill.stray > 0) held.push(`the spec check file has ${grill.stray} "Needs a human:" marker(s) outside the questions and gaps it can read`);
+  if (grill.unclosedFence === true) held.push('the spec check file has a code fence that never closes');
+  const globs = cfg.approval?.escalatePaths || [];
+  for (const it of items) {
+    const label = `${it.section} ${it.n}`;
+    if (it.recommendation == null) held.push(`${label} has no recommended answer`);
+    if (it.needsHuman !== true && it.needsHuman !== false) held.push(`${label} has no readable "Needs a human:" marker`);
+    if (it.needsHuman === true) held.push(`${label} needs a human: ${it.reason || 'no reason given'}`);
+    for (const p of it.paths || []) if (matchesAny(p, globs) || matchesAny(`${p}/`, globs)) held.push(`${label} names a protected path: ${p}`);
+  }
+  return held;
 }
 
 // ---------------------------------------------------------------- tickets, dependencies and the tracker
