@@ -170,11 +170,12 @@
     ],
     "jobs": [
       "31-apply-the-spec-check-s-recommended-answe",
-      "36-bring-the-branch-up-to-date-with-main-be"
+      "36-bring-the-branch-up-to-date-with-main-be",
+      "40-let-reviewers-use-the-gate-s-test-run-in"
     ],
-    "seen": 2,
+    "seen": 3,
     "createdAt": "2026-12-03T17:29:10.166Z",
-    "updatedAt": "2026-12-03T19:21:18.524Z"
+    "updatedAt": "2026-12-03T21:10:04.990Z"
   },
   {
     "id": "L11",
