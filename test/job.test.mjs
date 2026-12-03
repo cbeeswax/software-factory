@@ -754,6 +754,63 @@ test('spec check: a human can answer the questions or accept the recommendations
   } finally { r.cleanup(); }
 });
 
+// Lesson L10: a spec naming a skip rule (afterGrill) with a Boundary probes section that passes.
+const PROBED_SPEC = '# Spec\n\n## Plan\nChange `afterGrill`.\n\n## Boundary probes\n\n- S1: `<n:n> rows`\n\n| Probe | Input | Expected |\n|---|---|---|\n'
+  + '| S1 missing | none | hold |\n| S1 twice | two | hold |\n| S1 stray | extra | hold |\n| n=0 | 0 rows | hold |\n| n=max | 9999 rows | pass |\n';
+const PROBES_BEYOND = '## Probes beyond the spec\n\n| Probe | Input | Expected |\n|---|---|---|\n| n=-1 | -1 rows | hold |\n';
+
+test('Boundary probes: spec-done refuses until the probes pass, grill needs a new probe, and a clear spec that broke goes back', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Change a skip rule', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const before = readFileSync(join(dir, 'job.json'), 'utf8');
+    r.jobFile(id, 'spec.md', '# Spec\n\n## Plan\nChange `afterGrill`.\n');
+    const refused = r.job('spec-done', id);
+    assert.deepEqual([refused.code, readFileSync(join(dir, 'job.json'), 'utf8')], [1, before], 'refused, no state change');
+    assert.match(refused.out, /Lesson L10: the spec names afterGrill.*"## Boundary probes"/);
+    assert.match(readFileSync(join(dir, 'probes-1.md'), 'utf8'), /Anchors that fired: afterGrill\.\n\n## Problems\n\n- Lesson L10[^\n]*\n\nThe format is under "Boundary probes" in `\.claude\/agents\/factory-spec\.md`/);
+    r.jobFile(id, 'spec.md', PROBED_SPEC);
+    assert.equal(r.job('spec-done', id).code, 0);
+    for (const result of ['clear', 'revise', 'ask']) {
+      r.jobFile(id, 'grill-1.md', '# Spec check\n\nchecked\n');
+      const g = r.job('grill', id, '--result', result);
+      assert.deepEqual([g.code, r.state(id).stage], [1, 'grill'], result);
+      assert.match(g.out, /grill-1\.md needs a "## Probes beyond the spec"/);
+    }
+    r.jobFile(id, 'grill-1.md', `# Spec check\n\n${PROBES_BEYOND}`);
+    rmSync(join(dir, 'spec.md'));
+    assert.match(r.job('grill', id, '--result', 'clear').out, /spec\.md is missing/);
+    const broken = PROBED_SPEC.replace('| n=0 | 0 rows | hold |\n', '');
+    r.jobFile(id, 'spec.md', broken);
+    assert.match(r.job('grill', id, '--result', 'clear').out, /must address probes-1\.md/);
+    assert.deepEqual([r.state(id).stage, r.state(id).specRound, r.state(id).history.at(-1).note], ['spec', 2, 'spec has gaps: see probes-1.md']);
+    assert.match(readFileSync(join(dir, 'probes-1.md'), 'utf8'), /covers `n=0`/);
+    r.jobFile(id, 'spec.md', PROBED_SPEC);
+    assert.equal(r.job('spec-done', id).code, 0);
+    r.jobFile(id, 'spec.md', broken);
+    r.jobFile(id, 'grill-2.md', PROBES_BEYOND);
+    assert.match(r.job('grill', id, '--result', 'clear').out, /Boundary probes still fail\. See probes-2\.md/);
+    assert.deepEqual([r.state(id).stage, r.state(id).waitingFor], ['needs-human', 'answers']);
+    assert.match(r.state(id).blockedReason, /probes-2\.md/);
+    assert.doesNotMatch(r.state(id).blockedReason, /grill-2\.md|Answer the questions/);
+  } finally { r.cleanup(); }
+});
+
+test('Boundary probes: a diff that edits a skip rule fails the gate until the build note adds a probe', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r);
+    specDone(r, id);
+    r.commit(id, 'rules.js', 'export function decideApproval() { return true; }\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.match(gate, /## Acceptance criteria evidence[\s\S]*Rule anchors \(lesson L10\): decideApproval from the diff\. The spec has no Boundary probes section\.\n\n- build-1\.md needs a "## Probes beyond the spec"/);
+    r.jobFile(id, 'build-1.md', `${BUILD_NOTE}\n${PROBES_BEYOND}`);
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+  } finally { r.cleanup(); }
+});
+
 // A spec check file in the marked format: one gap with this answer and this marker.
 const markedGrill = (answer = 'Use the default.', marker = 'no') => `# Spec check\n\n## Questions for a human\nNone.\n\n## Gaps the spec writer should close\n- **Gap:** something.\n  **Answer:** ${answer}\n  **Needs a human:** ${marker}\n`;
 

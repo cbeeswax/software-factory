@@ -66,6 +66,7 @@ If none are installed: write a failing test, make it pass with the smallest chan
 2. Commit after each task with a message that says what changed and why.
 3. Prove it works the way a user would meet it, not only through unit tests: run the app, call the endpoint, or drive the page if the project lets you.
 4. If the base branch has moved and the gate or the base check (`base-<previous round>.md`) reported a conflict or a failed check, merge the base into your branch, resolve the conflicts, and fix the combination until the checks pass. In a round that exists only to resolve a base conflict, change nothing outside the conflict blocks: any change outside them brings back the full review panel.
+5. When the spec has a `## Boundary probes` section, or the spec or your diff names a rule that skips a human, a reviewer or a stage (`probes.anchors` in `factory/lib/core.mjs`), probe your code with hostile inputs the spec's table does not list and write them in your note's `## Probes beyond the spec` table, with at least one row whose Input is not in the spec's table. The gate fails the build without one. A change that adds a function or config key deciding a skip must add its name to `probes.anchors` in `DEFAULT_CONFIG`; the list is hand-maintained.
 
 ## Before you hand back
 
@@ -103,6 +104,12 @@ What your own simplification and review pass changed, in a few lines, and anythi
 
 ## What a human should look at
 The one or two places where your judgement could most plausibly be wrong.
+
+## Probes beyond the spec
+(When step 5 of "How to work" applies. Expected is pass or hold, with an optional note in parentheses.)
+| Probe | Input | Expected |
+|---|---|---|
+| what it probes | the hostile input the spec's table lacks | hold |
 ```
 
 The gate reads the Acceptance criteria section and fails the build unless it follows these rules:

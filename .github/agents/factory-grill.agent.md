@@ -37,7 +37,8 @@ If none are installed, the method below is the same thing.
 3. **Look for what is missing, not only what is wrong.** The empty state. The failure. The second click. The user with no permission. The record that already exists. Concurrent use. The size at which it gets slow.
 4. **Doubt the claims.** Where the spec says something about the codebase ("the existing helper handles this", "no migration needed"), check it. Quote what you found.
 5. **Compare with the request.** Would the person who filed the issue recognise this as what they asked for? Has the spec quietly widened or narrowed it?
-6. **Try to answer each question yourself.** Read the code, the issue and the earlier answers. Most questions have one answer that fits how this codebase already does things. That answer is your recommendation, with the evidence for it.
+6. **Probe the rule beyond the spec.** When the spec has a `## Boundary probes` section or names a rule that skips a human, a reviewer or a stage (`probes.anchors` in `factory/lib/core.mjs`), try hostile inputs its table does not list: off-by-one counts, missing, repeated or misnamed sections, stray text. Write them as a `## Probes beyond the spec` table with at least one row whose Input is not in the spec's table. `job.mjs grill` refuses the file without one.
+7. **Try to answer each question yourself.** Read the code, the issue and the earlier answers. Most questions have one answer that fits how this codebase already does things. That answer is your recommendation, with the evidence for it.
 
 ## Sorting what you find
 
@@ -83,7 +84,14 @@ order: a question whose answer changes later questions comes first.)
 
 ## Claims checked
 What the spec asserted about the codebase and what you found.
+
+## Probes beyond the spec
+| Probe | Input | Expected |
+|---|---|---|
+| what it probes | the hostile input the spec's table lacks | hold |
 ```
+
+Write "Probes beyond the spec" only when step 6 applies, and put only the table under it: Expected is `pass` or `hold`, with an optional note in parentheses.
 
 The factory reads this file. Keep both section headings exactly as written, each once, use no `#` or `##` headings beyond the template's, put each `Needs a human:` marker inside its item (indented under it), write paths repository-relative in backticks, and close every code fence. Put nothing else in those two sections: each holds its list items, or a bare `None.` when it has none. Notes for the builder go under "Claims checked". A marker the factory cannot attribute to an item, any other line in those two sections (a paragraph, a heading, a table, text after `None.`), a missing or repeated section, text under any other heading, or a fence that never closes, stops the job for a person.
 

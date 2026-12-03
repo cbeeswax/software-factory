@@ -99,6 +99,17 @@ export const DEFAULT_CONFIG = {
     generated: ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', '**/*.lock', '**/*.snap', '**/dist/**', '**/*.min.*'],
     testPaths: ['**/*.test.*', '**/*.spec.*', '**/test/**', '**/tests/**', '**/__tests__/**', '**/test_*.py', '**/*_test.go'],
   },
+  // Names that decide whether a job skips a human, a reviewer or a stage (lesson L10). A spec or diff naming one
+  // needs Boundary probes. Hand-maintained: a new function or config key that decides a skip must be added here.
+  probes: {
+    anchors: [
+      'afterGrill', 'autoAnswerHeld', 'parseGrill', 'acceptRecommendations', 'maxAutoAnswers', 'needsPlanReview', 'planReview', 'decideApproval',
+      'escalatePaths', 'escalateRisk', 'autoMerge', 'auditRate', 'function route(', 'routing', 'decidePanel', 'roundReviewers', 'conflictOnly',
+      'afterReviews', 'decideBaseCheck', 'decideGateBase', 'planJob', 'specCheck', 'specReview', 'REVIEW_CONTRACT.md', 'missingBoundaryProbes',
+      'missingProbesBeyond', 'ruleAnchors', 'grillOutline', 'grillItem', 'grillItems', 'grillLabels', 'GRILL_HEADINGS', 'NONE_LINE', 'beyondConflict',
+      'conflictRegions', 'hunkInside', 'parseBoundaryProbes', 'fullPassingRun', 'hashFraction', 'autoAnswerCount',
+    ],
+  },
   collect: { label: 'factory:triage', autoQueue: false, maxPerRun: 5, sources: [] },
   skills: {
     autoInstall: true,
@@ -194,11 +205,14 @@ export function needsPlanReview({ risk, pain }, cfg = DEFAULT_CONFIG) {
  * writer (a limited number of times), `ask` stops for answers only a human can give.
  * With `grill` (parseGrill's result), the factory accepts the recommended answers itself
  * instead of stopping, when no item needs a human; otherwise `held` says why it did not.
+ * `probes` (missingBoundaryProbes' problems) turns a `clear` into a gap: the spec's Boundary probes do not pass.
  */
-export function afterGrill(job, result, cfg = DEFAULT_CONFIG, grill = null) {
-  if (result === 'clear') return needsPlanReview(job, cfg) && !job.planApproved ? { stage: 'needs-human', waitingFor: 'plan' } : { stage: 'build' };
+export function afterGrill(job, result, cfg = DEFAULT_CONFIG, grill = null, probes = []) {
+  const probed = result === 'clear' && probes?.length > 0;
+  if (result === 'clear' && !probed) return needsPlanReview(job, cfg) && !job.planApproved ? { stage: 'needs-human', waitingFor: 'plan' } : { stage: 'build' };
   const exhausted = result !== 'ask';
   if (exhausted && (job.specRound || 1) < cfg.maxSpecRounds) return { stage: 'spec', specRound: (job.specRound || 1) + 1 };
+  if (probed) return { stage: 'needs-human', waitingFor: 'answers', exhausted: true, held: probes.map((p) => p.message) };
   const stop = { stage: 'needs-human', waitingFor: 'answers', ...(exhausted ? { exhausted: true } : {}) };
   if (!grill) return stop;
   const held = autoAnswerHeld(job, cfg, grill);
@@ -873,8 +887,10 @@ function fenced(text, anyIndent = false) {
 }
 
 /** The lines of the first `## <name>` heading outside a fence, up to the next `#` or `##` heading outside one. Null when absent. */
+const isHeading = (l, name) => !l.inFence && new RegExp(`^## ${name}\\s*$`, 'i').test(l.line);
+
 function sectionLines(lines, name) {
-  const start = lines.findIndex((l) => !l.inFence && new RegExp(`^## ${name}\\s*$`, 'i').test(l.line));
+  const start = lines.findIndex((l) => isHeading(l, name));
   if (start < 0) return null;
   const rest = lines.slice(start + 1);
   const end = rest.findIndex((l) => !l.inFence && /^#{1,2} /.test(l.line));
@@ -940,24 +956,249 @@ function itemEvidence(items) {
   return { cites, how, shortHow, notMet: items.some((i) => /^not met/i.test(afterId(i.text))) };
 }
 
+// ---------------------------------------------------------------- boundary probes (lesson L10)
+
+/** A line's inline code spans by CommonMark's rule: a closer is a backtick run of exactly the opener's length. */
+function codeSpans(line) {
+  const spans = [];
+  const runs = /`+/g;
+  for (let m = runs.exec(line); m; m = runs.exec(line)) {
+    const closer = new RegExp(`(?<!\`)\`{${m[0].length}}(?!\`)`, 'g');
+    closer.lastIndex = m.index + m[0].length;
+    const c = closer.exec(line);
+    if (!c) continue;
+    spans.push({ start: m.index, end: c.index + c[0].length, body: line.slice(m.index + m[0].length, c.index) });
+    runs.lastIndex = spans.at(-1).end;
+  }
+  return spans;
+}
+
+const anchorList = (cfg) => (Array.isArray(cfg?.probes?.anchors) ? cfg.probes.anchors.filter((a) => typeof a === 'string' && a) : []);
+const isIdent = (c) => c !== undefined && /[A-Za-z0-9_$]/.test(c);
+
+/** `[position, anchor]` for each anchor `text` names as a whole name: no identifier character runs into it. */
+function anchorHits(text, anchors, offset = 0) {
+  const at = (a) => {
+    for (let i = text.indexOf(a); i >= 0; i = text.indexOf(a, i + 1)) {
+      if (!(isIdent(a[0]) && isIdent(text[i - 1])) && !(isIdent(a.at(-1)) && isIdent(text[i + a.length]))) return i;
+    }
+    return -1;
+  };
+  return anchors.map((a) => [at(a), a]).filter(([i]) => i >= 0).map(([i, a]) => [i + offset, a]);
+}
+
+const addHits = (found, hits) => hits.sort((x, y) => x[0] - y[0]).forEach(([, a]) => found.add(a));
+
+function specAnchors(spec, anchors) {
+  const found = new Set();
+  const lines = fenced(spec);
+  // A lower-case word (`routing`) counts only as code, so prose about routing does not fire.
+  const lower = anchors.filter((a) => /^[a-z]+$/.test(a));
+  let exempt = false;
+  for (const l of lines) {
+    if (!l.inFence && /^#{1,2} /.test(l.line)) exempt = !lines.unclosed && /^## (?:out of scope|assumptions)\s*$/i.test(l.line);
+    if (exempt) continue;
+    const hits = anchorHits(l.line, l.inFence ? anchors : anchors.filter((a) => !lower.includes(a)));
+    if (!l.inFence) for (const s of codeSpans(l.line)) hits.push(...anchorHits(s.body, lower, s.start));
+    addHits(found, hits);
+  }
+  return [...found];
+}
+
+const DIFF_PATH = /^(?:diff --git a\/(.*) b\/(.*)|--- a\/(.*)|\+\+\+ b\/(.*)|rename (?:from|to) (.*))$/;
+
+function diffAnchors(diff, anchors, testPaths) {
+  const found = new Set();
+  const files = [];
+  let file = null;
+  for (const line of normalise(diff).split('\n')) {
+    if (line.startsWith('diff --git ') || !file) files.push(file = { paths: [], quoted: false, hunk: null });
+    if (!file.hunk && line.startsWith('@@')) file.hunk = [];
+    if (file.hunk) file.hunk.push(line);
+    else if (/^(?:diff --git|---|\+\+\+|rename from|rename to) .*"/.test(line)) file.quoted = true;
+    else file.paths.push(...(line.match(DIFF_PATH)?.slice(1).filter(Boolean) || []));
+  }
+  for (const f of files) {
+    for (const p of f.paths) for (const a of anchors) if (a.includes('.') && (p === a || p.endsWith(`/${a}`))) found.add(a);
+    const prose = f.paths.length && !f.quoted && f.paths.every((p) => /\.md$/i.test(p) || matchesAny(p, testPaths));
+    if (!prose) for (const line of f.hunk || []) addHits(found, anchorHits(line, anchors));
+  }
+  return [...found];
+}
+
+/** The rule anchors (cfg.probes.anchors) a spec and a diff name, each in first-seen order. */
+export function ruleAnchors(input, cfg = DEFAULT_CONFIG) {
+  const anchors = anchorList(cfg);
+  return { spec: specAnchors(input?.spec, anchors), diff: diffAnchors(input?.diff, anchors, cfg?.slop?.testPaths || []) };
+}
+
+const probe = (rule, message) => ({ rule, message });
+const DECLARATION = /^\s*(?:[-*]|\d+\.)\s+(?:\*\*)?([SR]\d+)(?::\*\*|\*\*:|:)\s*$/;
+// Look-alikes, Decision 1 of job 48: (a) an id-like start, (b) a placeholder in a code span, (c) an id-like token and a colon.
+const looksLike = (line, spans) => /^[^A-Za-z0-9]*(?:\d+[.)][^A-Za-z0-9]*)?[SsRr][ -]?\d/.test(line)
+  || spans.some((s) => /<[a-z][a-z0-9_]*(?::n)?>/.test(s.body)) || /(?<![A-Za-z0-9_])[SsRr] ?-?\d+[*_~`)\]]*\s*:/.test(line);
+const EXPECTED = /^(?:pass|hold)(?: \(.*\))?$/i;
+const FORMAT = 'See "Boundary probes" in .claude/agents/factory-spec.md.';
+
+const tableCells = (line) => {
+  const cells = line.trim().split(/(?<!\\)\|/).slice(1);
+  if (/(?<!\\)\|\s*$/.test(line) && cells.length) cells.pop();
+  return cells.map((c) => c.trim().replace(/\\\|/g, '|'));
+};
+
+/** The `| Probe | Input | Expected |` table in a section's lines: its three-cell rows, and what could not be read. */
+function probeTable(lines) {
+  const rows = [];
+  const problems = [];
+  const start = lines.findIndex((l) => !l.inFence && l.line.startsWith('|'));
+  if (start < 0) return { rows, problems };
+  if (tableCells(lines[start].line).join('|').toLowerCase() !== 'probe|input|expected') {
+    return { rows, problems: [probe('probe-table-header', `The table's header must be | Probe | Input | Expected |, not ${lines[start].line.trim()}. ${FORMAT}`)] };
+  }
+  const sep = lines[start + 1];
+  if (!sep || sep.inFence || !/^(?:\|\s*:?-+:?\s*){3}\|?\s*$/.test(sep.line)) return { rows, problems };
+  for (const l of lines.slice(start + 2)) {
+    if (l.inFence || !l.line.startsWith('|')) break;
+    const cells = tableCells(l.line);
+    if (cells.length !== 3) { problems.push(probe('probe-row-unreadable', `This row does not have three cells: ${l.line.trim()}. Escape a pipe inside a cell as \\|.`)); continue; }
+    const [tags, input, expected] = cells;
+    if (!input) problems.push(probe('probe-row-input', `This row has no Input: ${l.line.trim()}`));
+    if (!EXPECTED.test(expected)) problems.push(probe('probe-row-expected', `This row's Expected must be pass or hold, with an optional note in parentheses: ${l.line.trim()}`));
+    rows.push({ tags: tags.replace(/`/g, '').split(',').map((t) => t.trim()), input, expected, ok: Boolean(input) && EXPECTED.test(expected) });
+  }
+  return { rows, problems };
+}
+
+/** The first "## Boundary probes" section read as data, or null when there is none. Never throws. */
+export function parseBoundaryProbes(text) {
+  const all = fenced(text);
+  const lines = sectionLines(all, 'Boundary probes');
+  if (!lines) return null;
+  const sections = all.filter((l) => isHeading(l, 'Boundary probes')).length;
+  const problems = sections > 1 ? [probe('probes-twice', `The spec has ${sections} "## Boundary probes" sections; only the first is read. Merge them.`)] : [];
+  const ids = new Map();
+  const names = new Map();
+  const declare = (id, body) => {
+    if (ids.has(id)) return problems.push(probe('probe-duplicate-id', `${id} is declared twice. Give each shape and relation its own id.`));
+    const placeholders = [];
+    for (const [whole, inner] of id[0] === 'S' ? body.matchAll(/<([^<>]*)>/g) : []) {
+      const m = inner.match(/^([a-z][a-z0-9_]*)(:n)?$/);
+      if (!m) problems.push(probe('placeholder-unreadable', `${id} has ${whole}; a placeholder is <name> (text) or <name:n> (a number), name in lower case.`));
+      else if (names.has(m[1])) problems.push(probe('placeholder-repeated', `The placeholder name "${m[1]}" is used twice. Give each value its own name.`));
+      else {
+        const p = { name: m[1], numeric: Boolean(m[2]), shape: id };
+        names.set(p.name, p);
+        placeholders.push(p);
+      }
+    }
+    ids.set(id, { id, text: body, placeholders, names: [] });
+  };
+  for (const l of lines) {
+    if (l.line.startsWith('|')) continue;
+    const spans = codeSpans(l.line);
+    const m = !l.inFence && spans.length === 1 && l.line.slice(0, spans[0].start).match(DECLARATION);
+    if (m && !l.line.slice(spans[0].end).trim()) declare(m[1], spans[0].body.replace(/^ /, '').replace(/ $/, ''));
+    else if (looksLike(l.line, spans)) {
+      problems.push(probe('probe-declaration-unreadable', `This line looks like a shape or relation but is not one, so it declares nothing: "${l.line.trim()}". Write "- S1: \`<shape>\`" (the id, a colon, one code span, nothing else) outside any fence.`));
+    }
+  }
+  const decls = [...ids.values()];
+  const relations = decls.filter((d) => d.id[0] === 'R');
+  for (const r of relations) {
+    r.names = [...new Set(r.text.match(/[A-Za-z_]\w*/g) || [])];
+    if (!/^[\w\s+\-*/=<>!()]*$/.test(r.text) || !r.names.length || r.names.some((n) => !names.has(n))) {
+      problems.push(probe('relation-unreadable', `${r.id} \`${r.text}\` must use only declared placeholders, integers and + - * / = < > ! ( ).`));
+    } else if (r.names.some((n) => !names.get(n).numeric)) problems.push(probe('relation-not-numeric', `${r.id} uses a text placeholder; declare its values as <name:n>.`));
+  }
+  const table = probeTable(lines);
+  return { sections, shapes: decls.filter((d) => d.id[0] === 'S'), relations, rows: table.rows, problems: [...problems, ...table.problems] };
+}
+
+/** One Probe tag read against the declarations, or null when it is unknown. `group` marks tags one row cannot hold together. */
+function readTag(tag, holders, kinds) {
+  const id = tag.match(/^([SR]\d+) (\w+)$/);
+  if (id) return kinds.get(id[1])?.includes(id[2]) ? { key: tag, id: id[1], word: id[2], group: id[1] } : null;
+  const m = tag.match(/^([a-z][a-z0-9_]*)(?:=(.*\S.*)| (.+))$/);
+  if (!m || !holders.has(m[1])) return null;
+  const value = (m[2] ?? m[3]).trim();
+  // A text placeholder given a number-like value counts as numeric for coverage (a digit anywhere, or a first word starting with max).
+  const numeric = /[0-9]/.test(value) || /^max/i.test(value);
+  return { key: m[2] === undefined ? m[1] : tag, name: m[1], numeric, group: m[2] === '0' || m[2] === 'max' ? `${m[1]}=` : null };
+}
+
+function probeCoverage({ shapes, relations, rows }) {
+  const problems = [];
+  const holders = new Map(shapes.flatMap((s) => s.placeholders.map((p) => [p.name, p])));
+  const kinds = new Map([...shapes.map((s) => [s.id, ['missing', 'twice', 'stray']]), ...relations.map((r) => [r.id, ['edge', 'past']])]);
+  const covered = new Set();
+  const numberLike = new Set();
+  for (const row of rows) {
+    const tags = row.tags.map((t) => readTag(t, holders, kinds));
+    tags.forEach((t, i) => t || problems.push(probe('probe-tag-unknown', `The tag "${row.tags[i]}" names no declared shape, relation or placeholder in a form the table allows. ${FORMAT}`)));
+    if (!row.ok) continue;
+    const known = tags.filter(Boolean);
+    const missing = new Set(known.filter((t) => t.word === 'missing').map((t) => t.id));
+    for (const t of known) {
+      // One input cannot be both ends, both sides of a relation, or two structural cases; a missing line has no values.
+      if ((t.group && known.filter((o) => o.group === t.group).length > 1) || (t.name && missing.has(holders.get(t.name).shape))) continue;
+      covered.add(t.key).add(t.name ?? t.key);
+      if (t.numeric) numberLike.add(t.name);
+    }
+  }
+  if (!shapes.length) problems.push(probe('probe-no-shape', `The section declares no shape. Declare each allowed input line as "- S1: \`<shape>\`". ${FORMAT}`));
+  if (!rows.length) problems.push(probe('probe-table-empty', `The section has no | Probe | Input | Expected | table with rows. ${FORMAT}`));
+  const need = [...kinds].flatMap(([id, words]) => words.map((w) => `${id} ${w}`));
+  for (const p of holders.values()) need.push(p.name, ...(p.numeric || numberLike.has(p.name) ? [`${p.name}=0`, `${p.name}=max`] : []));
+  for (const key of need) if (!covered.has(key)) problems.push(probe('probe-uncovered', `No row of the Boundary probes table covers \`${key}\`. Add a row tagged with it.`));
+  return problems;
+}
+
+/** What stops this spec at spec-done: nothing when no anchor fires and it has no Boundary probes section. */
+export function missingBoundaryProbes(spec, cfg = DEFAULT_CONFIG) {
+  const anchors = ruleAnchors({ spec }, cfg).spec;
+  const parsed = parseBoundaryProbes(spec);
+  const problems = parsed ? [...parsed.problems, ...probeCoverage(parsed)]
+    : anchors.length ? [probe('probes-missing', `Add a "## Boundary probes" section that declares the rule's allowed inputs and probes each of them. ${FORMAT}`)] : [];
+  if (problems.length && anchors.length) {
+    problems[0] = { ...problems[0], message: `Lesson L10: the spec names ${anchors.join(', ')}, which decide whether a job skips a human, a review or a stage. ${problems[0].message}` };
+  }
+  return { anchors, problems };
+}
+
+/** Does grill-N.md or build-N.md (`text`, named `file`) add a probe row the spec's table does not have? */
+export function missingProbesBeyond({ spec, text, file, diff = '' } = {}, cfg = DEFAULT_CONFIG) {
+  const anchors = ruleAnchors({ spec, diff }, cfg);
+  const own = parseBoundaryProbes(spec);
+  if (!anchors.spec.length && !anchors.diff.length && !own) return [];
+  // Invisible characters go too, so a zero-width space neither fills an Input nor makes a copied row new.
+  const flat = (s) => s.replace(/[`\p{Cf}\p{Cc}]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const known = new Set((own?.rows || []).map((r) => flat(r.input)));
+  const { rows } = probeTable(sectionLines(fenced(text, true), 'Probes beyond the spec') || []);
+  if (rows.some((r) => EXPECTED.test(r.expected) && flat(r.input) && !known.has(flat(r.input)))) return [];
+  return [probe('probes-beyond-missing', `${file} needs a "## Probes beyond the spec" section: a | Probe | Input | Expected | table with at least one hostile row whose Input is not in the spec's Boundary probes table and whose Expected is pass or hold (lesson L10).`)];
+}
+
 const CITE_HOW = 'Cite a committed file in backticks (`path/to/file`, or `./name` at the root), or write "Verified by hand: <how>".';
 
 /**
  * Does the builder's note account for every acceptance criterion with evidence that exists?
  * spec: spec.md text ('' if absent). note: build-<round>.md text, or null when missing.
  * files: the branch's committed files, repository-relative with forward slashes. round: used in messages.
+ * diff: the branch's diff, for the rule anchors it names (lesson L10).
  */
-export function checkBuildNote({ spec, note, files = [], round }) {
+export function checkBuildNote({ spec, note, files = [], round, diff = '' }, cfg = DEFAULT_CONFIG) {
   const criteria = specCriteria(spec);
   const ids = [...criteria.keys()];
+  const probes = { anchors: ruleAnchors({ spec, diff }, cfg), specProbes: parseBoundaryProbes(spec) !== null };
   const missingRows = () => ids.map((id) => ({ id, text: criteria.get(id), status: 'missing', files: [], byHand: null }));
   if (note === null || note === undefined) {
-    return { problems: [{ rule: 'build-note-missing', message: `build-${round}.md is missing. Write it in the format in the builder instructions.` }], rows: missingRows() };
+    return { problems: [{ rule: 'build-note-missing', message: `build-${round}.md is missing. Write it in the format in the builder instructions.` }], rows: missingRows(), ...probes };
   }
-  if (!ids.length) return { problems: [], rows: [] };
+  const beyond = missingProbesBeyond({ spec, text: note, file: `build-${round}.md`, diff }, cfg);
+  if (!ids.length) return { problems: beyond, rows: [], ...probes };
   const section = sectionLines(fenced(note, true), 'Acceptance criteria');
   if (!section) {
-    return { problems: [{ rule: 'criteria-section-missing', message: `build-${round}.md has no "## Acceptance criteria" section. Add a "## Acceptance criteria" section with one item for each of ${ids.join(', ')}.` }], rows: missingRows() };
+    return { problems: [{ rule: 'criteria-section-missing', message: `build-${round}.md has no "## Acceptance criteria" section. Add a "## Acceptance criteria" section with one item for each of ${ids.join(', ')}.` }, ...beyond], rows: missingRows(), ...probes };
   }
   const items = noteItems(section);
   const have = new Set(files);
@@ -984,17 +1225,19 @@ export function checkBuildNote({ spec, note, files = [], round }) {
   for (const id of new Set(items.map((i) => i.id))) {
     if (!criteria.has(id)) problems.push({ rule: 'unknown-criterion', message: `${id} in the build note is not a criterion in the spec. The spec's criteria are ${ids.join(', ')}.` });
   }
-  return { problems, rows };
+  return { problems: [...problems, ...beyond], rows, ...probes };
 }
 
 /** The "## Acceptance criteria evidence" section of gate-<round>.md. */
-export function renderEvidence({ problems, rows }, round) {
+export function renderEvidence({ problems, rows, anchors, specProbes }, round) {
+  const fired = [['the spec', anchors?.spec], ['the diff', anchors?.diff]].filter(([, a]) => a?.length);
+  const probeLine = fired.length ? ['', `Rule anchors (lesson L10): ${fired.map(([where, a]) => `${a.join(', ')} from ${where}`).join('; ')}.${anchors.diff.length && !specProbes ? ' The spec has no Boundary probes section.' : ''}`] : [];
   const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
   const evidence = (r) => (r.files.length ? r.files.map((f) => `\`${f}\``).join(', ') : r.byHand ? `by hand: ${r.byHand}` : '-');
   const body = problems.some((p) => p.rule === 'build-note-missing') ? [`build-${round}.md is missing, so no criterion is accounted for.`]
     : rows.length ? ['| Criterion | Status | Evidence |\n|---|---|---|', ...rows.map((r) => `| ${cell(r.id)} | ${r.status} | ${cell(evidence(r))} |`)]
       : ['The spec has no numbered acceptance criteria, so none were checked.'];
-  return ['## Acceptance criteria evidence', '', body.join('\n'), ...(problems.length ? ['', problems.map((p) => `- ${p.message}`).join('\n')] : [])].join('\n');
+  return ['## Acceptance criteria evidence', '', body.join('\n'), ...probeLine, ...(problems.length ? ['', problems.map((p) => `- ${p.message}`).join('\n')] : [])].join('\n');
 }
 
 /** What is wrong with recording `verdict` ('pass' or 'fail') for this review file. Empty means it may be recorded. */
@@ -1092,14 +1335,17 @@ function grillOutline(lines) {
   const unread = [];
   let current = { label: 'before its first heading', known: false };
   let seen = false;
+  let beyond = 0;
   for (const l of lines) {
     const heading = !l.inFence && /^#{1,2} /.test(l.line);
     if (heading) {
       const name = l.line.match(/^## (.*?)\s*$/)?.[1].toLowerCase();
       const section = GRILL_SECTIONS.find(([, n]) => n.toLowerCase() === name)?.[0];
       if (section) sections[section]++;
-      current = { label: `under "${l.line.trim()}"`, known: GRILL_HEADINGS.includes(name) || (!seen && l.line.startsWith('# ')) };
-    } else if (l.line.trim() && !current.known && !unread.includes(current.label)) unread.push(current.label);
+      // The first "## Probes beyond the spec" is read as a table only (lesson L10); anything else under it is unread.
+      const table = name === 'probes beyond the spec' && ++beyond === 1;
+      current = { label: `under "${l.line.trim()}"`, known: GRILL_HEADINGS.includes(name) || (!seen && l.line.startsWith('# ')), table };
+    } else if (l.line.trim() && !current.known && !(current.table && !l.inFence && l.line.startsWith('|')) && !unread.includes(current.label)) unread.push(current.label);
     seen ||= Boolean(l.line.trim());
   }
   return { sections, unread };
