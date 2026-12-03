@@ -491,6 +491,130 @@ export function formatDuration(ms) {
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
+// ---------------------------------------------------------------- the gate's record of a check
+// A reviewer may trust this record instead of re-running the suite, so the parser is an allowlist:
+// anything it does not recognise exactly gives null (no counts) or `failing: null` (no names).
+
+const SUMMARY_LINE = /^(# |ℹ )(tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) (\d+(?:\.\d+)?)$/;
+const SPEC_FAILURE = /^✖ (.+) \(\d+(?:\.\d+)?ms\)$/;
+const TAP_FAILURE = /^( *)not ok \d+ - (.*)$/;
+const OPTIONAL_COUNTS = ['cancelled', 'skipped', 'todo'];
+// Line breaks any reader might split on, and other control characters: never inside a rendered line.
+const LINE_BREAKERS = /[\x00-\x1f\x7f\x85\u2028\u2029]/g;
+
+// The one summary block holding tests, pass and fail, as a Map; null when there is not exactly one.
+function summaryBlock(lines) {
+  const blocks = [];
+  let current = null;
+  for (const line of lines) {
+    const m = SUMMARY_LINE.exec(line);
+    if (!m || (m[2] !== 'duration_ms' && m[3].includes('.'))) { current = null; continue; }
+    if (!current || current.prefix !== m[1]) blocks.push(current = { prefix: m[1], entries: [] });
+    current.entries.push([m[2], Number(m[3])]);
+  }
+  const complete = blocks.filter((b) => ['tests', 'pass', 'fail'].every((k) => b.entries.some(([key]) => key === k)));
+  if (complete.length !== 1) return null;
+  const counts = new Map(complete[0].entries);
+  return counts.size === complete[0].entries.length ? { prefix: complete[0].prefix, counts } : null;
+}
+
+// A TAP test name: `\#` and `\\` unescaped; an unescaped `#` starts a directive. Returns { name, directive } or null.
+function tapName(raw) {
+  let name = '';
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '\\' && (raw[i + 1] === '#' || raw[i + 1] === '\\')) name += raw[++i];
+    else if (raw[i] === '#') return { name: name.trimEnd(), directive: raw.slice(i + 1).trim() };
+    else name += raw[i];
+  }
+  return { name, directive: null };
+}
+
+function tapFailures(lines) {
+  const names = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = TAP_FAILURE.exec(lines[i]);
+    if (!m) continue;
+    const { name, directive } = tapName(m[2]);
+    if (directive !== null) {
+      if (/^(TODO|SKIP)\b/i.test(directive)) continue;
+      return null; // a directive this parser does not know: the names cannot be trusted
+    }
+    let excluded = false;
+    for (let j = i + 1; j < lines.length && /^ */.exec(lines[j])[0].length > m[1].length; j++) {
+      if (/^ *failureType: '(subtestsFailed|cancelledByParent)'$/.test(lines[j])) excluded = true;
+    }
+    if (!excluded) names.push(name);
+  }
+  return names;
+}
+
+function specFailures(lines) {
+  const start = lines.indexOf('✖ failing tests:');
+  if (start === -1 || lines.indexOf('✖ failing tests:', start + 1) !== -1) return null;
+  const names = [];
+  for (const line of lines.slice(start + 1)) {
+    const m = SPEC_FAILURE.exec(line);
+    if (m) names.push(m[1]);
+  }
+  return names;
+}
+
+/**
+ * The node --test summary in a check's output (spec or TAP reporter):
+ * `{ format, tests, pass, fail, cancelled?, skipped?, todo?, failing }`, or null when the output holds no single,
+ * complete summary. `failing` lists the failing tests' names only when they can be read exactly, else null.
+ */
+export function summarizeTestOutput(text) {
+  try {
+    if (typeof text !== 'string') return null;
+    const lines = normalise(text).replace(/\x1b\[[0-9;]*m/g, '').split('\n');
+    const block = summaryBlock(lines);
+    if (!block) return null;
+    const { counts } = block;
+    const format = block.prefix === '# ' ? 'node-tap' : 'node-spec';
+    const result = { format, tests: counts.get('tests'), pass: counts.get('pass'), fail: counts.get('fail') };
+    for (const k of OPTIONAL_COUNTS) if (counts.has(k)) result[k] = counts.get(k);
+    if (result.cancelled > 0) result.failing = null;
+    else if (result.fail === 0) result.failing = [];
+    else {
+      const names = format === 'node-tap' ? tapFailures(lines) : specFailures(lines);
+      result.failing = names && names.length === result.fail ? names : null;
+    }
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+const MAX_NAMES = 20;
+const MAX_NAME_LENGTH = 200;
+
+// A reviewer may rely on these counts only when at least one test passed and every test that ran is accounted
+// for as passed, skipped or todo (node counts them separately), with nothing failed or cancelled.
+function fullPassingRun(s) {
+  const counts = [s.tests, s.pass, s.fail, ...OPTIONAL_COUNTS.map((k) => s[k] || 0)];
+  return counts.every(Number.isSafeInteger) && s.fail === 0 && !s.cancelled && s.pass >= 1
+    && s.pass + (s.skipped || 0) + (s.todo || 0) === s.tests;
+}
+
+/** One check's lines in the gate file. The first starts with `- `, every other with two spaces. */
+export function renderCheck({ cmd, pass, code, ms, out }) {
+  const clean = (s) => String(s).replace(LINE_BREAKERS, ' ');
+  const head = `- ${pass ? 'PASS' : 'FAIL'} \`${clean(cmd)}\` (${formatDuration(ms)}). Exit code ${code}.`;
+  const s = summarizeTestOutput(out);
+  if (!s) return `${head} Test counts unavailable: the output has no node --test summary.`;
+  const extra = OPTIONAL_COUNTS.filter((k) => s[k] > 0).map((k) => `, ${s[k]} ${k}`).join('');
+  const line = `${head} Tests: ${s.tests} run, ${s.pass} passed, ${s.fail} failed${extra}.`;
+  if (s.failing === null) return `${line} The failing test names could not be read${pass ? '.' : '; see the output below.'}`;
+  if (!s.failing.length) return fullPassingRun(s) ? line : `${line} The counts do not describe a full passing run.`;
+  const shown = s.failing.slice(0, MAX_NAMES).map((n) => {
+    const name = clean(n);
+    return `  - ${name.length > MAX_NAME_LENGTH ? `${name.slice(0, MAX_NAME_LENGTH - 1)}…` : name}`;
+  });
+  if (s.failing.length > MAX_NAMES) shown.push(`  - … and ${s.failing.length - MAX_NAMES} more`);
+  return [line, '  Failing tests:', ...shown].join('\n');
+}
+
 /** Time spent in each stage, from the job's history of transitions. */
 export function stageDurations(job, now = Date.now()) {
   const out = {};

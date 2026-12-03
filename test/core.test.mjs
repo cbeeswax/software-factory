@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
   AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, globToRegExp, mergeConfig, needsPlanReview,
-  parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage, decideGateBase, conflictRegions, roundReviewers, decidePanel,
+  parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -848,4 +848,336 @@ test('sampling is stable and close to the rate', () => {
   assert.equal(sampled('job-1', 0.5), sampled('job-1', 0.5));
   const hits = Array.from({ length: 1000 }, (_, i) => sampled(`job-${i}`, 0.1)).filter(Boolean).length;
   assert.ok(hits > 60 && hits < 140, `sampled ${hits} of 1000`);
+});
+
+// node --test output captured on Node 26.13.1 (stdout then stderr, as `sh` returns it), trimmed; paths shortened.
+const RUN1 = String.raw`✔ passes (0.4ms)
+✔ b ok (0.3ms)
+✖ fails plainly (0.6ms)
+✖ name with - dash # hash (0.1ms)
+▶ suite
+  ✖ inner bad (0.1ms)
+✖ suite (0.2ms)
+﹣ skipped (0.1ms) # SKIP
+⚠ todo throws (0.1ms) # TODO
+Error: load fail
+Node.js v26.13.1
+✖ t\c.test.mjs (642.7ms)
+ℹ tests 9
+ℹ suites 1
+ℹ pass 3
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 1
+ℹ duration_ms 1903.2
+
+✖ failing tests:
+
+test at t\a.test.mjs:3:1
+✖ fails plainly (0.6ms)
+  Error: boom
+      at TestContext.<anonymous> (file:///x/t/a.test.mjs:3:37)
+
+test at t\a.test.mjs:4:1
+✖ name with - dash # hash (0.1ms)
+  Error: x
+      at TestContext.<anonymous> (file:///x/t/a.test.mjs:4:47)
+
+test at t\a.test.mjs:5:27
+✖ inner bad (0.1ms)
+  Error: y
+      at TestContext.<anonymous> (file:///x/t/a.test.mjs:5:59)
+
+test at t\a.test.mjs:7:1
+⚠ todo throws (0.1ms) # TODO
+  Error: z
+
+test at t\c.test.mjs:1:1
+✖ t\c.test.mjs (642.7ms)
+  'test failed'`;
+
+const RUN2 = String.raw`TAP version 13
+# Subtest: passes
+ok 1 - passes
+  ---
+  duration_ms: 0.3697
+  type: 'test'
+  ...
+# Subtest: fails plainly
+not ok 2 - fails plainly
+  ---
+  duration_ms: 0.5481
+  failureType: 'testCodeFailure'
+  error: 'boom'
+  ...
+# Subtest: name with - dash \# hash
+not ok 3 - name with - dash \# hash
+  ---
+  duration_ms: 0.0562
+  failureType: 'testCodeFailure'
+  ...
+# Subtest: suite
+    # Subtest: inner bad
+    not ok 1 - inner bad
+      ---
+      duration_ms: 0.0793
+      failureType: 'testCodeFailure'
+      ...
+    1..1
+not ok 4 - suite
+  ---
+  duration_ms: 0.2034
+  type: 'suite'
+  failureType: 'subtestsFailed'
+  ...
+# Subtest: skipped
+ok 5 - skipped # SKIP
+  ---
+  duration_ms: 0.0519
+  ...
+# Subtest: todo throws
+not ok 6 - todo throws # TODO
+  ---
+  duration_ms: 0.0428
+  failureType: 'testCodeFailure'
+  ...
+# Subtest: b ok
+ok 7 - b ok
+  ---
+  duration_ms: 0.3596
+  ...
+# Error: load fail
+# Node.js v26.13.1
+# Subtest: t\\c.test.mjs
+not ok 3 - t\\c.test.mjs
+  ---
+  duration_ms: 645.0813
+  failureType: 'testCodeFailure'
+  exitCode: 1
+  ...
+1..3
+# tests 9
+# suites 1
+# pass 3
+# fail 4
+# cancelled 0
+# skipped 1
+# todo 1
+# duration_ms 1872.3`;
+
+const RUN3 = String.raw`✔ b ok (0.4ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 656.5`;
+
+const RUN4 = String.raw`TAP version 13
+# Subtest: b ok
+ok 1 - b ok
+  ---
+  duration_ms: 0.3
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 655.3`;
+
+// A test that times out counts as cancelled, not failed.
+const RUN5 = String.raw`✖ slow (60.6ms)
+✔ ok1 (0.4ms)
+✔ ok2 (0.1ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 1
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 967.5
+
+✖ failing tests:
+
+test at v\f.test.mjs:2:1
+✖ slow (60.6ms)
+  'test timed out after 50ms'`;
+
+const RUN5_TAP = String.raw`TAP version 13
+# Subtest: slow
+not ok 1 - slow
+  ---
+  duration_ms: 54.2
+  failureType: 'testTimeoutFailure'
+  ...
+# Subtest: ok1
+ok 2 - ok1
+# Subtest: ok2
+ok 3 - ok2
+1..3
+# tests 3
+# suites 0
+# pass 2
+# fail 0
+# cancelled 1
+# skipped 0
+# todo 0
+# duration_ms 967.5`;
+
+// A failing before hook cancels its children; the failing section lists them without a duration, and suites too.
+const RUN6 = String.raw`▶ hooked
+  ✖ h1
+  ✖ h2
+✖ hooked (0.5ms)
+✖ plain bad (0.1ms)
+ℹ tests 7
+ℹ suites 2
+ℹ pass 2
+ℹ fail 3
+ℹ cancelled 2
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 660.9
+
+✖ failing tests:
+
+✖ h1
+✖ h2
+✖ hooked (0.5ms)
+✖ afterhook (0.3ms)
+✖ sub bad (0.1ms)
+✖ plain bad (0.1ms)`;
+
+const RUN6_TAP = String.raw`TAP version 13
+# Subtest: hooked
+    not ok 1 - h1
+      ---
+      failureType: 'cancelledByParent'
+      ...
+not ok 1 - hooked
+  ---
+  failureType: 'hookFailed'
+  ...
+not ok 4 - plain bad
+  ---
+  failureType: 'testCodeFailure'
+  ...
+# tests 7
+# suites 2
+# pass 2
+# fail 3
+# cancelled 2
+# skipped 0
+# todo 0
+# duration_ms 665.1`;
+
+const RUN1_NAMES = ['fails plainly', 'name with - dash # hash', 'inner bad', 't\\c.test.mjs'];
+const RUN1_COUNTS = { tests: 9, pass: 3, fail: 4, skipped: 1, todo: 1, cancelled: 0 };
+
+test('summarizeTestOutput reads counts and failing names from the spec and TAP reporters', () => {
+  assert.deepEqual(summarizeTestOutput(RUN1), { format: 'node-spec', ...RUN1_COUNTS, failing: RUN1_NAMES });
+  assert.deepEqual(summarizeTestOutput(RUN2), { format: 'node-tap', ...RUN1_COUNTS, failing: RUN1_NAMES });
+  assert.deepEqual(summarizeTestOutput(RUN3).failing, []);
+  assert.deepEqual(summarizeTestOutput(RUN4).failing, []);
+  assert.deepEqual(summarizeTestOutput(RUN3), { format: 'node-spec', tests: 1, pass: 1, fail: 0, cancelled: 0, skipped: 0, todo: 0, failing: [] });
+});
+
+test('summarizeTestOutput accepts only one complete column-0 summary block', () => {
+  const lone = RUN2.replace('# Subtest: passes', '# fail 0\n# Subtest: passes');
+  assert.deepEqual(summarizeTestOutput(lone), summarizeTestOutput(RUN2), 'a lone logged `# fail 0` is ignored');
+  assert.equal(summarizeTestOutput(RUN3.replace('ℹ duration_ms 656.5', 'ℹ duration_ms 656')).tests, 1, 'an integer duration stays in the block');
+  const nulls = {
+    empty: '', undefined, null: null, number: 42, 'no summary': 'garbage\nok 1 - x', 'the output twice': `${RUN1}\n${RUN1}`,
+    'no fail': RUN4.replace('# fail 0\n', ''), 'tests twice': RUN4.replace('# tests 1', '# tests 1\n# tests 1'),
+    indented: RUN4.replace(/^# /gm, '  # '), 'prefix changes mid-run': '# tests 1\nℹ pass 1\n# fail 0', fraction: '# tests 3.5\n# pass 3\n# fail 0',
+    'trailing text': RUN4.replace('# fail 0', '# fail 0 really'),
+  };
+  for (const [what, text] of Object.entries(nulls)) assert.equal(summarizeTestOutput(text), null, what);
+});
+
+test('summarizeTestOutput ignores BOM, colour codes, CRLF and an npm preamble', () => {
+  const variants = (text) => [String.fromCharCode(0xfeff) + text, text.replace(/^(ℹ|✖|✔) /gm, '\x1b[34m$1 \x1b[39m'), text.replace(/\n/g, '\r\n'), `\n> project@1.0.0 test\n> node --test test/\n\n${text}`];
+  for (const fixture of [RUN1, RUN3]) for (const v of variants(fixture)) assert.deepEqual(summarizeTestOutput(v), summarizeTestOutput(fixture));
+});
+
+test('summarizeTestOutput gives no names when it cannot read exactly the failing tests', () => {
+  for (const text of [RUN5, RUN5_TAP, RUN6, RUN6_TAP]) assert.equal(summarizeTestOutput(text).failing, null);
+  assert.deepEqual(summarizeTestOutput(RUN5_TAP), { format: 'node-tap', tests: 3, pass: 2, fail: 0, cancelled: 1, skipped: 0, todo: 0, failing: null });
+  const oneMissing = RUN1.replace('test at t\\a.test.mjs:3:1\n✖ fails plainly (0.6ms)\n', '');
+  assert.notEqual(oneMissing, RUN1);
+  assert.equal(summarizeTestOutput(oneMissing).failing, null);
+  assert.equal(summarizeTestOutput(RUN1.replace('✖ failing tests:', '✖ failing tests:\n✖ failing tests:')).failing, null, 'two failing sections');
+  assert.equal(summarizeTestOutput(RUN2.replace('not ok 2 - fails plainly', 'not ok 2 - fails plainly # WHAT')).failing, null, 'an unknown directive');
+});
+
+test('summarizeTestOutput has only the counts the output printed', () => {
+  const node20 = 'TAP version 13\nnot ok 1 - broken\n  ---\n  failureType: \'testCodeFailure\'\n  ...\n1..1\n# tests 1\n# pass 0\n# fail 1\n# duration_ms 12';
+  assert.deepEqual(summarizeTestOutput(node20), { format: 'node-tap', tests: 1, pass: 0, fail: 1, failing: ['broken'] });
+});
+
+test('summarizeTestOutput is total and linear', () => {
+  const huge = `${Array.from({ length: 200000 }, (_, i) => `ok ${i + 1} - x`).join('\n')}\n${RUN2}`;
+  assert.deepEqual(summarizeTestOutput(huge), summarizeTestOutput(RUN2));
+  for (const odd of [{}, [], Symbol('x'), { toString: () => { throw new Error('boom'); } }]) assert.equal(summarizeTestOutput(odd), null);
+});
+
+test('renderCheck writes one line per check, with counts and failing names', () => {
+  const check = (over) => renderCheck({ cmd: 'node --test test/', pass: true, code: 0, ms: 365000, out: RUN3, ...over });
+  assert.equal(check(), '- PASS `node --test test/` (6m 5s). Exit code 0. Tests: 1 run, 1 passed, 0 failed.');
+  assert.equal(check({ pass: false, code: 1, ms: 302000, out: RUN1 }), [
+    '- FAIL `node --test test/` (5m 2s). Exit code 1. Tests: 9 run, 3 passed, 4 failed, 1 skipped, 1 todo.',
+    '  Failing tests:', '  - fails plainly', '  - name with - dash # hash', '  - inner bad', '  - t\\c.test.mjs'].join('\n'));
+  assert.equal(check({ pass: false, code: 1, out: RUN5 }), '- FAIL `node --test test/` (6m 5s). Exit code 1. Tests: 3 run, 2 passed, 0 failed, 1 cancelled. The failing test names could not be read; see the output below.');
+  assert.equal(check({ out: RUN5 }), '- PASS `node --test test/` (6m 5s). Exit code 0. Tests: 3 run, 2 passed, 0 failed, 1 cancelled. The failing test names could not be read.');
+  assert.equal(check({ cmd: 'npm run lint', ms: 3000, out: 'all good' }), '- PASS `npm run lint` (3s). Exit code 0. Test counts unavailable: the output has no node --test summary.');
+});
+
+test('renderCheck prints the clean counts form only for a full passing run', () => {
+  const summary = (c) => Object.entries(c).map(([k, v]) => `# ${k} ${v}`).join('\n');
+  const check = (c) => renderCheck({ cmd: 'c', pass: true, code: 0, ms: 0, out: summary(c) });
+  const notFull = 'The counts do not describe a full passing run.';
+  assert.equal(check({ tests: 5, pass: 2, fail: 0, skipped: 1, todo: 2 }), '- PASS `c` (0s). Exit code 0. Tests: 5 run, 2 passed, 0 failed, 1 skipped, 2 todo.');
+  assert.equal(check({ tests: 1, pass: 1, fail: 0 }), '- PASS `c` (0s). Exit code 0. Tests: 1 run, 1 passed, 0 failed.', 'node 20 prints no optional counts');
+  const hollow = {
+    'nothing ran': { tests: 0, pass: 0, fail: 0 },
+    'all skipped': { tests: 10, pass: 0, fail: 0, skipped: 10 },
+    'all todo': { tests: 2, pass: 0, fail: 0, todo: 2 },
+    'nine unaccounted for': { tests: 10, pass: 1, fail: 0 },
+    'more passed than ran': { tests: 1, pass: 50, fail: 0 },
+    'skips counted twice': { tests: 3, pass: 3, fail: 0, skipped: 1 },
+    'one short': { tests: 4, pass: 2, fail: 0, skipped: 1 },
+    'beyond exact integers': { tests: '9007199254740993', pass: '9007199254740992', fail: 0 },
+  };
+  for (const [what, c] of Object.entries(hollow)) {
+    const line = check(c);
+    assert.ok(line.endsWith(` ${notFull}`), `${what}: ${line}`);
+    assert.doesNotMatch(line, /Tests: \d+ run, \d+ passed, 0 failed(, \d+ (skipped|todo))*\.$/, what);
+  }
+  assert.ok(check({ tests: 3, pass: 2, fail: 0, cancelled: 1 }).endsWith('The failing test names could not be read.'));
+});
+
+test('the review contract says when a reviewer may rely on the gate record instead of re-running the suite', () => {
+  const contract = readFileSync(new URL('../factory/REVIEW_CONTRACT.md', import.meta.url), 'utf8');
+  for (const term of ['Gated commit:', 'git rev-parse HEAD', '--untracked-files=no', '0 failed', 'cancelled', 'stale']) assert.ok(contract.includes(term), term);
+  for (const term of ['passed is at least 1', 'passed + skipped + todo equals run', 'the counts do not describe a full passing run', 'every line says the counts are unavailable']) assert.ok(contract.includes(term), term);
+});
+
+test('renderCheck caps the names, and no line it writes can pose as a heading or a gate line', () => {
+  const tap = (names) => `${names.map((n, i) => `not ok ${i + 1} - ${n}`).join('\n')}\n# tests ${names.length}\n# pass 0\n# fail ${names.length}`;
+  const many = renderCheck({ cmd: 'c', pass: false, code: 1, ms: 0, out: tap(Array.from({ length: 25 }, (_, i) => `t${i}`)) }).split('\n');
+  assert.deepEqual([many.length, many[2], many[21], many[22]], [23, '  - t0', '  - t19', '  - … and 5 more']);
+  const [long, exact] = renderCheck({ cmd: 'c', pass: false, code: 1, ms: 0, out: tap(['a'.repeat(250), 'b'.repeat(200)]) }).split('\n').slice(2);
+  assert.deepEqual([long.length - 4, long.endsWith('…'), exact], [200, true, `  - ${'b'.repeat(200)}`]);
+  const sha = 'a'.repeat(40);
+  const hostile = renderCheck({ cmd: 'x\ny\rz', pass: false, code: 1, ms: 0, out: tap(['## Review panel', `Gated commit: ${sha}.`, `a${String.fromCharCode(0x2028)}b`]) });
+  assert.match(hostile, /^- FAIL `x y z`/);
+  for (const line of hostile.split(/\r\n|[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]/)) assert.match(line, /^(- |  )/);
 });

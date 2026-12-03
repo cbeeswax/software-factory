@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
-  decideGateBase, decidePanel, roundReviewers,
+  decideGateBase, decidePanel, renderCheck, roundReviewers, summarizeTestOutput,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobs, loadConfig, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
@@ -425,6 +425,8 @@ function runGate(job, file, title, { intro = '', base } = {}) {
   const baseSha = base || git(['rev-parse', '--verify', job.baseRef], wt);
   const mt = gitTry(['merge-tree', '--write-tree', 'HEAD', job.baseRef], wt);
   if (mt.code === 1) problems.push(`The branch conflicts with ${job.baseRef}. Merge ${job.baseRef} into the branch and resolve the conflicts.`);
+  // Read before the checks run: the file names the commit they ran on, even if a check commits.
+  const gated = git(['rev-parse', 'HEAD'], wt);
 
   const pinned = ['--no-color', '--no-ext-diff', '-M'];
   const scan = scanDiff(gitTry(['diff', ...pinned, '--src-prefix=a/', '--dst-prefix=b/', '--diff-algorithm=myers', `${job.baseRef}...HEAD`], wt).out, gitTry(['diff', ...pinned, '--name-status', `${job.baseRef}...HEAD`], wt).out, cfg);
@@ -452,7 +454,7 @@ function runGate(job, file, title, { intro = '', base } = {}) {
   if (!problems.length) {
     checks = runChecks(wt, cfg);
     if (checks.none) sections.push('## Checks\n\nWARNING: no checks are configured and none were detected. Add `checks` to factory/factory.config.json.');
-    else sections.push(`## Checks\n\n${checks.results.map((r) => `- ${r.pass ? 'PASS' : 'FAIL'} \`${r.cmd}\` (${formatDuration(r.ms)})`).join('\n')}`);
+    else sections.push(`## Checks\n\n${checks.results.map(renderCheck).join('\n')}`);
     for (const r of checks.results.filter((x) => !x.pass)) {
       problems.push(`Check \`${r.cmd}\` failed with exit code ${r.code}.`);
       sections.push(`### Output of \`${r.cmd}\`\n\n\`\`\`\n${tail(r.out)}\n\`\`\``);
@@ -460,10 +462,16 @@ function runGate(job, file, title, { intro = '', base } = {}) {
   }
 
   const pass = problems.length === 0;
-  const head = `# ${title}, round ${job.round}: ${pass ? 'PASS' : 'FAIL'}\n\n${intro}Checked against ${job.baseRef} at ${baseSha.slice(0, 7)}.\n\nDiff: ${scan.stats.files} files, +${scan.stats.added} -${scan.stats.removed}.`;
+  const head = `# ${title}, round ${job.round}: ${pass ? 'PASS' : 'FAIL'}\n\n${intro}Checked against ${job.baseRef} at ${baseSha.slice(0, 7)}.\n\nGated commit: ${gated}.\n\nDiff: ${scan.stats.files} files, +${scan.stats.added} -${scan.stats.removed}.`;
   writeJobFile(job, file, [head, pass ? '' : `## Must fix\n\n${problems.map((p) => `- ${p}`).join('\n')}`, ...sections].filter(Boolean).join('\n\n'));
 
-  const record = { round: job.round, stats: scan.stats, none: checks.none, checks: checks.results.map((r) => ({ name: r.name, cmd: r.cmd, pass: r.pass, ms: r.ms })), base: baseSha, head: git(['rev-parse', 'HEAD'], wt) };
+  const testCounts = (out) => {
+    const summary = summarizeTestOutput(out);
+    if (!summary) return null;
+    const { failing, ...counts } = summary;
+    return counts;
+  };
+  const record = { round: job.round, stats: scan.stats, none: checks.none, checks: checks.results.map((r) => ({ name: r.name, cmd: r.cmd, pass: r.pass, code: r.code, ms: r.ms, tests: testCounts(r.out) })), base: baseSha, head: gated };
   return { pass, problems, record };
 }
 
