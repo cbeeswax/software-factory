@@ -107,6 +107,22 @@ test('happy path: a low-risk local job is built, gated, reviewed and auto-merged
   } finally { r.cleanup(); }
 });
 
+test('a local job in a repository with a remote starts from, and is checked against, the local base it merges into', () => {
+  const r = makeRepo();
+  const bare = `${r.root}-origin.git`;
+  try {
+    r.g('clone', '-q', '--bare', r.root, bare);
+    r.g('remote', 'add', 'origin', bare);
+    r.g('fetch', '-q', 'origin');
+    writeFileSync(join(r.root, 'local.txt'), 'not pushed\n');
+    r.g('add', '-A');
+    r.g('commit', '-q', '-m', 'local only');
+    const id = toBuild(r, 'Local job');
+    assert.equal(r.state(id).baseRef, 'main');
+    assert.equal(existsSync(join(r.state(id).worktree, 'local.txt')), true, 'the worktree starts from local main');
+  } finally { r.cleanup(); rmSync(bare, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
 test('the gate sends failing builds back, and blocks after too many failures', () => {
   const r = makeRepo({ maxGateFailures: 1 });
   try {

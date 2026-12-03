@@ -256,8 +256,10 @@ commands.create = ({ _, flags }) => {
   let id = idBase;
   for (let n = 2; existsSync(jobDir(id)); n++) id = `${idBase}-r${n}`;
   const base = baseBranch();
-  if (hasOrigin()) gitTry(['fetch', 'origin', base]);
-  const baseRef = gitTry(['rev-parse', '--verify', '--quiet', `origin/${base}`]).ok ? `origin/${base}` : base;
+  // baseRef is the ref the job will merge into: origin/<base> for a job that gets a pull request, the local base otherwise.
+  const remote = issue && GH_ENABLED && hasOrigin();
+  if (remote) gitTry(['fetch', 'origin', base]);
+  const baseRef = remote && gitTry(['rev-parse', '--verify', '--quiet', `origin/${base}`]).ok ? `origin/${base}` : base;
   const branch = `factory/${id}`;
   const worktree = resolve(ROOT, cfg.worktreeDir, id);
   mkdirSync(resolve(ROOT, cfg.worktreeDir), { recursive: true });
