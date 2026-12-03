@@ -2,7 +2,7 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, LESSON_AGENTS, decideApproval, mergeConfig, planJob, renderBrief, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import { DEFAULT_CONFIG, LESSON_AGENTS, decideApproval, decideBaseCheck, mergeConfig, planJob, renderBrief, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 import { tail } from '../factory/lib/checks.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
@@ -20,6 +20,10 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     const files = fixture.nameStatus.split(/\r?\n/).filter(Boolean).map((row) => row.split('\t').at(-1));
     const job = { id: 'bench', title: 'bench', ...fixture.job, plan: { autoMerge: true } };
     for (const r of decideApproval({ job, recommendation: 'merge', files }, cfg).reasons) signals.push({ probe: 'approval', outcome: 'human', rule: approvalRule(r) });
+    if (fixture.base) {
+      const d = decideBaseCheck(fixture.base, { round: 1, ...job }, cfg);
+      if (d.next === 'build' || d.next === 'human') signals.push({ probe: 'base', outcome: d.next === 'build' ? 'block' : 'human', rule: d.rule });
+    }
   } catch (err) {
     return { signals, unsupported: [...UNSUPPORTED], error: err.message };
   }
