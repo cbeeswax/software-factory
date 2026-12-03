@@ -397,8 +397,7 @@ export function usageTotals(job, pricing = {}) {
 }
 
 // Adds one usage entry to a { tokens, cost } total, with the same cost rule as usageTotals:
-// cost stays null until an entry's model is priced. Keys are free text (`usage --stage`), so a
-// bucket is created with hasOwn: a name such as `constructor` must not find the prototype's.
+// cost stays null until an entry's model is priced.
 function addUsage(total, entry, pricing) {
   const tokens = entry.tokens || 0;
   total.tokens += tokens;
@@ -406,6 +405,8 @@ function addUsage(total, entry, pricing) {
   if (typeof rate === 'number') total.cost = (total.cost ?? 0) + (tokens / 1e6) * rate;
 }
 
+// Keys are free text (`usage --stage`), so a bucket is created with hasOwn: a name such as
+// `constructor` must not find the prototype's member.
 function addUsageTo(buckets, key, entry, pricing) {
   if (!Object.hasOwn(buckets, key)) buckets[key] = { tokens: 0, cost: null };
   addUsage(buckets[key], entry, pricing);
