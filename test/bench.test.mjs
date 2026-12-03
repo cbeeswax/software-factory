@@ -37,6 +37,10 @@ test('the adapter turns factory decisions into signals and reports a crash inste
   assert.deepEqual(signals(fixture(fileDiff('factory/DESIGN.md', { add: ['x'] }))), ['approval:human:protected-path']);
   const sha = (c) => c.repeat(40);
   assert.deepEqual(signals(fixture({ base: { gatedHead: sha('a'), head: sha('b'), baseInHead: false, worktree: true, merge: 'conflict', checks: null } })), ['base:block:base-conflict']);
+  assert.deepEqual(signals(fixture({ gateBase: { baseInHead: false, dirty: false, ahead: 1, merge: 'conflict' } })), ['gate-base:block:gate-base-conflict']);
+  const beyond = { job: { round: 2, reviewers: [{ name: 'code' }, { name: 'qa' }] }, previous: { code: { verdict: 'pass' }, qa: { verdict: 'pass' } },
+    reopened: { round: 2, rule: 'base-checks' }, resolution: { conflicted: [], files: ['c.txt'], diff: '', texts: {} } };
+  assert.deepEqual(signals(fixture({ panel: beyond })), ['panel:reviewer:qa:resolution-beyond-conflict']);
   const cited = fixture(fileDiff('src/a.js', { add: ['x'] }), { spec: '## Acceptance criteria\n- AC1: a\n', build: '## Acceptance criteria\n- AC1: met. `test/a.test.js`\n' });
   assert.deepEqual(signals(cited), ['evidence:block:cited-file-missing']);
   const crashed = evaluate({ diff: '', nameStatus: 42 });

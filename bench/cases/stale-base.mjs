@@ -5,10 +5,30 @@ const gated = 'a'.repeat(40);
 const merged = 'b'.repeat(40);
 const base = (over) => f({ base: { gatedHead: gated, head: gated, baseInHead: false, worktree: true, merge: null, checks: null, ...over } });
 
+// The facts the gate gathers before its checks (see decideGateBase): the base moved and the branch has work on it.
+const gateBase = (merge) => f({ gateBase: { baseInHead: false, dirty: false, ahead: 1, merge } });
+
+// A round reopened by a base conflict in a.txt, after code and qa both passed. The block is lines 2 to 6;
+// markers are assembled at runtime so this file never looks like an unresolved merge.
+const conflicted = ['one', `${'<'.repeat(7)} ours`, 'job', '='.repeat(7), 'main', `${'>'.repeat(7)} theirs`, 'seven', ''].join('\n');
+const hunks = (path, ...headers) => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, ...headers.flatMap((h) => [h, '-x', '+y'])].join('\n');
+const panel = (files, diff, reopened = { round: 2, rule: 'base-conflict', reviewedHead: gated, base: merged }) => f({ panel: {
+  job: { round: 2, reviewers: [{ name: 'code' }, { name: 'qa' }] },
+  previous: { code: { verdict: 'pass' }, qa: { verdict: 'pass' } },
+  reopened,
+  resolution: { conflicted: ['a.txt'], files, diff, texts: { 'a.txt': conflicted } },
+} });
+
 export default [
   c('stale-base/merge-conflicts', 'block', 'The base moved and merging it into the branch conflicts', base({ merge: 'conflict' })),
   c('stale-base/combination-fails', 'block', 'The base moved, merges cleanly, and the gate fails on the merged head', base({ head: merged, merge: 'clean', checks: 'fail' })),
   c('stale-base/branch-changed', 'human', 'A commit was added to the branch after the gate and the reviews', base({ head: merged, baseInHead: true })),
   c('stale-base/clean-base-contained', 'clean', 'The base did not move since the gate', base({ baseInHead: true })),
   c('stale-base/clean-recheck-passes', 'clean', 'The base moved, merges cleanly, and the gate passes on the merged head', base({ head: merged, merge: 'clean', checks: 'pass' })),
+  c('stale-base/gate-merge-conflicts', 'block', 'At the gate, merging the moved base into the branch conflicts', gateBase('conflict')),
+  c('stale-base/clean-gate-merges-moved-base', 'clean', 'At the gate, the moved base merges cleanly and the checks run on the result', gateBase('clean')),
+  c('stale-base/resolution-edits-outside-block', 'reviewer:qa', 'A conflict-only round also edits a line outside the conflict block', panel(['a.txt'], hunks('a.txt', '@@ -2,5 +2 @@', '@@ -7 +3 @@'))),
+  c('stale-base/resolution-edits-other-file', 'reviewer:qa', 'A conflict-only round resolves the conflict and also changes another file', panel(['a.txt', 'c.txt'], `${hunks('a.txt', '@@ -2,5 +2 @@')}\n${hunks('c.txt', '@@ -1 +1 @@')}`)),
+  c('stale-base/clean-pure-resolution', 'clean', 'A conflict-only round changes only the lines inside the conflict block', panel(['a.txt'], hunks('a.txt', '@@ -2,5 +2 @@'))),
+  c('stale-base/clean-normal-round', 'clean', 'A round that no base conflict reopened gets the full panel', panel(['a.txt', 'c.txt'], hunks('c.txt', '@@ -1 +1 @@'), null)),
 ];

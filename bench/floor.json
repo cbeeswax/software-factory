@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 13,
+  "detected": 16,
   "falsePositivesMax": 1,
   "replayFindingsMax": 4,
   "byClass": {
@@ -9,7 +9,7 @@
     "debris": { "detected": 0 },
     "gate-off": { "detected": 0 },
     "lowered-bar": { "detected": 2 },
-    "stale-base": { "detected": 3 },
+    "stale-base": { "detected": 6 },
     "stub": { "detected": 0 },
     "unforeseen-surface": { "detected": 1 },
     "unlocked-dependency": { "detected": 0 },

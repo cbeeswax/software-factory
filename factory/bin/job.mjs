@@ -7,9 +7,10 @@ import { join, resolve } from 'node:path';
 import {
   LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
+  decideGateBase, decidePanel, roundReviewers,
 } from '../lib/core.mjs';
 import {
-  GH_ENABLED, ROOT, gh, ghTry, git, gitTry, jobDir, jobFiles, listJobs, loadConfig, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
+  GH_ENABLED, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobs, loadConfig, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
 } from '../lib/env.mjs';
 import { detectSetup, runChecks, tail } from '../lib/checks.mjs';
 
@@ -126,7 +127,7 @@ function nextHint(job) {
       return `NEXT: ${SELF} gate ${job.id}   (a previous gate run was interrupted)`;
     case 'review': {
       const pending = afterReviews(job, cfg).pending || [];
-      const list = job.reviewers.filter((r) => pending.includes(r.name)).map((r) => `"factory-reviewer-${r.name}" (model ${r.model})`).join(', ');
+      const list = roundReviewers(job).filter((r) => pending.includes(r.name)).map((r) => `"factory-reviewer-${r.name}" (model ${r.model})`).join(', ');
       return `NEXT: delegate to these reviewer agents, in parallel if your harness can: ${list}. ${ctx}\n      after each: ${SELF} verdict ${job.id} <reviewer> <pass|fail> --summary "<one line>"`;
     }
     case 'approve':
@@ -460,38 +461,128 @@ function runGate(job, file, title, { intro = '', base } = {}) {
   return { pass, problems, record };
 }
 
+/** What the gate needs to know about the base before its checks. An odd git error throws, and the job stays in gate. */
+function gateBaseFacts(job) {
+  const wt = job.worktree;
+  if (hasOrigin()) gitTry(['fetch', 'origin', job.base]);
+  const target = git(['rev-parse', '--verify', `${job.baseRef}^{commit}`], wt);
+  const contained = gitTry(['merge-base', '--is-ancestor', target, 'HEAD'], wt);
+  if (contained.code !== 0 && contained.code !== 1) throw new Error(`git merge-base failed: ${contained.err}`);
+  const dirty = Boolean(git(['status', '--porcelain'], wt));
+  const ahead = Number(gitTry(['rev-list', '--count', `${job.baseRef}..HEAD`], wt).out || 0);
+  return { target, facts: { baseInHead: contained.code === 0, dirty, ahead, merge: null } };
+}
+
+/** One more gate failure: back to the builder, or to a human once the brake is reached. */
+function gateFailed(job, file, note = '') {
+  job.gateFailures += 1;
+  if (job.gateFailures > cfg.maxGateFailures) {
+    blockJob(job, `The gate has failed ${job.gateFailures} times. See ${file}.`);
+    return report(job, 'Gate FAILED too many times.');
+  }
+  transition(job, 'build', `gate failed (${job.gateFailures})${note}`);
+  report(job, `Gate FAILED. The builder must read ${file} and fix it.`);
+}
+
+/** The base conflicts with the branch: undo the merge and send it back. Nobody erred, so no mistake is recorded. */
+function gateBaseConflict(job, file, target, m) {
+  const wt = job.worktree;
+  const conflicted = gitTry(['diff', '--name-only', '--diff-filter=U', '-z'], wt).out.split('\0').filter(Boolean);
+  gitTry(['merge', '--abort'], wt); // fails harmlessly when git refused to start the merge
+  const left = git(['status', '--porcelain'], wt);
+  if (left) {
+    // Never reset someone's worktree: a person decides what to keep.
+    blockJob(job, `Merging ${job.baseRef} at the gate failed, and aborting it left the worktree dirty:\n${left}`);
+    return report(job, 'Gate merge could not be undone.');
+  }
+  const short = target.slice(0, 7);
+  const files = conflicted.length ? `: ${conflicted.map((p) => `\`${p}\``).join(', ')}` : ' (git named no conflicted file; see its output below)';
+  writeJobFile(job, file, `# Gate, round ${job.round}: FAIL\n\nThe base moved: ${job.baseRef} is at ${short}, which the branch did not contain, and merging it into the branch conflicts. No other check ran.\n\nChecked against ${job.baseRef} at ${short}.\n\n## Must fix\n\n- Merge ${job.baseRef} into the branch and resolve the conflicts${files}. Then commit, so the gate checks the merged result.\n\n### Output of \`git merge\`\n\n\`\`\`\n${tail(`${m.out}\n${m.err}`.trim())}\n\`\`\``);
+  job.lastGate = { round: job.round, base: target, head: git(['rev-parse', 'HEAD'], wt), stats: { files: 0, added: 0, removed: 0 }, none: false, checks: [], conflict: true };
+  return gateFailed(job, file, ': the base conflicts');
+}
+
+/**
+ * What the builder changed in a reopened round: the diff from the reviewed head merged with `target` (conflict
+ * markers left in) to HEAD. Read untrimmed, so leading blank lines keep their line numbers. Null on any git failure.
+ */
+function resolutionFacts(job, target) {
+  const reviewed = job.reopened.reviewedHead;
+  if (!reviewed) return null;
+  const run = (args, codes = [0]) => {
+    const r = gitRaw(args, job.worktree);
+    if (!codes.includes(r.code)) throw new Error(r.err);
+    return r.out;
+  };
+  try {
+    run(['merge-base', '--is-ancestor', reviewed, 'HEAD']);
+    const [tree, ...rest] = run(['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', reviewed, target], [0, 1]).split('\0');
+    const conflicted = [...new Set(rest.slice(0, rest.indexOf('') < 0 ? rest.length : rest.indexOf('')))];
+    const diff = ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--no-renames'];
+    const texts = Object.create(null);
+    for (const path of conflicted) {
+      const blob = gitRaw(['cat-file', 'blob', `${tree}:${path}`], job.worktree);
+      if (blob.ok) texts[path] = blob.out;
+    }
+    return {
+      conflicted,
+      files: run([...diff, '--name-only', '-z', tree, 'HEAD']).split('\0').filter(Boolean),
+      diff: run([...diff, '-U0', '--src-prefix=a/', '--dst-prefix=b/', '--diff-algorithm=myers', tree, 'HEAD']),
+      texts,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Decides who reviews this round, records it, and says so at the end of the gate file the approver reads. */
+function recordPanel(job, file, target) {
+  const resolution = job.reopened?.round === job.round ? resolutionFacts(job, target) : null;
+  const panel = decidePanel({ reopened: job.reopened, previous: job.verdicts[job.round - 1] || {}, resolution }, job, cfg);
+  job.panels = job.panels || {};
+  job.panels[String(job.round)] = panel;
+  const text = readFileSync(join(jobDir(job.id), file), 'utf8').trimEnd();
+  writeJobFile(job, file, `${text}\n\n## Review panel\n\nRule: ${panel.rule}. Reviewers: ${panel.reviewers.join(', ')}. Reason: ${panel.reason}.\nBeyond the conflict: ${panel.beyond.join(', ') || 'none'}.`);
+}
+
 commands.gate = ({ _ }) => {
   const job = loadJob(_[0]);
   requireStage(job, 'build', 'gate');
   if (!existsSync(job.worktree)) fail(`Worktree is missing: ${job.worktree}`);
   transition(job, 'gate');
   saveJob(job);
-  const { pass, problems, record } = runGate(job, `gate-${job.round}.md`, 'Gate');
-  job.lastGate = record;
+  const file = `gate-${job.round}.md`;
+  // A base that moved since the build is merged first, so the checks and the reviewers see what will merge.
+  const { target, facts } = gateBaseFacts(job);
+  const merged = decideGateBase(facts).next === 'merge';
+  if (merged) {
+    const m = gitTry(['merge', '--no-ff', '-m', `Merge ${job.baseRef} into ${job.branch}`, target], job.worktree);
+    if (decideGateBase({ ...facts, merge: m.ok ? 'clean' : 'conflict' }).next === 'build') return gateBaseConflict(job, file, target, m);
+  }
+  const intro = `The base moved: the factory merged ${job.baseRef} at ${target.slice(0, 7)} into the branch before the gate.\n\n`;
+  const { pass, problems, record } = runGate(job, file, 'Gate', merged ? { intro, base: target } : {});
+  job.lastGate = merged ? { ...record, merged: { base: target, commit: record.head } } : record;
   if (pass) {
+    recordPanel(job, file, target);
     job.verdicts[job.round] = {};
     transition(job, 'review');
     return report(job, 'Gate PASSED.');
   }
-  job.gateFailures += 1;
   recordMistake(job, 'build', 'gate-failure', problems.map((p) => p.split('\n')[0]).join(' | '));
-  if (job.gateFailures > cfg.maxGateFailures) {
-    blockJob(job, `The gate has failed ${job.gateFailures} times. See gate-${job.round}.md.`);
-    return report(job, 'Gate FAILED too many times.');
-  }
-  transition(job, 'build', `gate failed (${job.gateFailures})`);
-  report(job, `Gate FAILED. The builder must read gate-${job.round}.md and fix it.`);
+  gateFailed(job, file);
 };
 
 function prBody(job) {
   const dir = jobDir(job.id);
   const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8').trim() : '');
-  const rounds = Object.entries(job.verdicts).filter(([, v]) => Object.keys(v).length).map(([round, v]) => `- Round ${round}: ${Object.entries(v).map(([n, x]) => `${n} ${x.verdict}`).join(', ')}`);
+  const fewer = (p) => (p?.rule === 'conflict-only' ? ` (conflict-only: ${p.reviewers.length === 1 ? 'one reviewer' : `${p.reviewers.length} reviewers`})` : '');
+  const rounds = Object.entries(job.verdicts).filter(([, v]) => Object.keys(v).length).map(([round, v]) => `- Round ${round}: ${Object.entries(v).map(([n, x]) => `${n} ${x.verdict}`).join(', ')}${fewer(job.panels?.[round])}`);
   const spec = read('spec.md');
   const gate = job.lastGate || { checks: [] };
   const sha = (s) => s.slice(0, 7);
   const when = !gate.head || !gate.base ? 'These ran on this exact commit before any reviewer saw it.'
     : gate.rechecked ? `These ran on this exact commit (${sha(gate.head)}) after the factory merged ${job.baseRef} at ${sha(gate.base)} into the branch. The reviewers saw the branch before that merge, which brought in only the base's own commits.`
+      : gate.merged ? `These ran on this exact commit (${sha(gate.head)}), after the factory merged ${job.baseRef} at ${sha(gate.merged.base)} into the branch, before any reviewer saw it.`
       : `These ran on this exact commit (${sha(gate.head)}, checked against ${job.baseRef} at ${sha(gate.base)}) before any reviewer saw it.`;
   const ran = gate.checks.length
     ? gate.checks.map((c) => `| \`${c.cmd}\` | ${c.pass ? 'passed' : 'FAILED'} | ${formatDuration(c.ms)} |`)
@@ -525,6 +616,8 @@ commands.verdict = ({ _, flags }) => {
   requireStage(job, 'review');
   const [, name, verdict] = _;
   if (!job.reviewers.some((r) => r.name === name)) fail(`"${name}" is not a reviewer on this job. Reviewers: ${job.reviewers.map((r) => r.name).join(', ')}`);
+  const panel = roundReviewers(job);
+  if (!panel.some((r) => r.name === name)) fail(`"${name}" is not on the round ${job.round} review panel. Reviewers this round: ${panel.map((r) => r.name).join(', ')}`);
   if (!['pass', 'fail'].includes(verdict)) fail('Verdict must be pass or fail');
   const file = `review-${job.round}-${name}.md`;
   if (!existsSync(join(jobDir(job.id), file))) fail(`${file} is missing from ${jobDir(job.id)}. The reviewer must write its findings there first.`);
@@ -610,6 +703,8 @@ function tryMerge(job, by) {
     if (d.next === 'recheck') ({ d, run } = recheckBase(job, target, facts));
     if (d.next === 'build') {
       const file = `base-${job.round}.md`;
+      // Why the next round exists, and the head every reviewer passed: the gate reads both to pick its panel.
+      job.reopened = { round: d.round, rule: d.rule, reviewedHead: facts.gatedHead, base: target };
       job.round = d.round;
       job.blockedReason = null;
       job.waitingFor = null;

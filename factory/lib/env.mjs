@@ -53,6 +53,12 @@ export function gitTry(args, cwd = ROOT) {
   return { ok: r.status === 0, code: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
 }
 
+/** Like gitTry, but stdout is left untouched: for output whose leading blank lines carry line numbers. */
+export function gitRaw(args, cwd = ROOT) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return { ok: r.status === 0, code: r.status, out: r.stdout || '', err: (r.stderr || '').trim() };
+}
+
 export function gh(args, { input } = {}) {
   if (!GH_ENABLED) throw new Error('GitHub is disabled (FACTORY_NO_GH is set)');
   return execFileSync('gh', args, { cwd: ROOT, encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim();
