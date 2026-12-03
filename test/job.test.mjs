@@ -502,6 +502,68 @@ test('spec check: a human can answer the questions or accept the recommendations
   } finally { r.cleanup(); }
 });
 
+// A spec check file in the marked format: one gap with this answer and this marker.
+const markedGrill = (answer = 'Use the default.', marker = 'no') => `# Spec check\n\n## Questions for a human\nNone.\n\n## Gaps the spec writer should close\n- **Gap:** something.\n  **Answer:** ${answer}\n  **Needs a human:** ${marker}\n`;
+
+// Takes a job through the spec check with this grill file and result, revising first when the rounds must be used up.
+function grillWith(r, id, text, result = 'revise') {
+  if (result === 'revise' && r.state(id).specRound < 2) { r.job('spec-done', id); r.jobFile(id, `grill-${r.state(id).specRound}.md`, text); r.job('grill', id, '--result', 'revise'); }
+  r.job('spec-done', id);
+  r.jobFile(id, `grill-${r.state(id).specRound}.md`, text);
+  return r.job('grill', id, '--result', result, '--summary', 'gaps').out;
+}
+
+test('spec check: the factory accepts the recommendations itself when no item needs a human', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Clear recommendations', undefined, 'feature');
+    const out = grillWith(r, id, markedGrill());
+    assert.match(out, /The factory accepted the spec check's recommended answers \(no item needed a human\)\. The spec writer will fold them in from feedback-1\.md\./);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.specRound, s.blockedReason, s.waitingFor], ['spec', 3, null, null]);
+    assert.deepEqual((({ stage, note }) => ({ stage, note }))(s.history.at(-1)), { stage: 'spec', note: 'factory accepted the recommended answers' });
+    assert.ok(!s.history.some((h) => h.stage === 'needs-human'), 'never waits for a human');
+    assert.deepEqual(s.mistakes.map((m) => m.kind), ['spec-gap', 'spec-gap']);
+    assert.equal(jobText(r, id, 'feedback-1.md'), '# Factory feedback 1\n\nThe factory accepted every recommended answer in grill-2.md, because no item needed a human. Write them into the spec as decisions.\n');
+    assert.equal(JSON.parse(r.job('stats').out).specEscalationsAvoided, 1);
+  } finally { r.cleanup(); }
+});
+
+test('spec check: an item that needs a human, or names a protected path, still stops the job and says why', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Needs a person', undefined, 'feature');
+    const out = grillWith(r, id, markedGrill('Use the default.', 'yes, scope'));
+    assert.match(out, /Spec check found questions for a human\.\nThe factory did not answer them itself because:\n- gap 1 needs a human: scope/);
+    assert.deepEqual([r.state(id).stage, r.state(id).waitingFor], ['needs-human', 'answers']);
+    assert.equal(r.state(id).blockedReason, 'The spec still has gaps after 2 attempts. Answer the questions in grill-2.md, or approve to accept its recommended answers.');
+
+    const other = toBuild(r, 'Protected path', undefined, 'feature');
+    assert.match(grillWith(r, other, markedGrill('Edit `factory/lib/core.mjs`.')), /- gap 1 names a protected path: factory\/lib\/core\.mjs/);
+    assert.equal(r.state(other).stage, 'needs-human');
+  } finally { r.cleanup(); }
+});
+
+test('spec check: the factory accepts recommendations at most maxAutoAnswers times, and an ask can be accepted', () => {
+  const r = makeRepo({ maxAutoAnswers: 1 });
+  try {
+    const id = toBuild(r, 'Capped', undefined, 'feature');
+    assert.match(grillWith(r, id, markedGrill()), /The factory accepted/);
+    assert.match(grillWith(r, id, markedGrill()), /the factory has already accepted recommendations 1 time\(s\) on this job \(maxAutoAnswers is 1\)/);
+    assert.equal(r.state(id).waitingFor, 'answers');
+
+    const asked = toBuild(r, 'Asked', undefined, 'feature');
+    assert.match(grillWith(r, asked, markedGrill(), 'ask'), /The factory accepted/);
+    assert.equal(r.state(asked).specRound, 2);
+  } finally { r.cleanup(); }
+  const off = makeRepo({ maxAutoAnswers: 0 });
+  try {
+    const id = toBuild(off, 'Off', undefined, 'feature');
+    assert.match(grillWith(off, id, markedGrill()), /automatic answers are off/);
+    assert.equal(off.state(id).stage, 'needs-human');
+  } finally { off.cleanup(); }
+});
+
 test('the spec check can be turned off', () => {
   const r = makeRepo({ specReview: false });
   try {

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
-  DEFAULT_CONFIG, PR_SECTIONS, checkBuildNote, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, globToRegExp, mergeConfig, needsPlanReview,
+  AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, globToRegExp, mergeConfig, needsPlanReview,
   parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage,
 } from '../factory/lib/core.mjs';
 
@@ -101,6 +101,161 @@ test('afterGrill: clear, revise, ask, and the limit on automatic revisions', () 
   assert.deepEqual(afterGrill(job, 'revise', cfg), { stage: 'spec', specRound: 2 });
   assert.equal(afterGrill({ ...job, specRound: 2 }, 'revise', cfg).exhausted, true);
   assert.deepEqual(afterGrill(job, 'ask', cfg), { stage: 'needs-human', waitingFor: 'answers' });
+});
+
+// Shaped like the real spec check files: a bare "None." for questions, gaps citing paths (job 7's grill-2.md), and the template's question.
+const GAPS = '## Gaps the spec writer should close\n- **Gap:** one.\n  **Answer:** do A.\n  **Evidence:** `factory/lib/core.mjs` line 3.\n  **Needs a human:** no\n- **Gap:** docs.\n  **Answer:** update ``./README.md`` and `factory/DESIGN.md`.\n  **Evidence:** conventional default.\n  **Needs a human:** no\n';
+const JOB7 = `# Spec check, round 2: REVISE\n\n## Verdict\nGaps.\n\n## Questions for a human\nNone.\n\n${GAPS}\n## Claims checked\n- The format line \`**Needs a human:** no\` is quoted in a code span.\n`;
+const QUESTION = '## Questions for a human\n1. **Which one?**\n   - Why it matters: cost.\n   - Options: A edit factory/lib/core.mjs / B leave it\n   - Recommended: A\n   - Needs a human: yes, scope\n';
+const gapItem = (body) => parseGrill(`## Gaps the spec writer should close\n- **Gap:** g.\n${body}`).items[0];
+
+test('parseGrill never throws and handles a BOM and CRLF', () => {
+  const empty = { items: [], stray: 0, unclaimed: 0, sections: { question: 0, gap: 0 }, unread: [], unclosedFence: false };
+  for (const t of ['', null, undefined]) assert.deepEqual(parseGrill(t), empty);
+  assert.deepEqual(parseGrill(42), { ...empty, unread: ['before its first heading'] });
+  assert.deepEqual(parseGrill(`﻿${JOB7.replace(/\n/g, '\r\n')}`), parseGrill(JOB7));
+});
+
+test('parseGrill reads items, recommendations, markers and paths from the real file shapes', () => {
+  assert.deepEqual(parseGrill(JOB7), {
+    items: [
+      { section: 'gap', n: 1, recommendation: 'do A.', needsHuman: false, reason: '', paths: [] },
+      { section: 'gap', n: 2, recommendation: 'update ``./README.md`` and `factory/DESIGN.md`.', needsHuman: false, reason: '', paths: ['README.md', 'factory/DESIGN.md'] },
+    ],
+    stray: 0,
+    unclaimed: 0,
+    sections: { question: 1, gap: 1 },
+    unread: [],
+    unclosedFence: false,
+  });
+  assert.deepEqual(parseGrill(QUESTION).items, [{ section: 'question', n: 1, recommendation: 'A', needsHuman: true, reason: 'scope', paths: ['factory/lib/core.mjs'] }]);
+  assert.deepEqual(parseGrill(QUESTION.replace('factory/lib/core.mjs', '`factory/lib/core.mjs`')).items[0].paths, ['factory/lib/core.mjs'], 'backticks give the same path');
+  assert.equal(gapItem('  **Answer (sensible default):** use 2.\n  **Needs a human:** no\n').recommendation, 'use 2.');
+  assert.equal(gapItem('  **Answer** (x): use 3.\n  **Needs a human**: NO\n').needsHuman, false);
+  assert.equal(gapItem('  **Answer:**\n  **Needs a human:** no\n').recommendation, null, 'an empty answer is no answer');
+  assert.deepEqual(gapItem('  **Answer:** see https://example.com/a/b, `.claude/**`, docs\\x.md. and AC6/AC7.\n').paths, ['.claude/**', 'docs/x.md', 'AC6/AC7']);
+});
+
+test('parseGrill: markers are yes, no, or unreadable; conflicts mean a human', () => {
+  const marked = (...m) => gapItem(`  **Answer:** a\n${m.map((x) => `  **Needs a human:** ${x}\n`).join('')}`);
+  assert.deepEqual([marked('no').needsHuman, marked('yes').needsHuman, marked().needsHuman], [false, true, null]);
+  assert.deepEqual([marked('no', 'yes — risk').needsHuman, marked('no', 'yes — risk').reason], [true, 'risk']);
+  assert.equal(marked('no', 'maybe').needsHuman, null);
+  assert.equal(marked('**no**').needsHuman, false);
+  assert.equal(marked('nope').needsHuman, null);
+});
+
+test('parseGrill: a fence inside an item continues it, and a marker inside a fence does not count', () => {
+  const g = parseGrill('## Gaps the spec writer should close\n- **Gap:** g.\n  **Answer:** write this:\n  ````markdown\n  ```\n  inner\n  ```\n\nNeeds a human: no\n  ````\n  **Needs a human:** yes, risk\n');
+  assert.equal(g.items.length, 1);
+  assert.deepEqual([g.items[0].needsHuman, g.stray, g.unclosedFence], [true, 0, false]);
+  assert.match(g.items[0].recommendation, /^write this:\n {2}````markdown[\s\S]*inner/);
+  assert.equal(gapItem('  **Answer:** a\n  ```\n  **Needs a human:** no\n  ```\n').needsHuman, null);
+});
+
+test('parseGrill reports what it cannot attribute, so the decision can fail closed', () => {
+  const allNo = '## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n  **Needs a human:** no\n';
+  const misnamed = parseGrill(`## Questions for a human (round 2)\n1. **Q?**\n   - Recommended: A\n   - Needs a human: yes, scope\n\n${allNo}`);
+  assert.deepEqual([misnamed.items.length, misnamed.stray], [1, 1]);
+  assert.deepEqual(parseGrill('## Questions for a human\n### Question 1\n- Recommended: A\n- Needs a human: yes, risk\n').items, [
+    { section: 'question', n: 1, recommendation: 'A', needsHuman: null, reason: '', paths: [] },
+    { section: 'question', n: 2, recommendation: null, needsHuman: true, reason: 'risk', paths: [] },
+  ]);
+  const column0 = parseGrill('## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n**Needs a human:** yes, risk\n');
+  assert.deepEqual([column0.items[0].needsHuman, column0.stray], [null, 1]);
+  const unclosed = parseGrill(`## Questions for a human\n1. **Q?**\n   - Recommended: A\n   - Needs a human: no\n\`\`\`\n\n${allNo.replace('no\n', 'yes, risk\n')}`);
+  assert.deepEqual([unclosed.items.length, unclosed.stray, unclosed.unclosedFence], [1, 0, true]);
+});
+
+test('parseGrill counts every line in the two sections that is not an item or a bare "None."', () => {
+  const allNo = '## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n  **Needs a human:** no\n';
+  const unclaimed = (extra) => parseGrill(`${allNo}${extra}`).unclaimed;
+  assert.equal(unclaimed('\nQuestion 2: should we delete all data? Recommended: yes.\n'), 1, 'a paragraph');
+  assert.equal(unclaimed('\n### Q2 delete all data?\nRecommended: yes\n'), 2, 'a heading block without a marker');
+  assert.equal(unclaimed('\n### Q2 delete all data?\n\n- Recommended: yes\n- Needs a human: no\n'), 1, 'a heading over list items');
+  assert.equal(unclaimed('\n| question | answer |\n|---|---|\n| delete? | yes |\n'), 3, 'a table');
+  assert.equal(unclaimed('\n```\ndelete everything\n```\n'), 3, 'a fence outside any item');
+  assert.equal(parseGrill(`## Questions for a human\nNone. One open point: should we delete all data?\n\n${allNo}`).unclaimed, 1, 'None with prose after it');
+  for (const none of ['None', 'None.', 'none.', '**None.**', '  None.  ']) assert.equal(parseGrill(`## Questions for a human\n${none}\n\n${allNo}`).unclaimed, 0, none);
+  assert.equal(parseGrill(`${allNo}\n## Claims checked\nAnything goes here.\n`).unclaimed, 0, 'other sections are not counted');
+});
+
+test('parseGrill counts the two sections and names every unread heading with content under it', () => {
+  const outline = (text) => (({ sections, unread }) => ({ sections, unread }))(parseGrill(text));
+  assert.deepEqual(outline(JOB7), { sections: { question: 1, gap: 1 }, unread: [] }, 'the template headings, a title, and a quote under Claims checked');
+  assert.deepEqual(outline(`${JOB7}\n## Questions for a human\nNone.\n`).sections, { question: 2, gap: 1 });
+  assert.deepEqual(outline(GAPS).sections, { question: 0, gap: 1 });
+  assert.deepEqual(outline(JOB7.replace('## Questions for a human', '## Questions')), { sections: { question: 0, gap: 1 }, unread: ['under "## Questions"'] });
+  assert.deepEqual(outline(`${JOB7}\n## Open questions\n\n1. **Delete prod data?**\n`).unread, ['under "## Open questions"']);
+  assert.deepEqual(outline(`${JOB7}\n## Notes\n\n`).unread, [], 'an empty unknown heading holds nothing');
+  assert.deepEqual(outline(`${JOB7}\n# Appendix\nmore\n`).unread, ['under "# Appendix"'], 'only the opening "# " heading is a title');
+  assert.deepEqual(outline(`Stray question?\n${JOB7}`).unread, ['before its first heading']);
+  assert.deepEqual(outline(`${JOB7}\`\`\`\n## Fenced\n\`\`\`\n`).unread, [], 'a heading inside a fence is not a heading');
+  assert.deepEqual(outline(JOB7.replace('## Verdict', '## VERDICT ')).unread, [], 'case and trailing space, as sectionLines reads them');
+});
+
+test('afterGrill accepts the recommendations itself only when nothing needs a human', () => {
+  const job = { risk: 'low', pain: 'low', specRound: 2, history: [] };
+  const clean = parseGrill(JOB7.replace('`factory/DESIGN.md`', '`docs/DESIGN.md`'));
+  const auto = { stage: 'spec', specRound: 3, autoAnswered: true };
+  assert.deepEqual(afterGrill(job, 'revise', cfg, clean), auto);
+  assert.deepEqual(afterGrill({ ...job, specRound: 1 }, 'ask', cfg, clean), { ...auto, specRound: 2 });
+  assert.deepEqual(afterGrill({ ...job, specRound: 1 }, 'revise', cfg, clean), { stage: 'spec', specRound: 2 }, 'rounds left: grill ignored');
+  assert.deepEqual(afterGrill(job, 'clear', cfg, clean), { stage: 'build' });
+  assert.deepEqual(afterGrill(job, 'revise', cfg, null), { stage: 'needs-human', waitingFor: 'answers', exhausted: true });
+  const held = (j, result, grill, c = cfg) => afterGrill(j, result, c, grill).held;
+  const prior = (k) => ({ ...job, history: Array.from({ length: k }, () => ({ stage: 'spec', note: AUTO_ANSWER_NOTE })) });
+  assert.deepEqual(afterGrill(prior(2), 'revise', cfg, clean), { stage: 'needs-human', waitingFor: 'answers', exhausted: true, held: ['the factory has already accepted recommendations 2 time(s) on this job (maxAutoAnswers is 2)'] });
+  assert.deepEqual(afterGrill(prior(1), 'revise', cfg, clean), auto);
+  assert.deepEqual(held(prior(1), 'ask', clean, mergeConfig(cfg, { maxAutoAnswers: 1 })), ['the factory has already accepted recommendations 1 time(s) on this job (maxAutoAnswers is 1)']);
+  assert.deepEqual(held(job, 'ask', clean, mergeConfig(cfg, { maxAutoAnswers: 0 })), ['automatic answers are off (maxAutoAnswers is 0)']);
+  const bare = { maxSpecRounds: 2 };
+  assert.deepEqual(held(job, 'revise', clean, bare), ['automatic answers are off (maxAutoAnswers is 0)'], 'a cfg without maxAutoAnswers or approval never throws');
+  assert.deepEqual(afterGrill(job, 'revise', { ...bare, maxAutoAnswers: 1 }, parseGrill(JOB7)), auto, 'no approval globs, no protected paths');
+  assert.deepEqual(held(job, 'revise', parseGrill(JOB7)), ['gap 2 names a protected path: factory/DESIGN.md']);
+  const noSections = ['the spec check file has no "## Questions for a human" section', 'the spec check file has no "## Gaps the spec writer should close" section'];
+  assert.deepEqual(held(job, 'revise', parseGrill('# nothing\n')), ['the spec check file has no questions or gaps the factory can read', ...noSections]);
+  assert.deepEqual(held(job, 'revise', { items: [] }), ['the spec check file has no questions or gaps the factory can read', ...noSections], 'a grill without section counts fails closed');
+  const allNoGap = '## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n  **Needs a human:** no\n';
+  const grillFile = (gaps, questions = 'None.\n') => `# Spec check, round 2: ASK\n\n## Verdict\nv.\n\n## Questions for a human\n${questions}\n${gaps}\n## Claims checked\nc.\n`;
+  assert.deepEqual(afterGrill(job, 'ask', cfg, parseGrill(grillFile(allNoGap))), auto, 'the same file without the extra lines is answered');
+  const unclaimed = (n) => [`the spec check file has ${n} line(s) in its questions or gaps that are not part of an item or a bare "None."`];
+  assert.deepEqual(held(job, 'ask', parseGrill(JOB7.replace('None.', 'None. Should we delete all data? Recommended: yes.').replace('`factory/DESIGN.md`', '`docs/DESIGN.md`'))), unclaimed(1), 'prose after None');
+  assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`${allNoGap}\nQuestion 2: should we delete all data? Recommended: yes.\n`))), unclaimed(1), 'a paragraph');
+  assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`${allNoGap}\n### Q2 delete all data?\nRecommended: yes\n`))), unclaimed(2), 'a heading block');
+  assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`${allNoGap}\n| delete? | yes |\n`))), unclaimed(1), 'a table row');
+  assert.deepEqual(held(job, 'revise', { ...clean, stray: 2, unclosedFence: true }), ['the spec check file has 2 "Needs a human:" marker(s) outside the questions and gaps it can read', 'the spec check file has a code fence that never closes']);
+  assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:**\n- **Gap:** h\n  **Answer:** x\n  **Needs a human:** yes\n`, QUESTION.replace('## Questions for a human\n', '')))), [
+    'question 1 needs a human: scope',
+    'question 1 names a protected path: factory/lib/core.mjs',
+    'gap 1 has no recommended answer',
+    'gap 1 has no readable "Needs a human:" marker',
+    'gap 2 needs a human: no reason given',
+  ]);
+  assert.deepEqual(held(job, 'revise', { ...clean, items: [{ section: 'gap', n: 1, recommendation: 'touch .github', needsHuman: false, paths: ['.github'] }] }), ['gap 1 names a protected path: .github'], 'a directory counts as protected');
+});
+
+test('afterGrill holds when a section is missing or repeated, or content sits under a heading it does not read', () => {
+  const job = { risk: 'low', pain: 'low', specRound: 1, history: [] };
+  const held = (text) => afterGrill(job, 'ask', cfg, parseGrill(text)).held;
+  const unmarked = '1. **Delete prod data?** - Recommended: yes\n';
+  const valid = `# Spec check, round 1: ASK\n\n## Verdict\nv.\n\n## Questions for a human\nNone.\n\n${GAPS.replace('`factory/DESIGN.md`', '`docs/DESIGN.md`')}\n## Claims checked\nc.\n`;
+  assert.equal(held(valid), undefined, 'a file in the template shape is still answered');
+  assert.deepEqual(held(valid.replace('## Questions for a human\nNone.', `## Questions\n${unmarked}`)), [
+    'the spec check file has no "## Questions for a human" section',
+    'the spec check file has content the factory does not read under "## Questions"',
+  ], 'the approver\'s first reproduction: a misnamed heading over an unmarked question');
+  assert.deepEqual(held(`${valid}\n## Open questions\n${unmarked}`), [
+    'the spec check file has content the factory does not read under "## Open questions"',
+  ], 'the approver\'s second reproduction: an extra section after a valid file');
+  assert.deepEqual(held(valid.replace('## Questions for a human\nNone.\n', '')), ['the spec check file has no "## Questions for a human" section'], 'a missing section');
+  assert.deepEqual(held(valid.replace('## Claims checked', '## Gaps the spec writer should close\nNone.\n\n## Claims checked')), ['the spec check file has 2 "## Gaps the spec writer should close" sections'], 'a repeated section');
+  assert.deepEqual(held(`Should we delete prod data?\n\n${valid}`), ['the spec check file has content the factory does not read before its first heading']);
+});
+
+test('autoAnswerCount counts the factory\'s own accepts from history', () => {
+  assert.equal(autoAnswerCount({}), 0);
+  assert.equal(autoAnswerCount({ history: [{ note: AUTO_ANSWER_NOTE }, { note: 'human accepted the recommended answers' }, { note: AUTO_ANSWER_NOTE }] }), 2);
 });
 
 test('skills: finds what is missing and builds a safe install command', () => {
@@ -288,7 +443,10 @@ test('computeStats summarises jobs for a retro', () => {
   const s = computeStats([
     { stage: 'merged', mergedBy: 'factory', round: 2, gateFailures: 1, verdicts: { 1: { code: { verdict: 'fail' }, qa: { verdict: 'pass' } } }, history: [{ stage: 'intake', at }, { stage: 'merged', at }] },
     { stage: 'needs-human', round: 1, gateFailures: 0, verdicts: {}, history: [{ stage: 'intake', at }, { stage: 'needs-human', at, note: 'Risk is high' }] },
+    { stage: 'spec', history: [{ stage: 'spec', at, note: AUTO_ANSWER_NOTE }, { stage: 'spec', at, note: AUTO_ANSWER_NOTE }] },
   ]);
+  assert.equal(s.specEscalationsAvoided, 2);
+  assert.equal(computeStats([]).specEscalationsAvoided, 0);
   assert.equal(s.merged, 1);
   assert.equal(s.autoMerged, 1);
   assert.equal(s.reworkRounds, 1);
