@@ -340,8 +340,15 @@ export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAUL
   if (!a.autoMerge) reasons.push('Auto-merge is turned off');
   if (job.plan && job.plan.autoMerge === false) reasons.push(`A ${job.type} is never merged without a human`);
   if (a.escalateRisk.includes(job.risk)) reasons.push(`Risk is ${job.risk}`);
-  const touched = files.filter((f) => matchesAny(f, a.escalatePaths));
+  // files null (or not a list) means the changed files could not be read: fail closed rather than pass every path rule.
+  const list = Array.isArray(files) ? files : null;
+  const touched = (list ?? []).filter((f) => typeof f === 'string' && matchesAny(f, a.escalatePaths));
   if (touched.length) reasons.push(`Touches protected paths: ${touched.slice(0, 5).join(', ')}`);
+  if (list === null) reasons.push('Could not list the files this job changed, so protected paths and the product charter were not checked');
+  else {
+    const charter = charterFiles(list, cfg);
+    if (charter.length) reasons.push(`Changes the product charter: ${charter.slice(0, 5).join(', ')}`);
+  }
   if (!job.lastGate || job.lastGate.none) reasons.push('The gate ran no checks, so nothing verified this build');
   if (job.hostCheck?.next === 'wait') reasons.push(`The host will refuse the merge: ${job.hostCheck.reason}`);
   if (!reasons.length && a.auditRate > 0 && hashFraction(job.id) < a.auditRate) {

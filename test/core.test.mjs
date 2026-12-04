@@ -1850,3 +1850,59 @@ test('charter: an invalid list falls back to the default, [] turns it off, a pro
   assert.equal(globToRegExp('PRODUCT.md').flags, '', 'the shared matcher stays case-sensitive');
   assert.deepEqual(decideApproval({ job: { id: 'j1', risk: 'low', lastGate: { none: false } }, recommendation: 'merge', files: ['FACTORY/x.js'] }, noAudit), { merge: true, reasons: [] });
 });
+
+const CHARTER = 'Changes the product charter: ';
+const UNLISTED = 'Could not list the files this job changed, so protected paths and the product charter were not checked';
+const BENCH = mergeConfig(DEFAULT_CONFIG, { approval: { autoMerge: true, auditRate: 0 } });
+const approveFiles = (files, over = {}) => decideApproval({ job: { id: 'j1', risk: 'low', lastGate: { none: false }, plan: {} }, recommendation: 'merge', files }, mergeConfig(BENCH, over));
+
+test('charter: any change to a charter file needs a human, whatever escalatePaths says', () => {
+  assert.deepEqual(approveFiles(['src/a.js']), { merge: true, reasons: [] });
+  assert.deepEqual(approveFiles(['PRODUCT.md']), { merge: false, reasons: [`${CHARTER}PRODUCT.md`] });
+  assert.deepEqual(approveFiles(['a.md', 'PRODUCT.md', 'DESIGN.md', 'GLOSSARY.md', 'CONTEXT.md', 'CONSTRAINTS.md', 'docs/adr/x.md']).reasons,
+    [`${CHARTER}PRODUCT.md, DESIGN.md, GLOSSARY.md, CONTEXT.md, CONSTRAINTS.md`]);
+  for (const escalatePaths of [['billing/**'], []]) assert.deepEqual(approveFiles(['PRODUCT.md'], { approval: { escalatePaths } }).reasons, [`${CHARTER}PRODUCT.md`]);
+  assert.deepEqual(approveFiles(['PRODUCT.md', 'docs/product.md']).reasons, [`${CHARTER}PRODUCT.md`], 'a rename seen as both paths');
+  assert.deepEqual(approveFiles(['factory/DESIGN.md']).reasons, ['Touches protected paths: factory/DESIGN.md']);
+  assert.deepEqual(approveFiles(['src/widgets/DESIGN.md']), { merge: true, reasons: [] });
+  assert.deepEqual(approveFiles(null), { merge: false, reasons: [UNLISTED] });
+  const job = { id: 'j1', risk: 'high', type: 'bug', lastGate: { none: true }, plan: { autoMerge: false } };
+  assert.deepEqual(decideApproval({ job, recommendation: 'escalate', files: ['factory/x.js', 'PRODUCT.md'] }, cfg).reasons, [
+    'Approver agent escalated', 'Auto-merge is turned off', 'A bug is never merged without a human', 'Risk is high', 'Touches protected paths: factory/x.js', `${CHARTER}PRODUCT.md`,
+    'The gate ran no checks, so nothing verified this build',
+  ]);
+  assert.deepEqual(decideApproval({ job, recommendation: 'merge', files: null }, noAudit).reasons.slice(1, 3), ['Risk is high', UNLISTED]);
+});
+
+test('charter: the Boundary probes rows over decideApproval', () => {
+  const pass = { merge: true, reasons: [] };
+  const hold = (...reasons) => ({ merge: false, reasons });
+  const rows = [
+    ['path any', ['PRODUCT.md'], hold(`${CHARTER}PRODUCT.md`)], ['path lower case', ['product.md'], hold(`${CHARTER}product.md`)],
+    ['path mixed case', ['Design.md'], hold(`${CHARTER}Design.md`)], ['path glossary', ['GLOSSARY.md'], hold(`${CHARTER}GLOSSARY.md`)],
+    ['path context', ['CONTEXT.md'], hold(`${CHARTER}CONTEXT.md`)], ['path constraints', ['CONSTRAINTS.md'], hold(`${CHARTER}CONSTRAINTS.md`)],
+    ['path adr', ['docs/adr/x.md'], hold(`${CHARTER}docs/adr/x.md`)], ['path adr deeper', ['docs/adr/old/x.md'], hold(`${CHARTER}docs/adr/old/x.md`)],
+    ['path adr upper case', ['DOCS/ADR/x.md'], hold(`${CHARTER}DOCS/ADR/x.md`)], ['path adr non-ascii', ['docs/adr/café.md'], hold(`${CHARTER}docs/adr/café.md`)],
+    ['path adr folder elsewhere', ['src/docs/adr/x.md'], pass], ['path nested design', ['src/widgets/DESIGN.md'], pass],
+    ['path factory design', ['factory/DESIGN.md'], hold('Touches protected paths: factory/DESIGN.md')], ['path suffix', ['PRODUCT.md.bak'], pass],
+    ['path prefix', ['MY-PRODUCT.md'], pass], ['path other', ['src/a.js'], pass], ['path upper-case extension', ['PRODUCT.MD'], hold(`${CHARTER}PRODUCT.MD`)],
+    ['path mixed-case adr folder', ['docs/ADR/0001-x.md'], hold(`${CHARTER}docs/ADR/0001-x.md`)], ['path backslashes and upper case', ['docs\\ADR\\x.md'], hold(`${CHARTER}docs\\ADR\\x.md`)],
+    ['path adr folder itself', ['docs/adr'], pass], ['path near-miss folder', ['docs/adrs/x.md'], pass], ['path leading slash', ['/PRODUCT.md'], pass],
+    ['path trailing space', ['PRODUCT.md '], pass], ['path non-string beside charter', [7, 'PRODUCT.md'], hold(`${CHARTER}PRODUCT.md`)],
+    ['path deleted', ['PRODUCT.md'], hold(`${CHARTER}PRODUCT.md`)], ['path adr deleted', ['docs/adr/0002-y.md'], hold(`${CHARTER}docs/adr/0002-y.md`)],
+    ['S1 missing empty', [], pass], ['S1 missing null', null, hold(UNLISTED)], ['path no pinned head', null, hold(UNLISTED)], ['path pinned head unknown', null, hold(UNLISTED)],
+    ['S1 twice rename', ['PRODUCT.md', 'docs/product.md'], hold(`${CHARTER}PRODUCT.md`)], ['S1 twice', ['README.md', 'PRODUCT.md'], hold(`${CHARTER}PRODUCT.md`)],
+    ['S1 stray backslashes', ['docs\\adr\\x.md'], hold(`${CHARTER}docs\\adr\\x.md`)], ['S1 stray string', 'PRODUCT.md', hold(UNLISTED)],
+    ['glob any', ['VISION.md'], hold(`${CHARTER}VISION.md`), { charter: ['VISION.md'] }], ['glob replaces default', ['PRODUCT.md'], pass, { charter: ['VISION.md'] }],
+    ['glob empty list', ['PRODUCT.md'], pass, { charter: [] }], ['glob empty string', ['PRODUCT.md'], hold(`${CHARTER}PRODUCT.md`), { charter: [''] }],
+    ['glob whitespace only', ['PRODUCT.md'], pass, { charter: [' '] }], ['glob custom without default', ['DESIGN.md'], pass, { charter: ['docs/adr/**'] }],
+    ['glob invalid falls back', ['DESIGN.md'], hold(`${CHARTER}DESIGN.md`), { charter: ['VISION.md', null] }], ['S2 missing', ['PRODUCT.md'], hold(`${CHARTER}PRODUCT.md`)],
+    ['S2 twice', ['PRODUCT.md'], hold(`${CHARTER}PRODUCT.md`), { charter: ['PRODUCT.md', 'product.md'] }], ['S2 stray string', ['PRODUCT.md'], hold(`${CHARTER}PRODUCT.md`), { charter: 'PRODUCT.md' }],
+    ['S2 stray number', ['PRODUCT.md'], hold(`${CHARTER}PRODUCT.md`), { charter: ['VISION.md', 7] }],
+    ['protected any', ['PRODUCT.md'], hold(`${CHARTER}PRODUCT.md`), { approval: { escalatePaths: ['billing/**'] } }], ['S3 missing', ['src/a.js'], pass],
+    ['S3 twice', ['PRODUCT.md'], hold('Touches protected paths: PRODUCT.md', `${CHARTER}PRODUCT.md`), { approval: { escalatePaths: ['PRODUCT.md'] } }],
+    ['S3 stray', ['PRODUCT.md'], hold(`${CHARTER}PRODUCT.md`), { approval: { escalatePaths: [] } }], ['protected case', ['FACTORY/x.js'], pass],
+    ['path files object', { 0: 'PRODUCT.md', length: 1 }, hold(UNLISTED)], ['path constructor-named file', ['constructor', '__proto__'], pass],
+  ];
+  for (const [probe, files, want, over] of rows) assert.deepEqual(approveFiles(files, over), want, probe);
+});
