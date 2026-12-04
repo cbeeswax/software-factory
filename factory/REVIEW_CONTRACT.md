@@ -27,9 +27,14 @@ The orchestrator gives you a job id, a job directory, a worktree path, and a rou
   6. Exactly one line in the file is exactly `## Checks` (none, or more than one, makes the record stale). Its `## Checks` section (the lines after that line up to the next line that starts with `#`, or the end of the file) lists at least one check, and every non-blank line in it is a check line: no line is indented (no `Failing tests:` list), and every line starts with `- PASS ` and ends either with `Tests: <n> run, <n> passed, 0 failed.` (only `, <n> skipped` and/or `, <n> todo` may come before the full stop; `cancelled` may not) or with `Test counts unavailable: the output has no node --test summary.` At least one line ends with the `Tests:` form, and on every such line passed is at least 1 and passed + skipped + todo equals run (a count that is not printed is 0). A `- PASS` line that reports failed or cancelled tests, says the failing test names could not be read, or says the counts do not describe a full passing run, is stale: the gate passes on the exit code, not the counts. So is a record in which every line says the counts are unavailable: nothing in it shows a test ran.
 
   When the record holds, do not start the whole suite. Re-run only what you question, narrowly enough to finish within your command time limit: one test file, or a name pattern (for node: `node --test test/<file>` or `node --test --test-name-pattern="<regex>" test/<file>`). When it is stale, write in "What I checked" which condition failed, then run what you need. Either way, cite the record (commit and counts) in "What I checked" instead of writing that tests were not run.
-- The diff. Run this inside the worktree, using the base ref from `<job dir>/job.json` (`baseRef`):
-  `git diff <baseRef>...HEAD`
-- After round 1: your own `<job dir>/review-<previous round>-<you>.md`. Check that each point was fixed. Do not raise new nits on code you already passed; new findings must be about what changed or about something that is actually broken.
+- **Your range.** The authority is the line in `gate-<round>.md` that starts `Range for <your name>:`. The orchestrator may copy it into your prompt as `Review range:`; the gate file wins. Run every command inside the worktree, with the base ref from `<job dir>/job.json` (`baseRef`).
+  - When exactly one such line exists and it is the delta form `Range for <name>: <from>..<to> (delta since round <r>).`:
+    1. Read your own `<job dir>/review-<r>-<you>.md`. Round `<r>` may be earlier than the previous round, when a conflict-only round skipped you. Check that each point was fixed.
+    2. Read `git diff <from> <to>` in full.
+    3. Open the whole diff, `git diff <baseRef>...HEAD`, and the surrounding code wherever the delta touches code you passed or changes how it is called. The delta is where reading starts, not where it stops.
+  - In every other case (no such line, two of them, any other form, or a `Review range:` in your prompt that disagrees with the gate file), read the whole diff: `git diff <baseRef>...HEAD`. After round 1, still read your most recent `<job dir>/review-<round>-<you>.md` and check that each point was fixed.
+
+  Do not raise new nits on code you already passed; new findings must be about what changed or about something that is actually broken.
 
 Read the surrounding code, not only the diff. Most real defects are in how the change meets what was already there.
 

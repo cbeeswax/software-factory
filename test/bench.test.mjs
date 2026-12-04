@@ -88,7 +88,7 @@ test('scoreCase applies the scoring rules', () => {
 test('cost measures show what agents read today', () => {
   const { brief, round2Review, failureLine, failingTest } = measureCosts();
   assert.deepEqual(Object.keys(brief), ['approver', 'builder', 'design', 'grill', 'intake', 'reviewers', 'spec']);
-  assert.equal(round2Review.toldToRead, round2Review.wholeDiff);
+  assert.equal(round2Review.toldToRead, round2Review.round2Delta);
   assert.deepEqual([failureLine.outputLines, failureLine.kept], [1000, false]);
   assert.deepEqual([failingTest.outputLines, failingTest.kept], [1000, true]);
 });

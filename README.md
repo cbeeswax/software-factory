@@ -62,6 +62,8 @@ Open one throttle at a time as the checks and reviews earn your trust. `factory/
    | doubt | high risk | takes every claim the builder made and tries to prove it false |
 
    Any failure sends the job back to the builder for another round, up to a limit.
+
+   From round 2 on, every reviewer still runs, but a reviewer that gave a verdict in an earlier round is told to read only the change since the commit it last reviewed: it checks its earlier findings were fixed, reads that change in full, and opens the whole diff wherever the change touches code it passed. A reviewer new to the job, and any case the factory cannot prove safe (a rewritten history, a merge in between, a git error, a job from before this rule), reads the whole diff. The gate file records each reviewer's range.
 8. **Approve.** An agent recommends merge or escalate. Then rules it cannot override apply: high risk, protected paths, and a random spot-check all force a human review. Before any merge, the factory's or a human's, the base check runs: if the base branch moved since the gate, the factory merges it into the job's branch and runs the whole gate again. A clean, green result merges without another review; a conflict or a failed check goes back to the builder.
 9. **Merge.** Once the base check passes, the pull request is merged, the worktree is removed, and the issue is closed with the full history in its comments.
 10. **Learn.** If anything went wrong on the way, a retro agent works out the cause and records a lesson. See "How it learns" below.
@@ -241,7 +243,7 @@ Everything is in `factory/factory.config.json`.
 | `specReview` | `true` | Run the spec check before building. |
 | `maxSpecRounds` | `2` | Times the spec writer may revise on its own before the open gaps go to a human. |
 | `maxAutoAnswers` | `2` | Times per job the factory may accept the spec check's recommended answers itself when no item needs a human. `0` turns this off. |
-| `probes.anchors` | 40 names (`afterGrill`, `decideApproval`, `REVIEW_CONTRACT.md`, ...) | Names of the functions, config keys and files that decide whether a job skips a human, a reviewer or a stage. A spec or diff that names one needs a `## Boundary probes` section and a probe beyond it (lesson L10). Hand-maintained; `[]` turns the check off. |
+| `probes.anchors` | 76 names (`afterGrill`, `decideApproval`, `REVIEW_CONTRACT.md`, ...) | Names of the functions, config keys and files that decide whether a job skips a human, a reviewer or a stage. A spec or diff that names one needs a `## Boundary probes` section and a probe beyond it (lesson L10). Hand-maintained; `[]` turns the check off. |
 | `playbooks` | see `core.mjs` | Per kind of job: whether it is designed and spec-checked, how the builder approaches it, which skills fit. |
 | `routing` | see `core.mjs` | Which reviewers run for which risk levels, kinds of job and areas of code. |
 | `memory.maxLessonsInBrief` | `12` | How many lessons a job brief carries. |

@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
-  decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, decidePanel, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
+  decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobs, loadConfig, readConfigAt, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
@@ -128,7 +128,9 @@ function nextHint(job) {
       return `NEXT: ${SELF} gate ${job.id}   (a previous gate run was interrupted)`;
     case 'review': {
       const pending = afterReviews(job, cfg).pending || [];
-      const list = roundReviewers(job).filter((r) => pending.includes(r.name)).map((r) => `"factory-reviewer-${r.name}" (model ${r.model})`).join(', ');
+      const ranges = job.panels?.[job.round]?.ranges;
+      const reads = (name) => { const range = reviewRange(ranges, name); return range ? `range ${range}` : 'whole diff'; };
+      const list = roundReviewers(job).filter((r) => pending.includes(r.name)).map((r) => `"factory-reviewer-${r.name}" (model ${r.model}, ${reads(r.name)})`).join(', ');
       return `NEXT: delegate to these reviewer agents, in parallel if your harness can: ${list}. ${ctx}\n      after each: ${SELF} verdict ${job.id} <reviewer> <pass|fail> --summary "<one line>"`;
     }
     case 'approve':
@@ -617,14 +619,34 @@ function resolutionFacts(job, target) {
   }
 }
 
-/** Decides who reviews this round, records it, and says so at the end of the gate file the approver reads. */
+/** The git facts decideReviewRanges reads for each reviewer's last reviewed commit. A failed git call gives null, never a throw. */
+function rangeFacts(last, gated) {
+  const facts = Object.create(null);
+  if (typeof gated !== 'string' || !SHA.test(gated)) return facts;
+  for (const seen of Object.values(last)) {
+    const c = seen?.commit;
+    if (typeof c !== 'string' || !SHA.test(c) || c === gated || Object.hasOwn(facts, c)) continue;
+    const m = gitTry(['rev-list', '--merges', '--count', `${c}..${gated}`]);
+    facts[c] = { ancestor: isAncestor(c, gated), merges: m.ok && /^\d+$/.test(m.out) ? Number(m.out) : null };
+  }
+  return facts;
+}
+
+/** Decides who reviews this round and what each reads, records both, and says so at the end of the gate file the approver reads. */
 function recordPanel(job, file, target) {
   const resolution = job.reopened?.round === job.round ? resolutionFacts(job, target) : null;
   const panel = decidePanel({ reopened: job.reopened, previous: job.verdicts[job.round - 1] || {}, resolution }, job, cfg);
+  const gated = job.lastGate.head;
+  const last = lastReviewed(job.verdicts, panel.reviewers, job.round);
+  const ranges = decideReviewRanges({ reviewers: panel.reviewers, verdicts: job.verdicts, round: job.round, gated, facts: rangeFacts(last, gated) });
   job.panels = job.panels || {};
-  job.panels[String(job.round)] = panel;
+  job.panels[String(job.round)] = { ...panel, ranges };
+  const rangeLine = (name) => {
+    const range = reviewRange(ranges, name);
+    return `Range for ${name}: ${range ? `${range} (delta since round ${last[name].round})` : `whole diff, ${job.baseRef}...HEAD (${ranges[name].rule})`}.`;
+  };
   const text = readFileSync(join(jobDir(job.id), file), 'utf8').trimEnd();
-  writeJobFile(job, file, `${text}\n\n## Review panel\n\nRule: ${panel.rule}. Reviewers: ${panel.reviewers.join(', ')}. Reason: ${panel.reason}.\nBeyond the conflict: ${panel.beyond.join(', ') || 'none'}.`);
+  writeJobFile(job, file, `${text}\n\n## Review panel\n\nRule: ${panel.rule}. Reviewers: ${panel.reviewers.join(', ')}. Reason: ${panel.reason}.\nBeyond the conflict: ${panel.beyond.join(', ') || 'none'}.\n${panel.reviewers.map(rangeLine).join('\n')}`);
 }
 
 commands.gate = ({ _ }) => {
@@ -711,7 +733,7 @@ commands.verdict = ({ _, flags }) => {
   if (!existsSync(join(jobDir(job.id), file))) fail(`${file} is missing from ${jobDir(job.id)}. The reviewer must write its findings there first.`);
   const refused = checkReview(readFileSync(join(jobDir(job.id), file), 'utf8'), verdict);
   if (refused.length) fail(`${file} cannot be recorded as ${verdict}:\n${refused.map((p) => `- ${p.message}`).join('\n')}\nRe-run the ${name} reviewer, or record the verdict its file states.`);
-  job.verdicts[job.round] = { ...(job.verdicts[job.round] || {}), [name]: { verdict, at: new Date().toISOString(), summary: flags.summary === true ? '' : flags.summary || '' } };
+  job.verdicts[job.round] = { ...(job.verdicts[job.round] || {}), [name]: { verdict, at: new Date().toISOString(), summary: flags.summary === true ? '' : flags.summary || '', commit: job.lastGate?.head ?? null } };
 
   if (verdict === 'fail') recordMistake(job, 'build', `review-fail:${name}`, flags.summary === true ? file : flags.summary || file);
   const result = afterReviews(job, cfg);

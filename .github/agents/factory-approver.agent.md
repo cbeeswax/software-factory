@@ -25,6 +25,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path.
 - It is easy to undo: reverting the merge restores the old behaviour, with no data migrated, deleted or sent anywhere.
 - The reviewers looked deeply enough. Read their "What I checked" sections. A pass that came from skimming is not a pass.
 - A round whose `gate-N.md` "Review panel" says `conflict-only` was reviewed by fewer reviewers by design, because only the base conflict's lines changed: check that reviewer's file, and do not escalate because the other reviewers' files for that round are missing.
+- From round 2 on, a reviewer may have read only the change since its last review, as the "Range for" lines in each `gate-N.md` record. That is the factory's rule, not a missing review, so do not escalate for it.
 - The factory adds a host blocker ("The host will refuse the merge: ...") to the escalation reasons itself; do not repeat it as your own reason.
 - A reviewer that relied on a gate record matching HEAD, as the review contract allows, and did not re-run the whole suite has not skipped a check.
 - No reviewer passed while listing something in "Minor" that is not minor.
