@@ -42,6 +42,24 @@ export const DEFAULT_CONFIG = {
     // Who reviews a round that only resolved a conflict with a moved base (see decidePanel).
     conflictOnly: ['code'],
   },
+  // Which changed paths touch which surface. The gate adds a surface (and the reviewers it routes) that intake missed.
+  // Matching ignores case. Only keys in SURFACES count; a project's list replaces the default for that surface.
+  surfacePaths: {
+    deps: ['**/package.json', '**/package-lock.json', '**/npm-shrinkwrap.json', '**/pnpm-lock.yaml', '**/yarn.lock',
+      '**/requirements*.txt', '**/pyproject.toml', '**/poetry.lock', '**/Pipfile', '**/Pipfile.lock',
+      '**/go.mod', '**/go.sum', '**/Cargo.toml', '**/Cargo.lock', '**/Gemfile', '**/Gemfile.lock',
+      '**/pom.xml', '**/build.gradle', '**/build.gradle.kts', '**/*.csproj', '**/packages.config',
+      '**/composer.json', '**/composer.lock'],
+    data: ['**/migrations/**', '**/migrate/**', '**/*.sql', '**/schema.prisma', '**/db/schema.*'],
+    auth: ['**/auth/**', '**/authn/**', '**/authz/**', '**/oauth/**', '**/login/**', '**/session/**', '**/sessions/**',
+      '**/*auth.*', '**/*session.*'],
+    infra: ['.github/workflows/**', '.gitlab-ci.yml', '.circleci/**', '**/Jenkinsfile', '**/Dockerfile', '**/Dockerfile.*',
+      '**/*.dockerfile', '**/docker-compose*.yml', '**/docker-compose*.yaml', '**/compose.yml', '**/compose.yaml',
+      '**/*.tf', '**/terraform/**', '**/k8s/**', '**/helm/**'],
+    ui: ['**/*.css', '**/*.scss', '**/*.sass', '**/*.less', '**/*.html', '**/*.jsx', '**/*.tsx', '**/*.vue',
+      '**/*.svelte', '**/components/**', '**/templates/**'],
+    docs: ['**/*.md', '**/*.mdx', '**/*.rst', '**/*.adoc', '**/docs/**'],
+  },
   // What kind of job it is decides how it is built. `design: 'auto'` runs the design stage when
   // the job is not low risk or is expensive to reverse.
   playbooks: {
@@ -111,7 +129,7 @@ export const DEFAULT_CONFIG = {
       'path:factory.config.json', 'probeTable', 'readTag', 'probeCoverage', 'specAnchors', 'diffAnchors', 'anchorHits', 'codeSpans', 'tableCells',
       'looksLike', 'DECLARATION', 'EXPECTED', 'grillPaths', 'probeKey', 'INVISIBLE', 'NEW_PROBE', 'COUNT_NAME', 'commentedLines', 'GRILL_TITLE', 'GRILL_HEADING',
       'CLAIM_HELD', 'ABSOLUTE_PATH', 'HEADING_LIKE', 'SETEXT', 'blankCode', 'anchorList', 'isIdent', 'DIFF_PATH', 'MARKS', 'lastReviewed',
-      'decideReviewRanges', 'reviewRange',
+      'decideReviewRanges', 'reviewRange', 'surfacesFromPaths', 'decideReroute', 'surfacePaths',
     ],
   },
   collect: { label: 'factory:triage', autoQueue: false, maxPerRun: 5, sources: [] },
@@ -160,7 +178,7 @@ export function slugify(title, max = 40) {
   return (s.slice(0, max).replace(/-+$/, '')) || 'job';
 }
 
-export function globToRegExp(glob) {
+export function globToRegExp(glob, { ignoreCase = false } = {}) {
   let re = '';
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
@@ -172,12 +190,12 @@ export function globToRegExp(glob) {
     } else if (c === '?') re += '[^/]';
     else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   }
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${re}$`, ignoreCase ? 'i' : '');
 }
 
-export function matchesAny(path, globs = []) {
+export function matchesAny(path, globs = [], { ignoreCase = false } = {}) {
   const p = path.replace(/\\/g, '/');
-  return globs.some((g) => globToRegExp(g).test(p));
+  return globs.some((g) => globToRegExp(g, { ignoreCase }).test(p));
 }
 
 const isPlain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -240,6 +258,74 @@ export function route({ risk, surfaces = [], type = 'feature', pain = 'low' }, c
   if (surfaces.some((s) => r.performance.surfaces.includes(s))) names.push('performance');
   const model = cfg.models.reviewer[risk] || cfg.models.reviewer.medium;
   return [...new Set(names)].map((name) => ({ name, model }));
+}
+
+/** Undo git's quoting of a path column ("src/\303\251.css" under core.quotePath): escapes and octal UTF-8 bytes. */
+function unquoteGitPath(col) {
+  if (col.length < 2 || !col.startsWith('"') || !col.endsWith('"')) return col;
+  const ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+  const encoder = new TextEncoder();
+  const bytes = [];
+  for (const [, esc, ch] of col.slice(1, -1).matchAll(/\\([0-7]{1,3}|.)|(.)/gsu)) {
+    if (ch !== undefined) bytes.push(...encoder.encode(ch));
+    else if (/^[0-7]/.test(esc)) bytes.push(parseInt(esc, 8) & 0xff);
+    else bytes.push(...(Object.hasOwn(ESCAPES, esc) ? [ESCAPES[esc]] : encoder.encode(`\\${esc}`)));
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+/** Every path in `git diff --name-status` output (a rename gives the old path and the new), first-seen order, once each. */
+export function changedPaths(nameStatus) {
+  if (typeof nameStatus !== 'string') return [];
+  const paths = nameStatus.split('\n').flatMap((row) => row.replace(/\r$/, '').split('\t').slice(1)).map(unquoteGitPath);
+  return [...new Set(paths.filter(Boolean))];
+}
+
+/** The surfaces the changed paths touch (cfg.surfacePaths, case ignored), in SURFACES order, each with the paths that matched it. */
+export function surfacesFromPaths(files, cfg = DEFAULT_CONFIG) {
+  const sp = cfg?.surfacePaths;
+  if (!Array.isArray(files) || !isPlain(sp)) return [];
+  const paths = [...new Set(files.filter((f) => typeof f === 'string' && f))];
+  return SURFACES.flatMap((surface) => {
+    const globs = Object.hasOwn(sp, surface) && Array.isArray(sp[surface]) ? sp[surface].filter((g) => typeof g === 'string') : [];
+    const hit = paths.filter((p) => matchesAny(p, globs, { ignoreCase: true }));
+    return hit.length ? [{ surface, paths: hit }] : [];
+  });
+}
+
+/**
+ * What the diff adds to a job's routing, decided at each gate pass. Add-only: never removes, reorders or re-models a
+ * surface or reviewer. A reviewer is added only when the added surfaces bring it: route() of the job's own surfaces
+ * does not name it and the job does not have it, so a config change since intake never adds one.
+ */
+export function decideReroute({ job, files } = {}, cfg = DEFAULT_CONFIG) {
+  const surfaces = Array.isArray(job?.surfaces) ? [...job.surfaces] : [];
+  const reviewers = Array.isArray(job?.reviewers) ? [...job.reviewers] : [];
+  const addedSurfaces = surfacesFromPaths(files, cfg).filter((d) => !surfaces.includes(d.surface)).map(({ surface, paths }) => ({ name: surface, paths }));
+  const routeWith = (extra) => route({ type: job?.type, risk: job?.risk, pain: job?.pain, surfaces: [...surfaces, ...extra] }, cfg);
+  const has = new Set([...routeWith([]), ...reviewers].map((r) => r?.name).filter((n) => typeof n === 'string'));
+  const addedReviewers = !addedSurfaces.length ? [] : routeWith(addedSurfaces.map((s) => s.name)).filter((r) => !has.has(r.name)).map(({ name, model }) => {
+    const because = addedSurfaces.filter((s) => routeWith([s.name]).some((r) => r.name === name)).map((s) => s.name);
+    return { name, model, because: because.length ? because : addedSurfaces.map((s) => s.name) };
+  });
+  const all = [...reviewers, ...addedReviewers.map(({ name, model }) => ({ name, model }))];
+  const stored = job?.plan?.stages;
+  const at = addedReviewers.length && Array.isArray(stored) ? stored.findIndex((s) => typeof s === 'string' && s.startsWith('review (')) : -1;
+  const names = all.map((r) => r?.name).filter((n) => typeof n === 'string');
+  const stages = at < 0 ? null : stored.map((s, i) => (i === at ? `review (${names.join(', ')})` : s));
+  return { surfaces: [...surfaces, ...addedSurfaces.map((s) => s.name)], reviewers: all, stages, added: { surfaces: addedSurfaces, reviewers: addedReviewers } };
+}
+
+/** The body of a gate file's "## Re-route" section: what decideReroute added and why. */
+export function renderReroute(added) {
+  const surfaces = added?.surfaces || [];
+  const reviewers = added?.reviewers || [];
+  if (!surfaces.length) return 'Nothing added: the diff touches no surface this job lacks.';
+  const paths = (p) => (p.length > 5 ? `${p.slice(0, 5).join(', ')}, and ${p.length - 5} more` : p.join(', '));
+  const why = reviewers.length
+    ? reviewers.map((r) => `Reviewer added: ${r.name}, because of ${r.because.join(', ')}.`)
+    : [`No reviewer added: no reviewer is routed from ${surfaces.map((s) => s.name).join(', ')}.`];
+  return [...surfaces.map((s) => `Surface added: ${s.name} (${paths(s.paths)}).`), ...why].join('\n');
 }
 
 /** Does this job stop for a human to approve the plan before any code is written? */

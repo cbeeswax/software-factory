@@ -5,6 +5,7 @@ import {
   AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkSpecCriteria, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, decideHeadPin, decideHostMerge, jobRules, combineRuleSets, globToRegExp, mergeConfig, needsPlanReview,
   parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
   ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange,
+  matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -1605,9 +1606,9 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
     + 'missingProbesBeyond|ruleAnchors|grillOutline|grillItem|grillItems|grillLabels|GRILL_HEADINGS|NONE_LINE|beyondConflict|conflictRegions|hunkInside|parseBoundaryProbes|'
     + 'fullPassingRun|hashFraction|autoAnswerCount|path:factory.config.json|probeTable|readTag|probeCoverage|specAnchors|diffAnchors|anchorHits|codeSpans|'
     + 'tableCells|looksLike|DECLARATION|EXPECTED|grillPaths|probeKey|INVISIBLE|NEW_PROBE|COUNT_NAME|commentedLines|GRILL_TITLE|GRILL_HEADING|CLAIM_HELD|'
-    + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS|lastReviewed|decideReviewRanges|reviewRange';
+    + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS|lastReviewed|decideReviewRanges|reviewRange|surfacesFromPaths|decideReroute|surfacePaths';
   assert.deepEqual(DEFAULT_CONFIG.probes.anchors, list.split('|'));
-  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 76);
+  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 79);
 });
 
 test('ruleAnchors: the diff side reads paths, hunk headers and lines, and skips only prose and test files', () => {
@@ -1933,4 +1934,184 @@ test('renderEvidence writes one table line per criterion whatever breaks a line 
   assert.match(render('a|b'), /by hand: a\\\|b/, 'evidence pipe');
   assert.equal(lines(renderEvidence({ problems: [], rows: [{ id: 'AC1', status: 'met', files: ['a.js'] }, { id: 'AC2', status: 'met', files: ['b.js'] }], anchors: null }, 1)).length, 4, 'S11 twice');
   assert.doesNotMatch(renderEvidence({ problems: [], rows: [], anchors: null }, 1), /\| Criterion/, 'S11 missing');
+});
+
+// Re-routing at the gate (#56): the diff's paths map to surfaces, and the surfaces and reviewers intake missed are added.
+const SURFACE_KEYS = ['deps', 'data', 'auth', 'infra', 'ui', 'docs'];
+const surfaceNames = (files, c = cfg) => surfacesFromPaths(files, c).map((s) => s.surface);
+
+test('glob helpers: case is ignored only when asked, so every existing caller matches as before', () => {
+  assert.equal(matchesAny('src/Auth/x.js', ['**/auth/**']), false);
+  assert.equal(matchesAny('src/Auth/x.js', ['**/auth/**'], { ignoreCase: true }), true);
+  assert.equal(globToRegExp('**/auth/**').flags, '');
+  assert.equal(globToRegExp('**/auth/**', { ignoreCase: true }).flags, 'i');
+});
+
+test('surfacesFromPaths: the default globs map paths to surfaces in SURFACES order', () => {
+  assert.deepEqual(Object.keys(cfg.surfacePaths), SURFACE_KEYS);
+  assert.ok(Object.values(cfg.surfacePaths).every((g) => Array.isArray(g) && g.length && g.every((x) => typeof x === 'string')));
+  assert.equal(cfg.surfacePaths.deps.length, 23);
+  assert.deepEqual(cfg.surfacePaths.data, ['**/migrations/**', '**/migrate/**', '**/*.sql', '**/schema.prisma', '**/db/schema.*']);
+  const files = ['README.md', 'src/app.css', 'Dockerfile', '.github/workflows/ci.yml', 'src/auth/session.js', 'db/migrations/0042.sql', 'a/b/package-lock.json', 'package.json', 'src/core.js'];
+  assert.deepEqual(surfacesFromPaths(files), [
+    { surface: 'ui', paths: ['src/app.css'] },
+    { surface: 'data', paths: ['db/migrations/0042.sql'] },
+    { surface: 'auth', paths: ['src/auth/session.js'] },
+    { surface: 'infra', paths: ['Dockerfile', '.github/workflows/ci.yml'] },
+    { surface: 'deps', paths: ['a/b/package-lock.json', 'package.json'] },
+    { surface: 'docs', paths: ['README.md'] },
+  ]);
+  assert.deepEqual(surfacesFromPaths(['src/core.js']), []);
+});
+
+test('surfacesFromPaths: case and backslashes are ignored, a path can touch two surfaces', () => {
+  assert.deepEqual(surfaceNames(['PACKAGE.JSON']), ['deps']);
+  assert.deepEqual(surfaceNames(['src/Auth/Session.js']), ['auth']);
+  assert.deepEqual(surfacesFromPaths(['src\\auth\\session.js']), [{ surface: 'auth', paths: ['src\\auth\\session.js'] }]);
+  assert.deepEqual(surfaceNames(['src/auth/login.tsx']), ['ui', 'auth']);
+});
+
+test('surfacesFromPaths: bad input never throws and adds nothing it should not', () => {
+  for (const files of ['package.json', null, undefined, 42, {}]) assert.deepEqual(surfacesFromPaths(files), [], String(files));
+  assert.deepEqual(surfacesFromPaths(['', 42, null, 'package.json', 'package.json']), [{ surface: 'deps', paths: ['package.json'] }]);
+  const deps = (surfacePaths) => surfaceNames(['package.json', 'x.js'], { ...cfg, surfacePaths });
+  for (const sp of [undefined, null, ['**/package.json'], 'x']) assert.deepEqual(deps(sp), [], JSON.stringify(sp));
+  assert.deepEqual(deps({ deps: '**/package.json' }), []);
+  assert.deepEqual(deps({ deps: [42, null, '**/package.json'] }), ['deps']);
+  assert.deepEqual(deps({ banana: ['**/package.json'] }), []);
+  assert.deepEqual(deps(Object.create({ deps: ['**/package.json'] })), []);
+  assert.deepEqual(surfaceNames(['x.js'], mergeConfig(cfg, JSON.parse('{"surfacePaths":{"__proto__":{"auth":["**/x.js"]}}}'))), []);
+});
+
+test('surfacesFromPaths: a project list replaces one surface and keeps the others', () => {
+  const c = mergeConfig(cfg, { surfacePaths: { deps: ['**/manifest.txt'] } });
+  assert.deepEqual(surfaceNames(['package.json'], c), []);
+  assert.deepEqual(surfaceNames(['manifest.txt', 'README.md'], c), ['deps', 'docs']);
+  assert.deepEqual(c.surfacePaths.ui, cfg.surfacePaths.ui);
+});
+
+test('changedPaths: every path column of --name-status, once each, git quoting undone', () => {
+  assert.deepEqual(changedPaths('M\ta.js\nR100\tsrc/auth/s.js\tsrc/core/s.js\nA\ta.js'), ['a.js', 'src/auth/s.js', 'src/core/s.js']);
+  assert.deepEqual(changedPaths('M\tpackage.json\r\n\r\n\nD\tb.js\r\n'), ['package.json', 'b.js']);
+  for (const x of [null, undefined, 42, ['M\ta.js']]) assert.deepEqual(changedPaths(x), []);
+  assert.deepEqual(changedPaths('M\t"src/\\303\\251.css"'), ['src/é.css']);
+  assert.deepEqual(changedPaths('M\t"a\\"b.css"\nM\t"t\\tn\\nb\\\\s"'), ['a"b.css', 't\tn\nb\\s']);
+  assert.deepEqual(changedPaths('M\t"package.json\nM\t package.json \nM\t"'), ['"package.json', ' package.json ', '"']);
+});
+
+const rerouteJob = (over = {}) => ({
+  type: 'feature', risk: 'low', pain: 'low', surfaces: ['logic'],
+  reviewers: [{ name: 'code', model: 'sonnet' }, { name: 'qa', model: 'sonnet' }],
+  plan: { stages: ['intake', 'design', 'spec', 'spec check', 'build', 'gate', 'review (code, qa)', 'approve'] }, ...over,
+});
+const reroute = (files = ['package.json'], over = {}, c = cfg) => decideReroute({ job: rerouteJob(over), files }, c);
+const addedNames = (d) => d.added.reviewers.map((r) => r.name);
+const security = (because) => ({ name: 'security', model: 'sonnet', because });
+
+test('decideReroute: a manifest intake did not flag adds deps and the security reviewer', () => {
+  const job = rerouteJob();
+  const before = structuredClone(job);
+  const d = decideReroute({ job, files: ['package.json'] });
+  assert.deepEqual(d, {
+    surfaces: ['logic', 'deps'],
+    reviewers: [...job.reviewers, { name: 'security', model: route(job).at(0).model }],
+    stages: ['intake', 'design', 'spec', 'spec check', 'build', 'gate', 'review (code, qa, security)', 'approve'],
+    added: { surfaces: [{ name: 'deps', paths: ['package.json'] }], reviewers: [security(['deps'])] },
+  });
+  assert.deepEqual(job, before, 'the input job is not mutated');
+});
+
+test('decideReroute: nothing is added when intake already flagged the surface or the job has the reviewer', () => {
+  const three = [{ name: 'code', model: 'sonnet' }, { name: 'qa', model: 'sonnet' }, { name: 'security', model: 'sonnet' }];
+  const flagged = reroute(['package.json'], { surfaces: ['logic', 'deps'], reviewers: three });
+  assert.deepEqual([flagged.added, flagged.stages, flagged.surfaces], [{ surfaces: [], reviewers: [] }, null, ['logic', 'deps']]);
+  const medium = reroute(['package.json'], { risk: 'medium', reviewers: three });
+  assert.deepEqual([medium.added.surfaces.map((s) => s.name), medium.added.reviewers, medium.stages], [['deps'], [], null]);
+  const docs = reroute(['README.md']);
+  assert.deepEqual([docs.surfaces, docs.added.reviewers, docs.stages], [['logic', 'docs'], [], null]);
+});
+
+test('decideReroute: ui brings ux and ui, auth brings security, each with its reason', () => {
+  const css = reroute(['src/app.css']);
+  assert.deepEqual(css.added.reviewers, [{ name: 'ux', model: 'sonnet', because: ['ui'] }, { name: 'ui', model: 'sonnet', because: ['ui'] }]);
+  const login = reroute(['src/auth/login.tsx']);
+  assert.deepEqual(login.added.reviewers, [security(['auth']), { name: 'ux', model: 'sonnet', because: ['ui'] }, { name: 'ui', model: 'sonnet', because: ['ui'] }]);
+  assert.deepEqual(login.surfaces, ['logic', 'ui', 'auth']);
+  assert.deepEqual(reroute(['src/auth/s.js', 'package.json']).added.reviewers, [security(['auth', 'deps'])]);
+});
+
+test('decideReroute: a reviewer that only a config change since intake brings is never added', () => {
+  const drift = mergeConfig(cfg, { routing: { always: ['code', 'qa', 'lint'] } });
+  const docs = reroute(['README.md'], {}, drift);
+  assert.deepEqual([docs.added.surfaces.map((s) => s.name), docs.added.reviewers, docs.stages], [['docs'], [], null]);
+  assert.deepEqual(addedNames(reroute(['package.json'], {}, drift)), ['security']);
+  const none = reroute(['src/core.js'], {}, drift);
+  assert.deepEqual([none.added, none.stages], [{ surfaces: [], reviewers: [] }, null]);
+});
+
+test('decideReroute: the stored review stage is rewritten only when a reviewer is added and the stage exists', () => {
+  assert.equal(reroute(['package.json'], { plan: undefined }).stages, null);
+  assert.equal(reroute(['package.json'], { plan: { stages: ['build', 'gate'] } }).stages, null);
+  const noStages = reroute(['package.json'], { plan: { stages: 'review (code, qa)' } });
+  assert.deepEqual([noStages.stages, addedNames(noStages)], [null, ['security']]);
+  assert.deepEqual(reroute(['package.json'], { plan: { stages: [42, 'review (code, qa)', 'review (x)'] } }).stages, [42, 'review (code, qa, security)', 'review (x)']);
+});
+
+test('decideReroute: never removes, never throws on bad job input', () => {
+  const bad = [
+    {}, { surfaces: [] }, { surfaces: ['logic', 'logic'] }, { surfaces: 'deps' }, { reviewers: [] }, { reviewers: 'security' },
+    { reviewers: [{ name: 'code', model: 'opus' }, { name: 'qa' }, { name: 'code', model: 'sonnet' }] }, { reviewers: [null, { name: 'code' }, { name: 'qa' }] },
+  ];
+  for (const over of bad) {
+    const job = rerouteJob(over);
+    const d = decideReroute({ job, files: ['package.json', 'src/app.css'] });
+    const surfaces = Array.isArray(job.surfaces) ? job.surfaces : [];
+    const reviewers = Array.isArray(job.reviewers) ? job.reviewers : [];
+    assert.deepEqual(d.surfaces.slice(0, surfaces.length), surfaces, JSON.stringify(over));
+    assert.deepEqual(d.reviewers.slice(0, reviewers.length), reviewers, JSON.stringify(over));
+    assert.deepEqual(addedNames(d), ['security', 'ux', 'ui'], JSON.stringify(over));
+  }
+  assert.deepEqual(decideReroute({}).added, { surfaces: [], reviewers: [] });
+  assert.deepEqual(decideReroute().reviewers, []);
+});
+
+test('decideReroute: boundary probes beyond the spec table', () => {
+  const pass = (d, names) => assert.deepEqual(addedNames(d), names);
+  pass(reroute(['package.json', 'package.json']), ['security']);
+  assert.deepEqual(reroute(['package.json', 'package.json']).added.surfaces, [{ name: 'deps', paths: ['package.json'] }]);
+  for (const files of [[], 'package.json', ['package.json.bak', 'src/authority.txt'], [''], [42, null], ['pkg/.github/workflows/ci.yml'], [' package.json']]) pass(reroute(files), []);
+  for (const files of [['PACKAGE.JSON'], ['src\\auth\\session.js'], ['a/b/package.json'], ['./package.json'], ['node_modules/left-pad/package.json']]) pass(reroute(files), ['security']);
+  for (const ns of ['R100\tsrc/auth/s.js\tsrc/core/s.js', 'D\tpackage.json', 'M\tpackage.json\r\n']) pass(reroute(changedPaths(ns)), ['security']);
+  for (const ns of ['M\t"src/\\303\\251.css"', 'M\t"a\\"b.css"']) pass(reroute(changedPaths(ns)), ['ux', 'ui']);
+  pass(reroute(changedPaths('M\t"package.json')), []);
+  const opus = reroute(['package.json'], { reviewers: [{ name: 'code', model: 'opus' }, { name: 'qa', model: 'sonnet' }] });
+  assert.deepEqual(opus.reviewers.map((r) => r.model), ['opus', 'sonnet', 'sonnet']);
+  const sp = (surfacePaths) => ({ ...cfg, surfacePaths });
+  pass(reroute(['package.json'], {}, sp(undefined)), []);
+  pass(reroute(['package.json'], {}, sp({ deps: ['**/package.json', '**/package.json'] })), ['security']);
+  pass(reroute(['bench/run.js'], {}, mergeConfig(cfg, { surfacePaths: { perf: ['**/bench/**'] } })), ['performance']);
+  pass(reroute(['manifest.txt'], {}, mergeConfig(cfg, { surfacePaths: { deps: ['**/manifest.txt'] } })), ['security']);
+});
+
+test('renderReroute: the exact lines of the gate file section', () => {
+  assert.equal(renderReroute({ surfaces: [], reviewers: [] }), 'Nothing added: the diff touches no surface this job lacks.');
+  assert.equal(renderReroute(undefined), 'Nothing added: the diff touches no surface this job lacks.');
+  assert.equal(renderReroute(reroute(['README.md']).added), 'Surface added: docs (README.md).\nNo reviewer added: no reviewer is routed from docs.');
+  const css = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((x) => `${x}.css`);
+  assert.equal(renderReroute(reroute(['package.json', 'package-lock.json', ...css]).added), [
+    'Surface added: ui (a.css, b.css, c.css, d.css, e.css, and 2 more).',
+    'Surface added: deps (package.json, package-lock.json).',
+    'Reviewer added: security, because of deps.',
+    'Reviewer added: ux, because of ui.',
+    'Reviewer added: ui, because of ui.',
+  ].join('\n'));
+  assert.equal(renderReroute(reroute(['src/auth/s.js', 'package.json']).added).split('\n').at(-1), 'Reviewer added: security, because of auth, deps.');
+  assert.equal(renderReroute(reroute(['README.md', 'x.rst']).added), 'Surface added: docs (README.md, x.rst).\nNo reviewer added: no reviewer is routed from docs.');
+});
+
+test('panel: a reopened round whose reviewer was added at the gate gets the full panel', () => {
+  const job = { round: 2, reviewers: [{ name: 'code' }, { name: 'qa' }, { name: 'security' }] };
+  const d = decidePanel({ reopened, previous: passed, resolution: resolved() }, job, cfg);
+  assert.deepEqual([d.rule, d.reviewers], ['full', ['code', 'qa', 'security']]);
+  assert.match(d.reason, /security/);
 });
