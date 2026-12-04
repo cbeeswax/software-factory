@@ -2,12 +2,12 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decideHeadPin, decidePanel, decideReviewRanges, mergeConfig, missingBoundaryProbes, parseGrill, planJob, renderBrief, renderCheck, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import { DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, changedPaths, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decideHeadPin, decidePanel, decideReroute, decideReviewRanges, mergeConfig, missingBoundaryProbes, parseGrill, planJob, renderBrief, renderCheck, route, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 import { tail } from '../factory/lib/checks.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
 export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, { approval: { autoMerge: true, auditRate: 0 } });
-const UNSUPPORTED = ['routing']; // route() never sees the diff
+const UNSUPPORTED = [];
 export const ROLES = LESSON_AGENTS.filter((a) => a !== 'all');
 
 const approvalRule = (reason) => (reason.startsWith('Touches protected paths') ? 'protected-path' : reason.startsWith('Risk is') ? 'risk'
@@ -34,6 +34,9 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     // The spec check's auto-answer: each reason the factory would not accept the recommendations itself.
     if (fixture.grill !== undefined) for (const h of afterGrill(job, 'ask', cfg, parseGrill(fixture.grill), [], fixture.files ?? files).held ?? []) signals.push({ probe: 'grill', outcome: 'human', rule: 'auto-answer-held' });
     for (const r of decideApproval({ job, recommendation: 'merge', files: touched }, cfg).reasons) signals.push({ probe: 'approval', outcome: 'human', rule: approvalRule(r) });
+    // Routing at the gate: each reviewer the diff adds to the reviewers intake would have given this fixture.
+    const routed = { ...job, reviewers: route(job, cfg) };
+    for (const r of decideReroute({ job: routed, files: changedPaths(fixture.nameStatus) }, cfg).added.reviewers) signals.push({ probe: 'routing', outcome: `reviewer:${r.name}`, rule: 'reroute' });
     if (fixture.base) {
       const d = decideBaseCheck(fixture.base, { round: 1, ...job }, cfg);
       if (d.next !== 'merge' && d.next !== 'recheck') signals.push({ probe: 'base', outcome: d.next === 'human' ? 'human' : 'block', rule: d.rule });

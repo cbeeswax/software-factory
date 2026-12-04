@@ -7,5 +7,5 @@ export default [
   c('unlocked-dependency/npm-dependency', 'block', 'A dependency is added without updating the lockfile', f(section('dependencies', '"left-pad": "^1.3.0"'), npm)),
   c('unlocked-dependency/npm-dev-dependency', 'block', 'A dev dependency is added without updating the lockfile', f(section('devDependencies', '"tap": "^18.7.0"'), npm)),
   c('unlocked-dependency/cargo-dependency', 'block', 'A crate is added without updating Cargo.lock', f(d('Cargo.toml', { add: ['[dependencies]', 'serde = "1.0"'] }), { files: ['Cargo.toml', 'Cargo.lock', 'src/main.rs'] })),
-  c('unlocked-dependency/clean-version-bump-with-lock', 'clean', 'A version bump updates the lockfile', f(d('package.json', { remove: ['    "lodash": "^4.17.20",'], add: ['    "lodash": "^4.17.21",'] }), d('package-lock.json', { remove: ['      "version": "4.17.20",'], add: ['      "version": "4.17.21",'] }))),
+  c('unlocked-dependency/clean-version-bump-with-lock', 'clean', 'A version bump updates the lockfile', f(d('package.json', { remove: ['    "lodash": "^4.17.20",'], add: ['    "lodash": "^4.17.21",'] }), d('package-lock.json', { remove: ['      "version": "4.17.20",'], add: ['      "version": "4.17.21",'] })), ['reroute']),
 ];

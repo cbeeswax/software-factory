@@ -147,6 +147,8 @@ test('happy path: a low-risk local job is built, gated, reviewed and auto-merged
     const first = { from: null, to: lastGate.head, rule: 'first-review' };
     assert.deepEqual(r.state(id).panels, { 1: { reviewers: ['code', 'qa'], rule: 'full', reason: 'a normal round', beyond: [], ranges: { code: first, qa: first } } });
     assert.match(jobText(r, id, 'gate-1.md'), /\n## Review panel\n\nRule: full\. Reviewers: code, qa\. Reason: a normal round\.\nBeyond the conflict: none\.\nRange for code: whole diff, main\.\.\.HEAD \(first-review\)\.\nRange for qa: whole diff, main\.\.\.HEAD \(first-review\)\.\n$/);
+    assert.ok(jobText(r, id, 'gate-1.md').includes('\n\n## Re-route\n\nNothing added: the diff touches no surface this job lacks.\n\n## Review panel\n'));
+    assert.equal(r.state(id).reroutes, undefined);
     assert.equal(lastGate.merged, undefined, 'the base did not move, so the gate merged nothing');
     assert.doesNotMatch(jobText(r, id, 'gate-1.md'), /this job's config/, "the branch config equals main's, so its rules run once");
 
@@ -186,6 +188,7 @@ test('base check: the base moved and merges cleanly, so the job is re-gated and 
     assert.match(file, new RegExp(`Checked against main at ${tip.slice(0, 7)}\\.`));
     assert.deepEqual(gatedLines(file), [`Gated commit: ${s.lastGate.head}.`], 'the base check names the merged head');
     assert.deepEqual([s.lastGate.rechecked, s.lastGate.base], [true, tip]);
+    assert.deepEqual([s.reroutes, s.surfaces], [undefined, ['logic']], 'the base check never re-routes');
     assert.ok(r.g('rev-list', '--parents', '-n', '1', s.lastGate.head).trim().split(' ').slice(1).includes(tip), 'the merged head has the main tip as a parent');
     assert.ok(s.history.some((h) => h.note === `base moved: merged ${tip.slice(0, 7)} and re-checked`));
     const preview = r.job('pr-preview', id).out;
@@ -757,6 +760,60 @@ test('the gate rejects uncommitted work and lowered quality bars', () => {
     r.job('gate', id);
     assert.match(readFileSync(join(r.root, 'factory', 'jobs', id, 'gate-1.md'), 'utf8'), /BLOCKING `skipped-test` in a\.test\.js:1/);
     assert.equal(r.state(id).stage, 'build');
+  } finally { r.cleanup(); }
+});
+
+test('re-route: the gate adds the surfaces and reviewers the diff touches, and earlier rounds stay complete (#56)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Write notes');
+    specDone(r, id);
+    const stages = r.state(id).plan.stages;
+    r.commit(id, 'notes.md', 'notes\n');
+    r.commit(id, 'BROKEN', 'x\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    let s = r.state(id);
+    assert.deepEqual([s.surfaces, s.reroutes, s.reviewers.map((x) => x.name), s.plan.stages], [['logic'], undefined, ['code', 'qa'], stages]);
+    assert.doesNotMatch(jobText(r, id, 'gate-1.md'), /## Re-route/);
+
+    const wt = s.worktree;
+    execFileSync('git', ['rm', '-q', 'BROKEN'], { cwd: wt });
+    execFileSync('git', ['commit', '-q', '-m', 'fix'], { cwd: wt });
+    const gate1 = r.job('gate', id).out;
+    assert.match(gate1, /Gate PASSED\./);
+    assert.doesNotMatch(gate1, /Re-routed/);
+    s = r.state(id);
+    assert.ok(jobText(r, id, 'gate-1.md').includes('\n## Re-route\n\nSurface added: docs (notes.md).\nNo reviewer added: no reviewer is routed from docs.\n\n## Review panel\n'));
+    assert.deepEqual([s.surfaces, s.reviewers.map((x) => x.name), s.plan.stages], [['logic', 'docs'], ['code', 'qa'], stages]);
+    assert.deepEqual(s.reroutes.map(({ at, ...rest }) => rest), [{ round: 1, gated: s.lastGate.head, surfaces: [{ name: 'docs', paths: ['notes.md'] }], reviewers: [] }]);
+    const gate1File = jobText(r, id, 'gate-1.md');
+
+    r.jobFile(id, 'review-1-code.md', review('fail', 'say more'));
+    r.job('verdict', id, 'code', 'fail', '--summary', 'needs work');
+    r.jobFile(id, 'review-1-qa.md', review('pass', 'ok'));
+    r.job('verdict', id, 'qa', 'pass', '--summary', 'ok');
+    assert.deepEqual([r.state(id).stage, r.state(id).round], ['build', 2]);
+
+    r.commit(id, 'package.json', '{"name":"demo"}\n');
+    const gate2 = r.job('gate', id).out;
+    assert.ok(gate2.includes('Gate PASSED. Re-routed: added security.'), gate2);
+    assert.match(gate2, /"factory-reviewer-security" \(model [^)]+, whole diff\)/);
+    s = r.state(id);
+    const text = jobText(r, id, 'gate-2.md');
+    assert.ok(text.includes('\n## Re-route\n\nSurface added: deps (package.json).\nReviewer added: security, because of deps.\n\n## Review panel\n'), text);
+    assert.ok(text.includes('Reviewers: code, qa, security.'), text);
+    assert.ok(text.includes('\nRange for security: whole diff, main...HEAD (first-review).'), text);
+    assert.deepEqual([s.surfaces, s.reviewers.map((x) => x.name)], [['logic', 'docs', 'deps'], ['code', 'qa', 'security']]);
+    const model = s.reviewers[2].model;
+    assert.deepEqual(s.reroutes[1], { round: 2, at: s.reroutes[1].at, gated: s.lastGate.head, surfaces: [{ name: 'deps', paths: ['package.json'] }], reviewers: [{ name: 'security', model, because: ['deps'] }] });
+    assert.ok(s.plan.stages.includes('review (code, qa, security)'));
+    const brief = jobText(r, id, 'brief.md');
+    assert.ok(brief.includes('**Touches:** logic, docs, deps'), brief);
+    assert.ok(brief.includes('review (code, qa, security)'), brief);
+
+    assert.deepEqual(s.panels['1'].reviewers, ['code', 'qa'], 'the earlier round keeps its panel');
+    assert.deepEqual(Object.keys(s.verdicts['1']).sort(), ['code', 'qa']);
+    assert.equal(jobText(r, id, 'gate-1.md'), gate1File);
   } finally { r.cleanup(); }
 });
 
