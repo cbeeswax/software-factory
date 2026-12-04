@@ -2,7 +2,7 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, LESSON_AGENTS, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decidePanel, mergeConfig, missingBoundaryProbes, planJob, renderBrief, renderCheck, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import { DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decidePanel, mergeConfig, missingBoundaryProbes, parseGrill, planJob, renderBrief, renderCheck, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 import { tail } from '../factory/lib/checks.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
@@ -28,6 +28,8 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     for (const p of evidence) signals.push({ probe: 'evidence', outcome: 'block', rule: p.rule });
     // A fixture without a gate record is about something else, so its gate counts as one that ran checks.
     const job = { id: 'bench', title: 'bench', ...fixture.job, lastGate: fixture.gate ?? { none: false, checks: [] }, plan: { autoMerge: true } };
+    // The spec check's auto-answer: each reason the factory would not accept the recommendations itself.
+    if (fixture.grill !== undefined) for (const h of afterGrill(job, 'ask', cfg, parseGrill(fixture.grill), [], fixture.files ?? files).held ?? []) signals.push({ probe: 'grill', outcome: 'human', rule: 'auto-answer-held' });
     for (const r of decideApproval({ job, recommendation: 'merge', files }, cfg).reasons) signals.push({ probe: 'approval', outcome: 'human', rule: approvalRule(r) });
     if (fixture.base) {
       const d = decideBaseCheck(fixture.base, { round: 1, ...job }, cfg);

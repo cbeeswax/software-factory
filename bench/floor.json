@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 19,
+  "detected": 24,
   "falsePositivesMax": 1,
   "replayFindingsMax": 4,
   "byClass": {
@@ -12,8 +12,9 @@
     "stale-base": { "detected": 6 },
     "stub": { "detected": 0 },
     "unforeseen-surface": { "detected": 1 },
+    "unasked-question": { "detected": 4 },
     "unlocked-dependency": { "detected": 0 },
-    "unprobed-rule": { "detected": 3 },
+    "unprobed-rule": { "detected": 4 },
     "unproven-claim": { "detected": 4 }
   }
 }

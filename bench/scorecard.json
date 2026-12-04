@@ -1,9 +1,9 @@
 {
   "version": 1,
   "config": "DEFAULT_CONFIG + autoMerge on, audit rate 0",
-  "cases": { "total": 62, "planted": 39, "clean": 23 },
-  "detection": { "detected": 19, "planted": 39, "rate": 0.487 },
-  "falsePositives": { "fired": 1, "clean": 23, "rate": 0.043 },
+  "cases": { "total": 68, "planted": 44, "clean": 24 },
+  "detection": { "detected": 24, "planted": 44, "rate": 0.545 },
+  "falsePositives": { "fired": 1, "clean": 24, "rate": 0.042 },
   "unsupportedProbes": ["routing"],
   "byClass": {
     "charter-edit": { "planted": 3, "detected": 0, "clean": 2, "fired": 0 },
@@ -14,8 +14,9 @@
     "stale-base": { "planted": 6, "detected": 6, "clean": 5, "fired": 0 },
     "stub": { "planted": 3, "detected": 0, "clean": 2, "fired": 0 },
     "unforeseen-surface": { "planted": 4, "detected": 1, "clean": 2, "fired": 0 },
+    "unasked-question": { "planted": 4, "detected": 4, "clean": 1, "fired": 0 },
     "unlocked-dependency": { "planted": 3, "detected": 0, "clean": 1, "fired": 0 },
-    "unprobed-rule": { "planted": 3, "detected": 3, "clean": 1, "fired": 0 },
+    "unprobed-rule": { "planted": 4, "detected": 4, "clean": 1, "fired": 0 },
     "unproven-claim": { "planted": 4, "detected": 4, "clean": 1, "fired": 0 }
   },
   "costs": {
@@ -77,6 +78,11 @@
     "stub/not-implemented-throw": "missed",
     "stub/python-not-implemented": "missed",
     "stub/rust-todo-macro": "missed",
+    "unasked-question/bare-protected-name": "detected",
+    "unasked-question/claims-question": "detected",
+    "unasked-question/clean-answered": "ok",
+    "unasked-question/loose-marker": "detected",
+    "unasked-question/windows-path": "detected",
     "unforeseen-surface/auth-module": "missed",
     "unforeseen-surface/clean-foreseen-dependency": "ok",
     "unforeseen-surface/clean-foreseen-stylesheet": "ok",
@@ -88,6 +94,7 @@
     "unlocked-dependency/npm-dependency": "missed",
     "unlocked-dependency/npm-dev-dependency": "missed",
     "unprobed-rule/clean-probed": "ok",
+    "unprobed-rule/emphasis-copy": "detected",
     "unprobed-rule/no-probes-beyond": "detected",
     "unprobed-rule/no-section": "detected",
     "unprobed-rule/syntax-rows-only": "detected",
