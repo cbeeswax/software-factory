@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import {
   AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkSpecCriteria, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, decideHeadPin, decideHostMerge, jobRules, combineRuleSets, globToRegExp, mergeConfig, needsPlanReview,
   parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
-  ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, charterFiles, charterGlobs,
+  ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute,
 } from '../factory/lib/core.mjs';
 
@@ -2074,6 +2074,98 @@ test('charter: the stage agents are told to read it and the README documents it'
   const readme = read('README.md');
   assert.ok(readme.split(/\r?\n/).includes('### Product charter'));
   assert.ok(readme.includes('designmd diff'));
+});
+
+// Role briefs (#11): each stage reads only its own skills and the lessons for it and for everyone.
+const roleLesson = (id, agents, seen = 1) => ({ id, text: `Lesson ${id} text.`, agents, types: [], surfaces: [], seen, updatedAt: '2026-01-01T00:00:00.000Z' });
+const ROLE_LABEL = { intake: 'Intake', design: 'Design', spec: 'Spec writer', grill: 'Spec check', builder: 'Builder', reviewers: 'Reviewers' };
+const between = (text, from, to) => text.split(from)[1].split(to)[0];
+
+test('role brief: the roles are the lesson agents but all and approver', () => {
+  assert.deepEqual(BRIEF_ROLES, ['intake', 'design', 'spec', 'grill', 'builder', 'reviewers']);
+  assert.ok(BRIEF_ROLES.every((r) => LESSON_AGENTS.includes(r)));
+});
+
+test('role brief: no role, or null, gives the full brief', () => {
+  for (const job of [briefJob, bareJob]) assert.equal(renderBrief(job, [briefLesson], cfg, ['PRODUCT.md'], null), renderBrief(job, [briefLesson], cfg, ['PRODUCT.md']));
+});
+
+test('role brief: it names its reader and keeps the facts, the approach and the charter', () => {
+  const charter = ['PRODUCT.md'];
+  const full = renderBrief(briefJob, [briefLesson], cfg, charter);
+  for (const role of BRIEF_ROLES) {
+    const mine = renderBrief(briefJob, [briefLesson], cfg, charter, role);
+    assert.deepEqual(mine.split('\n').slice(0, 6), [...full.split('\n').slice(0, 4), `This copy is for the ${ROLE_LABEL[role]}: only that stage's skills and the lessons for it and for everyone. The full brief is \`brief.md\`.`, '']);
+    assert.equal(between(mine, '- **Kind of job:**', '## Lessons'), between(full, '- **Kind of job:**', '## Lessons').replace(/## Skills that fit this job[\s\S]*?\n\n(?=## Product charter)/, role === 'builder' ? '$&' : ''));
+    assert.equal(between(mine, '## Product charter', '## Lessons'), between(full, '## Product charter', '## Lessons'));
+    const bare = renderBrief(bareJob, [], cfg, [], role);
+    assert.ok(bare.includes('This job has not been through intake yet.'));
+    assert.doesNotMatch(bare, /Kind of job|Skills that fit/);
+  }
+});
+
+test('role brief: only the reader\'s own skills, and no section when it has none', () => {
+  const job = { ...briefJob, plan: { ...briefJob.plan, skills: { design: ['codebase-design'], spec: ['spec-driven-development'], builder: ['tdd'], qa: ['review-testing'], grill: [] } } };
+  const skills = (role) => between(renderBrief(job, [], cfg, [], role), 'in addition to the ones in your own instructions.\n\n', '\n\n');
+  assert.equal(skills('builder'), '- **builder:** `tdd`');
+  assert.equal(skills('design'), '- **design:** `codebase-design`');
+  for (const role of ['intake', 'grill', 'reviewers']) assert.doesNotMatch(renderBrief(job, [], cfg, [], role), /Skills that fit|qa|tdd|codebase-design|spec-driven/);
+});
+
+test('role brief: a reviewer reads no other stage\'s skills or lessons', () => {
+  const job = { ...briefJob, plan: { ...briefJob.plan, skills: { design: ['codebase-design'], spec: ['spec-driven-development'], builder: ['tdd'] } } };
+  const lessons = [roleLesson('L1', ['builder']), roleLesson('L2', ['spec']), roleLesson('L3', ['spec', 'builder']), roleLesson('L4', ['all']), roleLesson('L5', ['reviewers'])];
+  const reviewers = renderBrief(job, lessons, cfg, ['PRODUCT.md'], 'reviewers');
+  for (const gone of [/codebase-design|spec-driven|tdd/, /\*\*Builder\*\*|\*\*Spec writer\*\*/, /Lesson L[123] text/]) assert.doesNotMatch(reviewers, gone);
+  for (const kept of ['**Everyone**\n- Lesson L4 text. [L4]', '**Reviewers**\n- Lesson L5 text. [L5]', '**Kind of job:** feature', '**Risk:** low', '**Pipeline:** build → gate', 'Build it small.', '- `PRODUCT.md`']) assert.ok(reviewers.includes(kept), kept);
+  assert.ok(reviewers.indexOf('**Everyone**') < reviewers.indexOf('**Reviewers**'));
+  const builder = renderBrief(job, lessons, cfg, [], 'builder');
+  assert.equal(builder.split('Lesson L3 text.').length, 2);
+  assert.ok(builder.includes('**Builder**\n- Lesson L1 text. [L1]\n- Lesson L3 text. [L3]'));
+  assert.doesNotMatch(builder, /\*\*Spec writer\*\*/);
+  assert.match(renderBrief(job, [lessons[3]], cfg, [], 'intake'), /\*\*Everyone\*\*/);
+  assert.match(renderBrief(job, [lessons[0]], cfg, [], 'intake'), /None recorded yet that apply here\.\n$/);
+});
+
+test('role brief: a lesson for all reaches every brief, one for grill only the grill brief', () => {
+  const lessons = [roleLesson('L1', ['all']), roleLesson('L2', ['grill'])];
+  assert.match(renderBrief(briefJob, lessons, cfg), /Lesson L1 text/);
+  for (const role of BRIEF_ROLES) {
+    const brief = renderBrief(briefJob, lessons, cfg, [], role);
+    assert.match(brief, /Lesson L1 text/);
+    assert.equal(/Lesson L2 text/.test(brief), role === 'grill', role);
+  }
+});
+
+test('role brief: lessons are cut to the reader before the cap', () => {
+  assert.equal(cfg.memory.maxLessonsInBrief, 12);
+  const lessons = [...Array.from({ length: 13 }, (_, i) => roleLesson(`B${i}`, ['builder'], 9)), roleLesson('G1', ['grill']), roleLesson('G2', ['grill'])];
+  const grill = renderBrief(briefJob, lessons, cfg, [], 'grill');
+  assert.ok(grill.includes('**Spec check**\n- Lesson G1 text. [G1]\n- Lesson G2 text. [G2]'), grill);
+  assert.doesNotMatch(renderBrief(briefJob, lessons, cfg), /Lesson G\d/);
+});
+
+test('role brief: any reader outside BRIEF_ROLES is refused', () => {
+  for (const role of ['approver', 'all', '', 'Builder', 'reviewer', '__proto__', true]) {
+    assert.throws(() => renderBrief(briefJob, [], cfg, [], role), (e) => e instanceof Error && e.message.includes(String(role)) && e.message.includes(BRIEF_ROLES.join(', ')), String(role));
+  }
+  assert.equal(renderBrief(briefJob, [], cfg, [], undefined), renderBrief(briefJob, [], cfg));
+});
+
+test('role brief: renderBriefs names every brief file a job folder holds', () => {
+  const lessons = [briefLesson, roleLesson('L2', ['all'])];
+  const files = renderBriefs(briefJob, lessons, cfg, ['PRODUCT.md']);
+  assert.deepEqual(Object.keys(files), ['brief.md', 'brief-intake.md', 'brief-design.md', 'brief-spec.md', 'brief-grill.md', 'brief-builder.md', 'brief-reviewers.md']);
+  assert.equal(Object.getPrototypeOf(files), Object.prototype);
+  assert.equal(files['brief.md'], renderBrief(briefJob, lessons, cfg, ['PRODUCT.md']));
+  for (const role of BRIEF_ROLES) assert.equal(files[`brief-${role}.md`], renderBrief(briefJob, lessons, cfg, ['PRODUCT.md'], role));
+  assert.deepEqual(renderBriefs(briefJob, lessons, cfg, ['PRODUCT.md']), files);
+});
+
+test('role brief: LESSONS.md still groups every label', () => {
+  const lessons = [roleLesson('L1', ['spec', 'builder']), roleLesson('L2', ['approver'])];
+  const all = between(renderLessons(lessons, cfg), '## All lessons\n\n', '\u0000');
+  assert.equal(all, '**Spec writer**\n- Lesson L1 text. [L1]\n\n**Builder**\n- Lesson L1 text. [L1]\n\n**Approver**\n- Lesson L2 text. [L2]\n');
 });
 
 // Re-routing at the gate (#56): the diff's paths map to surfaces, and the surfaces and reviewers intake missed are added.

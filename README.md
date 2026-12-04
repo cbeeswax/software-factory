@@ -93,7 +93,7 @@ The factory keeps a record of its own mistakes and feeds them back into later jo
 1. **Every failure is recorded as it happens.** A failed gate, a failed review, a gap the spec check found, a correction or answer from a human: the job script writes each one into the job's record. No agent has to remember to report it.
 2. **A job that made mistakes is not finished until it has been learned from.** After it merges or is rejected, the retro agent reads what went wrong, finds the cause, and decides for each mistake whether it is a one-off, something new worth remembering, or something the factory already knew and did anyway.
 3. **Lessons are stored in the repository.** `factory/memory/lessons.json` holds them, each tagged with the agents it is for and the kinds of job and areas of code it applies to. `factory/LESSONS.md` is the readable view. Commit both and the whole team's factory shares one memory.
-4. **The next job is briefed with the lessons that apply to it.** A lesson about migrations reaches the builder of the next job that touches data, and does not clutter a CSS change. The most-repeated lessons come first.
+4. **The next job is briefed with the lessons that apply to it.** A lesson about migrations reaches the builder of the next job that touches data, and does not clutter a CSS change. Each stage gets its own copy of the brief with only its skills and the lessons for it and for everyone, so a reviewer never reads the builder's lessons; the approver and decompose read the full brief. `plan.skills` keys that are not stage names appear only in the full brief. The most-repeated lessons come first.
 5. **A lesson that keeps recurring becomes a rule.** When the same mistake happens three times despite the lesson, the factory flags it: advice has failed, and it should be enforced by a check in the gate. `/factory retro` writes those proposals for you to review.
 
 You can teach it directly too: `/factory lessons` lists what it knows, and `node factory/bin/job.mjs lesson add --text "..." --agents builder` adds one.
@@ -248,7 +248,7 @@ Everything is in `factory/factory.config.json`.
 | `routing` | see `core.mjs` | Which reviewers run for which risk levels, kinds of job and areas of code. |
 | `surfacePaths` | see `core.mjs` | Globs per surface (`deps`, `data`, `auth`, `infra`, `ui`, `docs`), case ignored. When the diff touches a surface intake did not flag, the gate adds it and the reviewers it routes, and says so under `## Re-route` in the gate file. A project's list replaces the default for that surface. |
 | `charter` | `PRODUCT.md`, `DESIGN.md`, `CONSTRAINTS.md`, `GLOSSARY.md`, `CONTEXT.md`, `docs/adr/**` | Root files that form the [product charter](#product-charter), case ignored. `[]` turns it off. |
-| `memory.maxLessonsInBrief` | `12` | How many lessons a job brief carries. |
+| `memory.maxLessonsInBrief` | `12` | How many lessons each brief carries, after keeping only its reader's. |
 | `memory.promoteAfter` | `3` | Recurrences after which a lesson is flagged to become a check. |
 | `skills.autoInstall` | `true` | Install missing agent skills automatically. |
 | `skills.sources` | see file | Which skills the factory expects, and the repository each comes from. |

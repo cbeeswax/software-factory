@@ -13,7 +13,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 
 ## Inputs
 
-- `<job dir>/brief.md`: the kind of job this is, how to approach it, the skills that fit, and lessons from earlier jobs. Read it first.
+- `<job dir>/brief-design.md`: the kind of job this is, how to approach it, the skills that fit, and lessons from earlier jobs. Read it first.
 - `<job dir>/issue.md` and `<job dir>/intake.md`. The intake scope is binding.
 - `<job dir>/feedback-*.md`: human feedback on an earlier design, if this job was sent back.
 - The worktree. Read the code this change will live in, and the code that calls it.

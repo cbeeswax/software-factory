@@ -2,7 +2,7 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, changedPaths, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decideHeadPin, decidePanel, decideReroute, decideReviewRanges, mergeConfig, missingBoundaryProbes, parseGrill, planJob, renderBrief, renderCheck, route, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import { BRIEF_ROLES, DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, changedPaths, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decideHeadPin, decidePanel, decideReroute, decideReviewRanges, mergeConfig, missingBoundaryProbes, parseGrill, planJob, renderBrief, renderCheck, route, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 import { tail } from '../factory/lib/checks.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
@@ -62,9 +62,9 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
   return { signals, unsupported: [...UNSUPPORTED] };
 }
 
-/** The brief an agent in `role` reads. Today every role gets the same one. */
+/** The brief an agent in `role` reads: its own role brief, or the full brief for the approver, which judges the whole job. */
 export function briefFor(job, lessons, role, cfg = BENCH_CONFIG) {
-  return renderBrief({ ...job, plan: planJob(job, cfg) }, lessons, cfg);
+  return renderBrief({ ...job, plan: planJob(job, cfg) }, lessons, cfg, [], BRIEF_ROLES.includes(role) ? role : null);
 }
 
 /** What a round-2 reviewer is told to read: the delta when it reviewed round 1 on a linear history, else the whole diff. */
