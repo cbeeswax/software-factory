@@ -180,7 +180,6 @@ export function matchesAny(path, globs = []) {
 }
 
 const isPlain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
-
 /** Is `v` a value slop setting `key` can take? */
 function slopValue(key, v) {
   if (key === 'mode') return v === 'fail' || v === 'warn';
@@ -188,12 +187,7 @@ function slopValue(key, v) {
   return Array.isArray(v) && v.every((x) => typeof x === 'string');
 }
 
-/**
- * The rules a job's own branch config (factory/factory.config.json in its worktree) adds at the gate: `checks`
- * and `slop` only, on top of main's, which always run too. Every other key waits for the merge, so a job cannot
- * lower its own bar. raw: the parsed file, null when absent. mainChecks: main's resolved checks, for dedup.
- * A file in any other shape is an `error` naming the field, and adds nothing. Never throws.
- */
+/** What a job's own branch config adds at the gate: `checks` and `slop` only, on top of main's, so a job cannot lower its own bar. raw: the parsed file, or null. mainChecks: main's resolved checks. Any other shape is an `error`; never throws. */
 export function jobRules(mainCfg, raw, mainChecks) {
   const none = { checks: [], slop: null, error: null };
   const invalid = (error) => ({ ...none, error });
@@ -340,19 +334,11 @@ export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAUL
 
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** A commit id as git or the host prints it, trimmed and lower-cased; null when it is not one. */
-const readSha = (x) => {
-  const s = typeof x === 'string' ? x.trim().toLowerCase() : null;
-  return s !== null && SHA.test(s) ? s : null;
-};
+const readSha = (x) => (typeof x === 'string' && SHA.test(x.trim().toLowerCase()) ? x.trim().toLowerCase() : null);
 const hostEnum = (x) => (typeof x === 'string' ? x.trim().toUpperCase() : '');
-
 const SEND_BACK = 'Send it back with feedback, or reject it.';
 
-/**
- * Is the branch still at the commit the gate and every reviewer passed (the pinned head, job.lastGate.head)?
- * local: the branch's head. remote: the pull request's fetched head, or null on the local path.
- * keepsPinned: true only when the moved head descends from the pinned one. A moved head re-gates as a new round.
- */
+/** Is the branch still at the pinned head (job.lastGate.head, what the gate and every reviewer passed)? remote: the fetched pull request head, or null locally. keepsPinned: the moved head descends from the pinned one. A move re-gates as a new round. */
 export function decideHeadPin({ pinned, local, remote = null, keepsPinned = null }, job, cfg = DEFAULT_CONFIG) {
   const [P, L, R] = [readSha(pinned), readSha(local), readSha(remote)];
   const hasRemote = remote !== null && remote !== undefined;
@@ -372,16 +358,12 @@ export function decideHeadPin({ pinned, local, remote = null, keepsPinned = null
 
 /** What a person does about each host wait. host-queued and host-refused are made by job.mjs after `gh pr merge`. */
 export const HOST_NEXT_STEP = {
-  'host-closed': 'Reopen the pull request, then approve-human to retry; or reject.',
-  'host-draft': 'Mark it ready for review, then approve-human to retry.',
-  'host-conflict': 'Send it back: feedback <id> "merge the base".',
+  'host-closed': 'Reopen the pull request, then approve-human to retry; or reject.', 'host-draft': 'Mark it ready for review, then approve-human to retry.',
+  'host-conflict': 'Send it back: feedback <id> "merge the base".', 'host-blocked': 'Clear what blocks it, then approve-human to retry.',
   'host-behind': 'approve-human to retry (the base check merges the base), or update the branch on the host.',
-  'host-blocked': 'Clear what blocks it, then approve-human to retry.',
-  'host-unreadable': 'Check the pull request on the host, then approve-human to retry.',
-  'host-queued': "Wait for the host's merge queue, then approve-human to record it.",
+  'host-unreadable': 'Check the pull request on the host, then approve-human to retry.', 'host-queued': "Wait for the host's merge queue, then approve-human to record it.",
   'host-refused': 'Check the pull request on the host, then approve-human to retry; or reject.',
 };
-
 const GREEN_CONCLUSIONS = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
 
 /** What stops the host merging a BLOCKED pull request, as far as its view says. Never empty. */
@@ -396,10 +378,7 @@ function hostBlockers(view) {
   return blockers.length ? blockers : ['a ruleset or another branch rule'];
 }
 
-/**
- * Will the host merge the pinned head? view: `gh pr view`'s parsed JSON, or null when it could not be read.
- * when: 'approve' (before approval) or 'merge' (right before merging). A wait names its rule and the next step.
- */
+/** Will the host merge the pinned head? view: `gh pr view`'s parsed JSON, or null. when: 'approve' or 'merge'. */
 export function decideHostMerge(view, pinned, when) {
   if (view === null || view === undefined) return { next: 'merge', note: 'the host could not be read' };
   const wait = (rule, reason, blockers = []) => ({ next: 'wait', rule, reason, nextStep: HOST_NEXT_STEP[rule], blockers });
@@ -413,14 +392,10 @@ export function decideHostMerge(view, pinned, when) {
   const status = hostEnum(view.mergeStateStatus);
   if (status === 'DRAFT') return wait('host-draft', 'The pull request is a draft.');
   if (hostEnum(view.mergeable) === 'CONFLICTING' || status === 'DIRTY') return wait('host-conflict', 'The pull request conflicts with its base on the host.');
-  if (status === 'BEHIND') {
-    if (when === 'approve') return { next: 'merge', note: 'the base check will bring the branch up to date' };
-    return wait('host-behind', 'The host requires the branch to be up to date with its base, and it is behind.');
-  }
-  if (status === 'BLOCKED') {
-    const blockers = hostBlockers(view);
-    return wait('host-blocked', `The host blocks the merge: ${blockers.join(', ')}.`, blockers);
-  }
+  if (status === 'BEHIND' && when === 'approve') return { next: 'merge', note: 'the base check will bring the branch up to date' };
+  if (status === 'BEHIND') return wait('host-behind', 'The host requires the branch to be up to date with its base, and it is behind.');
+  const blockers = status === 'BLOCKED' ? hostBlockers(view) : null;
+  if (blockers) return wait('host-blocked', `The host blocks the merge: ${blockers.join(', ')}.`, blockers);
   if (status === 'UNSTABLE') return { next: 'merge', note: 'checks that are not required are failing' };
   if (status === 'UNKNOWN') return { next: 'merge', note: 'the host has not worked out mergeability yet' };
   return { next: 'merge' };

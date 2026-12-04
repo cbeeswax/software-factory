@@ -497,19 +497,18 @@ function runGate(job, file, title, { intro = '', base } = {}) {
 
   let checks = { results: [], pass: true, none: false };
   let ownChecks = { results: [], pass: true };
-  const failures = (results) => {
-    for (const r of results.filter((x) => !x.pass)) sections.push(`### Output of \`${r.cmd}\`\n\n\`\`\`\n${tail(r.out)}\n\`\`\``);
-  };
   if (!problems.length) {
     checks = runChecks(wt, cfg);
     if (checks.none) sections.push('## Checks\n\nWARNING: no checks are configured and none were detected. Add `checks` to factory/factory.config.json.');
     else sections.push(`## Checks\n\n${checks.results.map(renderCheck).join('\n')}`);
-    for (const r of checks.results.filter((x) => !x.pass)) problems.push(`Check \`${r.cmd}\` failed with exit code ${r.code}.`);
-    failures(checks.results);
+    for (const r of checks.results.filter((x) => !x.pass)) {
+      problems.push(`Check \`${r.cmd}\` failed with exit code ${r.code}.`);
+      sections.push(`### Output of \`${r.cmd}\`\n\n\`\`\`\n${tail(r.out)}\n\`\`\``);
+    }
     if (own.checks.length) {
       ownChecks = runChecks(wt, cfg, { set: 'job', checks: own.checks });
       sections.push(`## Checks (this job's config)\n\n${ownChecks.results.map(renderCheck).join('\n')}`);
-      failures(ownChecks.results);
+      for (const r of ownChecks.results.filter((x) => !x.pass)) sections.push(`### Output of \`${r.cmd}\`\n\n\`\`\`\n${tail(r.out)}\n\`\`\``);
     }
   }
   const ownScanBlocking = ownFindings.some((f) => f.blocking);
@@ -755,7 +754,6 @@ commands.verdict = ({ _, flags }) => {
 };
 
 const short = (sha) => String(sha).slice(0, 7);
-const SEND_BACK = 'Send it back with feedback, or reject it.';
 
 /** git merge-base --is-ancestor: exit 0 true, 1 false, anything else null. */
 function isAncestor(a, b) {
@@ -763,77 +761,66 @@ function isAncestor(a, b) {
   return r.code === 0 ? true : r.code === 1 ? false : null;
 }
 
-/** The pull request as the host sees it, or null with no pull request, GitHub off, or an answer that is not JSON. */
+/** The pull request as the host sees it; null with no pull request, GitHub off, or an answer that is not JSON. */
 function hostFacts(job) {
-  if (!job.pr || !GH_ENABLED) return null;
-  const r = ghTry(['pr', 'view', String(job.pr.number), '--json', 'state,headRefOid,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup']);
-  if (!r.ok) return null;
-  try { return JSON.parse(r.out); } catch { return null; }
+  const r = job.pr && GH_ENABLED ? ghTry(['pr', 'view', String(job.pr.number), '--json', 'state,headRefOid,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup']) : { ok: false };
+  try { return r.ok ? JSON.parse(r.out) : null; } catch { return null; }
 }
 
 /** The remote branch's head, fetched into its tracking ref only (never the job's branch); '' when it cannot be read. */
 function remoteHead(job) {
   const ref = `refs/remotes/origin/${job.branch}`;
-  if (!gitTry(['fetch', 'origin', `+refs/heads/${job.branch}:${ref}`]).ok) return '';
-  const r = gitTry(['rev-parse', '--verify', `${ref}^{commit}`]);
+  const r = gitTry(['fetch', 'origin', `+refs/heads/${job.branch}:${ref}`]).ok ? gitTry(['rev-parse', '--verify', `${ref}^{commit}`]) : { ok: false };
   return r.ok ? r.out : '';
 }
 
-/** decideHeadPin with the remote branch's real head, read when the host's view shows another commit. */
+/** decideHeadPin with the remote branch's real head, read when the host shows a commit other than the pinned one. */
 function pinRemote(job, remote = remoteHead(job)) {
   const pinned = job.lastGate?.head ?? null;
   const l = gitTry(['rev-parse', '--verify', `${job.branch}^{commit}`]);
-  const local = l.ok ? l.out : '';
-  const moved = remote && remote !== pinned ? remote : local;
-  return decideHeadPin({ pinned, local, remote, keepsPinned: pinned && moved ? isAncestor(pinned, moved) : null }, job, cfg);
+  const moved = remote && remote !== pinned ? remote : l.ok ? l.out : '';
+  return decideHeadPin({ pinned, local: l.ok ? l.out : '', remote, keepsPinned: pinned && moved ? isAncestor(pinned, moved) : null }, job, cfg);
 }
 
-/**
- * The branch moved after review and descends from the reviewed head: fast-forward the worktree to it and send it
- * through the gate as a new round. Throws before changing anything when the worktree cannot be fast-forwarded.
- */
+/** In tryMerge: when the host shows another head and the fetched remote confirms it moved, act on it (a headline). */
+function hostMoved(job, h) {
+  const d = h.next === 'head-moved' ? pinRemote(job) : null;
+  return d && d.next !== 'merge' ? moveHead(job, d, true) : null;
+}
+
+/** The branch moved after review and descends from the reviewed head: fast-forward the worktree to it and gate it as a new round, with the last build note carried forward. Throws before changing anything when that cannot be done. */
 function reGate(job, d) {
-  const wt = job.worktree;
-  const reviewed = job.lastGate.head;
+  const [wt, reviewed, from] = [job.worktree, job.lastGate.head, job.round];
   const dirty = git(['status', '--porcelain'], wt);
   const ff = dirty ? { ok: false, err: `uncommitted changes:\n${dirty}` } : git(['rev-parse', 'HEAD'], wt) === d.sha ? { ok: true } : gitTry(['merge', '--ff-only', d.sha], wt);
   if (!ff.ok) throw new Error(`Could not fast-forward the worktree to ${short(d.sha)}: ${tail(ff.err, 20)}`);
-  const dir = jobDir(job.id);
-  const note = existsSync(join(dir, `build-${job.round}.md`)) ? readFileSync(join(dir, `build-${job.round}.md`), 'utf8').trimEnd() : `# Build, round ${d.round}`;
+  const note = join(jobDir(job.id), `build-${from}.md`);
   const shas = `Reviewed head: ${reviewed}.\nNew head: ${d.sha}.`;
-  writeJobFile(job, `build-${d.round}.md`, `${note}\n\n## Carried forward\n\nCopied by the factory from round ${job.round}: nobody rebuilt, the branch moved after review. Every citation is checked again against the new head.\n\n${shas}`);
-  writeJobFile(job, `merge-${job.round}.md`, `# Merge, round ${job.round}: re-gate\n\n${d.reason}\n\n${shas}`);
-  job.reopened = { round: d.round, rule: 'head-moved', reviewedHead: reviewed };
-  job.round = d.round;
+  writeJobFile(job, `build-${d.round}.md`, `${existsSync(note) ? readFileSync(note, 'utf8').trimEnd() : `# Build, round ${d.round}`}\n\n## Carried forward\n\nCopied by the factory from round ${from}: nobody rebuilt, the branch moved after review. Every citation is checked again against the new head.\n\n${shas}`);
+  writeJobFile(job, `merge-${from}.md`, `# Merge, round ${from}: re-gate\n\n${d.reason}\n\n${shas}`);
+  Object.assign(job, { reopened: { round: d.round, rule: 'head-moved', reviewedHead: reviewed }, round: d.round, blockedReason: null, waitingFor: null });
   delete job.hostCheck;
-  job.blockedReason = null;
-  job.waitingFor = null;
   transition(job, 'gate', `head moved: ${short(reviewed)} → ${short(d.sha)}, re-gating`);
   comment(job, `the branch moved after review (${short(reviewed)} → ${short(d.sha)}). Round ${job.round} goes through the gate and the full review again.`);
   return `The branch moved after review. Round ${job.round} goes through the gate again.`;
 }
 
-/**
- * Acts on a decideHeadPin outcome other than merge: re-gate, or wait for a person. Only a wait inside tryMerge
- * keeps prevStage 'approve', so approve-human retries it; on the verdict path the job never reached approve.
- */
+/** Acts on a decideHeadPin outcome other than merge: re-gate, or wait for a person. Only a wait inside tryMerge keeps prevStage 'approve', so approve-human retries it; on the verdict path the job never reached approve. */
 function moveHead(job, d, inMerge, prefix = '') {
-  let headline = 'The branch moved after review, and a person must decide.';
   try {
     if (d.next === 'gate') return reGate(job, d);
     blockJob(job, `${prefix}${d.reason}`, 'approval');
   } catch (e) {
-    blockJob(job, `Re-gate failed: ${e.message} ${SEND_BACK}`, 'approval');
-    headline = 'Re-gate failed.';
+    blockJob(job, `Re-gate failed: ${e.message} Send it back with feedback, or reject it.`, 'approval');
   }
   if (inMerge) job.prevStage = 'approve';
-  return headline;
+  return 'The branch moved after review, and a person must decide.';
 }
 
 /** The host will not merge yet: wait in 'host', so approve-human retries the merge once the host condition changes. */
-function waitHost(job, h, when = 'merge') {
+function waitHost(job, h) {
   const nextStep = h.nextStep.replace('<id>', job.id);
-  job.hostCheck = { at: new Date().toISOString(), when, next: 'wait', rule: h.rule, reason: h.reason, nextStep, blockers: h.blockers ?? [], note: null };
+  job.hostCheck = { at: new Date().toISOString(), when: 'merge', next: 'wait', rule: h.rule, reason: h.reason, nextStep, blockers: h.blockers ?? [], note: null };
   blockJob(job, `${h.reason} Next: ${nextStep}`, 'host');
   job.prevStage = 'approve';
   return `The host will not merge it yet (${h.rule}).`;
@@ -858,16 +845,9 @@ function doMerge(job, by) {
     const m = ghTry(['pr', 'merge', String(job.pr.number), `--${cfg.approval.mergeMethod}`, '--match-head-commit', pinned]);
     const view = hostFacts(job);
     const h = decideHostMerge(view, pinned, 'merge');
-    if (m.ok) {
-      if (h.merged) return recordMerged(job, by);
-      return waitHost(job, { rule: 'host-queued', reason: `The host queued the merge (state ${view?.state ?? 'unknown'}); it has not merged yet.`, nextStep: HOST_NEXT_STEP['host-queued'] });
-    }
-    if (h.next === 'head-moved') {
-      const d = pinRemote(job);
-      if (d.next !== 'merge') return moveHead(job, d, true);
-    }
-    if (h.next === 'wait') return waitHost(job, h);
-    return waitHost(job, { rule: 'host-refused', reason: tail(m.err, 20), nextStep: HOST_NEXT_STEP['host-refused'] });
+    if (m.ok) return h.merged ? recordMerged(job, by) : waitHost(job, { rule: 'host-queued', reason: `The host queued the merge (state ${view?.state ?? 'unknown'}); it has not merged yet.`, nextStep: HOST_NEXT_STEP['host-queued'] });
+    // Refused: a moved head or a host rule explains it; otherwise the host's own words do.
+    return hostMoved(job, h) ?? waitHost(job, h.next === 'wait' ? h : { rule: 'host-refused', reason: tail(m.err, 20), nextStep: HOST_NEXT_STEP['host-refused'] });
   }
   const current = git(['branch', '--show-current']);
   if (current !== job.base) throw new Error(`The main checkout is on "${current}", not "${job.base}". Switch to ${job.base} and retry.`);
@@ -906,10 +886,7 @@ function recheckBase(job, target, facts) {
   return { d: decideBaseCheck(after, job, cfg), run };
 }
 
-/**
- * Merges only what was checked and reviewed: the pinned head, after the base check (see decideBaseCheck) and, with a
- * pull request, the host's own read (see decideHostMerge). A moved head re-gates; a host that will refuse waits.
- */
+/** Merges only what was checked and reviewed: the pinned head, after the base check (see decideBaseCheck) and, with a pull request, the host's own read (see decideHostMerge). A moved head re-gates; a host that will refuse waits. */
 function tryMerge(job, by) {
   try {
     const hosted = Boolean(job.pr && GH_ENABLED);
@@ -918,8 +895,8 @@ function tryMerge(job, by) {
       // Read first: a queued merge that has landed is recorded, and a moved remote head is decided before the base check.
       const h = decideHostMerge(view, job.lastGate?.head, 'merge');
       if (h.merged) return report(job, recordMerged(job, by));
-      const d = h.next === 'head-moved' ? pinRemote(job) : null;
-      if (d && d.next !== 'merge') return report(job, moveHead(job, d, true));
+      const moved = hostMoved(job, h);
+      if (moved) return report(job, moved);
     }
     const { target, facts } = baseFacts(job);
     let d = decideBaseCheck(facts, job, cfg);
@@ -946,9 +923,8 @@ function tryMerge(job, by) {
     }
     if (hosted) {
       const h = decideHostMerge(view, job.lastGate.head, 'merge');
-      const p = h.next === 'head-moved' ? pinRemote(job) : null;
-      if (p && p.next !== 'merge') return report(job, moveHead(job, p, true));
-      if (h.next === 'wait') return report(job, waitHost(job, h));
+      const stop = hostMoved(job, h) ?? (h.next === 'wait' ? waitHost(job, h) : null);
+      if (stop) return report(job, stop);
     }
     return report(job, doMerge(job, by));
   } catch (e) {

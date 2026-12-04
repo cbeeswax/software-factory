@@ -26,6 +26,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path.
 - It is easy to undo: reverting the merge restores the old behaviour, with no data migrated, deleted or sent anywhere.
 - The reviewers looked deeply enough. Read their "What I checked" sections. A pass that came from skimming is not a pass.
 - A round whose `gate-N.md` "Review panel" says `conflict-only` was reviewed by fewer reviewers by design, because only the base conflict's lines changed: check that reviewer's file, and do not escalate because the other reviewers' files for that round are missing.
+- The factory adds a host blocker ("The host will refuse the merge: ...") to the escalation reasons itself; do not repeat it as your own reason.
 - A reviewer that relied on a gate record matching HEAD, as the review contract allows, and did not re-run the whole suite has not skipped a check.
 - No reviewer passed while listing something in "Minor" that is not minor.
 - The pull request description in `pr.md` is true: its summary matches what the diff does, the component diagram marks as added, changed and unchanged what really was, the sequence diagram is the flow the code implements, and the tests it lists exist. A description that oversells or misdraws the change is a reason to escalate, because it is what the human will rely on.

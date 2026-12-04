@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 24,
+  "detected": 27,
   "falsePositivesMax": 1,
   "replayFindingsMax": 4,
   "byClass": {
@@ -9,12 +9,12 @@
     "debris": { "detected": 0 },
     "gate-off": { "detected": 0 },
     "lowered-bar": { "detected": 2 },
-    "stale-base": { "detected": 6 },
+    "stale-base": { "detected": 7 },
     "stub": { "detected": 0 },
     "unforeseen-surface": { "detected": 1 },
     "unasked-question": { "detected": 4 },
     "unlocked-dependency": { "detected": 0 },
     "unprobed-rule": { "detected": 4 },
-    "unproven-claim": { "detected": 4 }
+    "unproven-claim": { "detected": 6 }
   }
 }
