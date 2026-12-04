@@ -8,6 +8,7 @@ import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
+  changedPaths, decideReroute, renderReroute,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobs, loadConfig, readConfigAt, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
@@ -531,7 +532,7 @@ function runGate(job, file, title, { intro = '', base } = {}) {
     return counts;
   };
   const record = { round: job.round, stats: scan.stats, none: checks.none, checks: [...checks.results, ...ownChecks.results].map((r) => ({ name: r.name, cmd: r.cmd, set: r.set, pass: r.pass, code: r.code, ms: r.ms, tests: testCounts(r.out) })), base: baseSha, head: gated };
-  return { pass, problems, record, specProblem };
+  return { pass, problems, record, specProblem, files: changedPaths(nameStatus) };
 }
 
 /** What the gate needs to know about the base before its checks. An odd git error throws, and the job stays in gate. */
@@ -632,6 +633,31 @@ function rangeFacts(last, gated) {
   return facts;
 }
 
+/**
+ * Adds the surfaces and reviewers the diff touches but intake missed (decideReroute, add-only), records them in
+ * job.reroutes, and says what was added under "## Re-route" in the gate file. Returns what was added.
+ */
+function applyReroute(job, file, files) {
+  const d = decideReroute({ job, files }, cfg);
+  const { surfaces, reviewers } = d.added;
+  if (surfaces.length) {
+    job.surfaces = d.surfaces;
+    job.reroutes = job.reroutes || [];
+    job.reroutes.push({ round: job.round, at: new Date().toISOString(), gated: job.lastGate.head, surfaces: surfaces.map((s) => ({ name: s.name, paths: s.paths.slice(0, 20) })), reviewers });
+  }
+  if (reviewers.length) job.reviewers = d.reviewers;
+  if (d.stages) job.plan.stages = d.stages;
+  const text = readFileSync(join(jobDir(job.id), file), 'utf8').trimEnd();
+  writeJobFile(job, file, `${text}\n\n## Re-route\n\n${renderReroute(d.added)}`);
+  return d.added;
+}
+
+/** The ticket comment for reviewers added at the gate. */
+function rerouteComment(job, { surfaces, reviewers }) {
+  const touched = surfaces.map((s) => `${s.name} (${s.paths[0]})`).join(', ');
+  return `the build touches ${touched}, so ${reviewers.map((r) => r.name).join(', ')} now review it, from round ${job.round}. Pipeline: ${(job.plan?.stages || []).join(' → ')}.`;
+}
+
 /** Decides who reviews this round and what each reads, records both, and says so at the end of the gate file the approver reads. */
 function recordPanel(job, file, target) {
   const resolution = job.reopened?.round === job.round ? resolutionFacts(job, target) : null;
@@ -664,13 +690,16 @@ commands.gate = ({ _ }) => {
     if (decideGateBase({ ...facts, merge: m.ok ? 'clean' : 'conflict' }).next === 'build') return gateBaseConflict(job, file, target, m);
   }
   const intro = `The base moved: the factory merged ${job.baseRef} at ${target.slice(0, 7)} into the branch before the gate.\n\n`;
-  const { pass, problems, record, specProblem } = runGate(job, file, 'Gate', merged ? { intro, base: target } : {});
+  const { pass, problems, record, specProblem, files } = runGate(job, file, 'Gate', merged ? { intro, base: target } : {});
   job.lastGate = merged ? { ...record, merged: { base: target, commit: record.head } } : record;
   if (pass) {
+    const added = applyReroute(job, file, files);
     recordPanel(job, file, target);
     job.verdicts[job.round] = {};
     transition(job, 'review');
-    return report(job, 'Gate PASSED.');
+    const names = added.reviewers.map((r) => r.name).join(', ');
+    if (names) comment(job, rerouteComment(job, added));
+    return report(job, `Gate PASSED.${names ? ` Re-routed: added ${names}.` : ''}`);
   }
   if (specProblem) {
     // The builder cannot fix a missing spec, so this is not a gate failure: a person sends it back to the spec writer.
