@@ -1,0 +1,6 @@
+# Generated files: scripts write LF; keep the checkout LF so a run that changes nothing leaves the tree clean.
+bench/SCORECARD.md text eol=lf
+bench/scorecard.json text eol=lf
+bench/floor.json text eol=lf
+factory/LESSONS.md text eol=lf
+.github/agents/factory-*.agent.md text eol=lf
