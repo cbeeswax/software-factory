@@ -55,7 +55,7 @@ if there are none.
 ## Acceptance criteria
 - [ ] AC1: observable, testable behaviour. "When X, the user sees Y."
 - [ ] AC2: ...
-Include the failure cases and empty states, not only the happy path. Criteria are list items in this section, numbered `AC1`, `AC2`...: the gate checks the builder's note against exactly these ids. A spike may have none.
+Include the failure cases and empty states, not only the happy path. Criteria are list items in this section, numbered `AC1`, `AC2`...: the gate checks the builder's note against exactly these ids. A spike has at least one: the question it answers, stated so the build note can show the answer.
 
 ## Out of scope
 What this job deliberately does not do.

@@ -11,12 +11,14 @@ const JOB = resolve(dirname(fileURLToPath(import.meta.url)), '../factory/bin/job
 
 const PR_DESCRIPTION = "## Summary\n\n### What\nPeople can now switch the app to a dark colour scheme from the settings page.\n\n### Why\nSeveral users asked for it because the bright screen is tiring to read at night.\n\n### How\nThe settings page saves the choice through a new preferences service, and the page reads it on load.\n\n## Component diagram\n\n```mermaid\nflowchart LR\n  ui[Settings page]:::changed --> api[Preferences service]:::added\n  api --> store[(User store)]:::unchanged\n```\n\n## Sequence diagram\n\n```mermaid\nsequenceDiagram\n  actor User\n  User->>Settings page: turns on dark mode\n  Settings page-->>User: page switches to dark\n```\n\n## Tests\n- Saving and reading the preference: automated tests.\n- Switching themes in the browser: checked by hand.\n";
 
-// Valid against the criteria-free `# Spec` the tests write.
-const BUILD_NOTE = '# Build, round 1\n\n## Acceptance criteria\n';
+// The one criterion every test spec has, and a build note that proves it.
+const CRITERIA = '\n## Acceptance criteria\n- [ ] AC1: the file exists.\n';
+const BUILD_NOTE = '# Build, round 1\n\n## Acceptance criteria\n- AC1: met. Verified by hand: the test reads the committed file back.\n';
 const review = (verdict, detail) => `# Review, round 1: ${verdict.toUpperCase()}\n\n${detail}\n\n## What I checked\nThe diff.\n`;
 
 function makeRepo(config = {}) {
   const root = mkdtempSync(join(tmpdir(), 'factory-test-'));
+  const env = { FACTORY_NO_GH: '1' };
   const g = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
   g('init', '-q', '-b', 'main');
   g('config', 'user.email', 'factory@example.invalid');
@@ -36,7 +38,7 @@ function makeRepo(config = {}) {
   g('add', '-A');
   g('commit', '-q', '-m', 'init');
   const job = (...args) => {
-    const r = spawnSync(process.execPath, [JOB, ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, FACTORY_ROOT: root, FACTORY_NO_GH: '1' } });
+    const r = spawnSync(process.execPath, [JOB, ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, FACTORY_ROOT: root, ...env } });
     return { code: r.status, out: `${r.stdout}${r.stderr}` };
   };
   const state = (id) => JSON.parse(readFileSync(join(root, 'factory', 'jobs', id, 'job.json'), 'utf8'));
@@ -44,21 +46,22 @@ function makeRepo(config = {}) {
   const commit = (id, file, text, msg = 'work') => {
     const { worktree: wt, round } = state(id);
     jobFile(id, 'pr.md', PR_DESCRIPTION);
-    jobFile(id, `build-${round}.md`, BUILD_NOTE);
+    // A diff touching the factory's config names a rule anchor, so the note needs probes beyond the spec (lesson L10).
+    jobFile(id, `build-${round}.md`, file.startsWith('factory/') ? `${BUILD_NOTE}\n${PROBES_BEYOND}` : BUILD_NOTE);
     writeFileSync(join(wt, file), text);
     execFileSync('git', ['add', '-A'], { cwd: wt });
     execFileSync('git', ['commit', '-q', '-m', msg], { cwd: wt });
   };
-  return { root, g, job, state, jobFile, commit, cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 5 }) };
+  return { root, env, g, job, state, jobFile, commit, cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 5 }) };
 }
 
 function toBuild(r, title, intake = ['--risk', 'low', '--surfaces', 'logic'], type = 'chore') {
-  assert.equal(r.job('create', '--title', title, '--no-setup').code, 0);
+  assert.equal(r.job('create', ...(typeof title === 'number' ? [String(title)] : ['--title', title]), '--no-setup').code, 0);
   const id = JSON.parse(r.job('list', '--json').out).at(-1).id;
   r.jobFile(id, 'intake.md', '# Intake\n');
   assert.equal(r.job('intake', id, '--decision', 'accept', '--type', type, ...intake, '--reason', 'fine').code, 0);
   if (r.state(id).stage === 'design') { r.jobFile(id, 'design.md', '# Design\n'); assert.equal(r.job('design-done', id).code, 0); }
-  r.jobFile(id, 'spec.md', '# Spec\n');
+  r.jobFile(id, 'spec.md', `# Spec\n${CRITERIA}`);
   return id;
 }
 
@@ -135,15 +138,16 @@ test('happy path: a low-risk local job is built, gated, reviewed and auto-merged
     assert.equal(lastGate.head, execFileSync('git', ['rev-parse', 'HEAD'], { cwd: r.state(id).worktree, encoding: 'utf8' }).trim());
     assert.equal(lastGate.base, r.g('rev-parse', 'main').trim());
     assert.match(readFileSync(join(r.root, 'factory', 'jobs', id, 'gate-1.md'), 'utf8'), new RegExp(`^# Gate, round 1: PASS\\n\\nChecked against main at ${lastGate.base.slice(0, 7)}\\.`));
-    assert.match(jobText(r, id, 'gate-1.md'), /The spec has no numbered acceptance criteria, so none were checked\./);
+    assert.match(jobText(r, id, 'gate-1.md'), /\| AC1 \| by-hand \| by hand: the test reads the committed file back\. \|/);
     assert.match(lastGate.head, /^[0-9a-f]{40}$/);
     assert.deepEqual(gatedLines(jobText(r, id, 'gate-1.md')), [`Gated commit: ${lastGate.head}.`]);
     assert.match(jobText(r, id, 'gate-1.md'), new RegExp(`main at ${lastGate.base.slice(0, 7)}\\.\\n\\nGated commit: ${lastGate.head}\\.\\n\\nDiff: `));
     assert.match(jobText(r, id, 'gate-1.md'), /\n## Checks\n\n- PASS `node check\.js` \(\d+s\)\. Exit code 0\. Test counts unavailable: the output has no node --test summary\.\n/);
-    assert.deepEqual(lastGate.checks, [{ name: 'check', cmd: 'node check.js', pass: true, code: 0, ms: lastGate.checks[0].ms, tests: null }]);
+    assert.deepEqual(lastGate.checks, [{ name: 'check', cmd: 'node check.js', set: 'main', pass: true, code: 0, ms: lastGate.checks[0].ms, tests: null }]);
     assert.deepEqual(r.state(id).panels, { 1: { reviewers: ['code', 'qa'], rule: 'full', reason: 'a normal round', beyond: [] } });
     assert.match(jobText(r, id, 'gate-1.md'), /\n## Review panel\n\nRule: full\. Reviewers: code, qa\. Reason: a normal round\.\nBeyond the conflict: none\.\n$/);
     assert.equal(lastGate.merged, undefined, 'the base did not move, so the gate merged nothing');
+    assert.doesNotMatch(jobText(r, id, 'gate-1.md'), /this job's config/, "the branch config equals main's, so its rules run once");
 
     passAllReviews(r, id);
     assert.equal(r.state(id).stage, 'approve');
@@ -153,6 +157,9 @@ test('happy path: a low-risk local job is built, gated, reviewed and auto-merged
     assert.equal(s.stage, 'merged');
     assert.equal(s.mergedBy, 'factory');
     assert.equal(s.learn, 'none', 'a job with no mistakes has nothing to learn');
+    assert.deepEqual(parents(r, 'main')[1], lastGate.head, 'the merge names the pinned commit');
+    assert.equal(r.g('log', '-1', '--format=%s', 'main').trim(), `Merge ${s.branch}: Add hello file`);
+    assert.equal(s.hostCheck, undefined);
     assert.equal(readFileSync(join(r.root, 'hello.txt'), 'utf8'), 'hello\n');
     assert.equal(existsSync(s.worktree), false, 'worktree is removed after merge');
     assert.deepEqual(s.history.map((h) => h.stage), ['intake', 'spec', 'build', 'gate', 'review', 'approve', 'merged']);
@@ -434,16 +441,198 @@ test('gate: a dirty worktree, or a branch with nothing built, is never merged in
   } finally { r.cleanup(); }
 });
 
-test('base check: a branch that changed after the gate is not merged', () => {
+// The host, played by a Node script job.mjs runs in place of gh (FACTORY_GH): it logs every call and stdin body,
+// answers `pr view` from a state file over the bare origin's branch tip, and merges, queues or refuses as the state says.
+function hostStub() {
+  const fs = require('fs');
+  const { FACTORY_GH_STATE: file, FACTORY_GH_ORIGIN: origin } = process.env;
+  const args = process.argv.slice(2);
+  const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.appendFileSync(`${file}.log`, `${args.join(' ')}\n${args.includes('--body-file') ? fs.readFileSync(0, 'utf8') : ''}`);
+  const tip = require('child_process').execFileSync('git', ['for-each-ref', '--format=%(objectname)', 'refs/heads/factory/'], { cwd: origin, encoding: 'utf8' }).trim();
+  const call = args.slice(0, 2).join(' ');
+  if (call === 'issue view') console.log(JSON.stringify({ number: 7, title: 'Add a', body: '', url: 'https://example.invalid/o/r/issues/7' }));
+  if (call === 'pr create') console.log('https://example.invalid/o/r/pull/7');
+  if (call === 'pr view') console.log(JSON.stringify({ state: 'OPEN', headRefOid: tip, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', ...st.view }));
+  if (call !== 'pr merge') return;
+  if (st.merge?.code) { process.stderr.write(st.merge.stderr || 'refused'); process.exit(st.merge.code); }
+  if (!st.merge?.queue) fs.writeFileSync(file, JSON.stringify({ ...st, view: { ...st.view, state: 'MERGED', headRefOid: tip } }));
+}
+
+/** Puts a bare origin and the stub host behind the repository: jobs created from issue 7 get a pull request. */
+function makeHost(r) {
+  const origin = mkdtempSync(join(tmpdir(), 'factory-origin-'));
+  const file = join(origin, 'host.json');
+  execFileSync('git', ['init', '-q', '--bare', origin]);
+  r.g('remote', 'add', 'origin', origin);
+  r.g('push', '-q', 'origin', 'main');
+  writeFileSync(join(origin, 'gh.cjs'), `(${hostStub})();\n`);
+  writeFileSync(`${file}.log`, '');
+  delete r.env.FACTORY_NO_GH;
+  Object.assign(r.env, { FACTORY_GH: join(origin, 'gh.cjs'), FACTORY_GH_STATE: file, FACTORY_GH_ORIGIN: origin });
+  const cleanup = r.cleanup;
+  r.cleanup = () => { cleanup(); rmSync(origin, { recursive: true, force: true, maxRetries: 5 }); };
+  const host = (state = {}) => writeFileSync(file, JSON.stringify(state));
+  host();
+  return { origin, host, log: () => readFileSync(`${file}.log`, 'utf8'), tip: (id) => r.g('ls-remote', origin, r.state(id).branch).split('\t')[0] };
+}
+
+test('host: the merge is pinned to the reviewed commit, a refusal waits, and a stale view still merges with the pin (#30, #37)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  try {
+    const id = toApprove(r, 7, 'factory/factory.config.json', JSON.stringify({ checks: [{ name: 'own', cmd: 'node check.js own' }] }));
+    const pinned = r.state(id).lastGate.head;
+    assert.deepEqual([r.state(id).hostCheck.when, r.state(id).hostCheck.next], ['approve', 'merge']);
+    assert.match(h.log(), /\| `node check\.js own` \(this job's config\) \| passed \|/);
+    r.job('approve', id, '--decision', 'merge', '--reason', 'ok');
+    assert.match(r.state(id).blockedReason, /protected paths/);
+    h.host({ merge: { code: 1, stderr: 'refused by a rule the view does not show' } });
+    r.job('approve-human', id);
+    let s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage, s.hostCheck.rule], ['needs-human', 'host', 'approve', 'host-refused']);
+    assert.match(s.blockedReason, /refused by a rule the view does not show Next: Check the pull request on the host/);
+    assert.equal(existsSync(s.worktree), true, 'nothing recorded as merged');
+    h.host({ view: { headRefOid: 'f'.repeat(40) } });
+    assert.match(r.job('approve-human', id).out, /Merged \(human\)/);
+    s = r.state(id);
+    assert.ok(h.log().includes(`pr merge 7 --squash --match-head-commit ${pinned}\n`));
+    assert.deepEqual([s.stage, existsSync(s.worktree), h.tip(id)], ['merged', false, ''], 'the worktree and the remote branch go only after MERGED');
+  } finally { r.cleanup(); }
+});
+
+test('host: a commit pushed after review re-gates before the base check, and a force-push before the last verdict waits (#30)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  try {
+    const id = toApprove(r, 7, 'a.txt', 'a\n');
+    const { worktree: wt, branch, lastGate } = r.state(id);
+    const wtGit = (...args) => execFileSync('git', args, { cwd: wt, encoding: 'utf8' }).trim();
+    wtGit('commit', '-q', '--allow-empty', '-m', 'pushed after review');
+    const pushed = wtGit('rev-parse', 'HEAD');
+    wtGit('push', '-q', 'origin', `HEAD:${branch}`);
+    wtGit('reset', '-q', '--hard', lastGate.head);
+    onMain(r, 'm.txt', 'm\n');
+    r.g('push', '-q', 'origin', 'main');
+    r.job('approve', id, '--decision', 'merge', '--reason', 'ok');
+    let s = r.state(id);
+    assert.deepEqual([s.stage, s.round, s.reopened.rule, worktreeHead(r, id), s.lastGate.head], ['gate', 2, 'head-moved', pushed, lastGate.head]);
+    assert.equal(existsSync(join(r.root, 'factory', 'jobs', id, 'base-1.md')), false, 'recheckBase did not run');
+    assert.doesNotMatch(h.log(), /pr merge/);
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    const main = r.g('rev-parse', 'main').trim();
+    r.g('push', '-q', '-f', 'origin', `${r.g('commit-tree', `${main}^{tree}`, '-p', main, '-m', 'force').trim()}:refs/heads/${branch}`);
+    passAllReviews(r, id);
+    s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage], ['needs-human', 'approval', 'review']);
+    assert.match(s.blockedReason, /^Push refused: [\s\S]*reset or force-pushed/);
+    assert.doesNotMatch(s.blockedReason, /could not be opened/);
+    assert.match(r.job('approve-human', id).out, /nothing to approve/);
+  } finally { r.cleanup(); }
+});
+
+test('host: a blocked pull request waits in host, approve-human retries, and a queued merge is recorded once it lands (#37)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  try {
+    const id = toBuild(r, 7);
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'a\n');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    h.host({ view: { mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED', statusCheckRollup: [{ name: 'ci/test', status: 'COMPLETED', conclusion: 'FAILURE' }] } });
+    passAllReviews(r, id);
+    assert.deepEqual([r.state(id).hostCheck.when, r.state(id).hostCheck.rule], ['approve', 'host-blocked']);
+    assert.match(h.log(), /reviews all passed[^\n]*The host will refuse the merge: The host blocks the merge: a required review, ci\/test\./);
+    r.job('approve', id, '--decision', 'merge', '--reason', 'ok');
+    assert.match(r.state(id).blockedReason, /^Approval needed: The host will refuse the merge/);
+    r.job('approve-human', id);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage], ['needs-human', 'host', 'approve']);
+    assert.match(s.blockedReason, /a required review, ci\/test\. Next: Clear what blocks it, then approve-human to retry\.$/);
+    assert.match(r.job('next', id).out, /WAITING ON HUMAN \(host\): /);
+    assert.doesNotMatch(h.log(), /pr merge/);
+    h.host({ merge: { queue: true } });
+    r.job('approve-human', id);
+    assert.deepEqual([r.state(id).hostCheck.rule, existsSync(s.worktree), h.tip(id) !== ''], ['host-queued', true, true]);
+    assert.match(r.state(id).blockedReason, /The host queued the merge \(state OPEN\)[\s\S]*Next: Wait for the host's merge queue, then approve-human to record it\.$/);
+    h.host({ view: { state: 'MERGED' } });
+    assert.match(r.job('approve-human', id).out, /Merged \(human\)/);
+    assert.equal(h.log().match(/pr merge/g).length, 1, 'a landed merge is recorded, not merged again');
+    assert.deepEqual(r.state(id).history.filter((e) => e.stage === 'gate' || e.stage === 'review').length, 2, 'no stage re-ran');
+  } finally { r.cleanup(); }
+});
+
+test("job's own rules: the branch config's checks and slop run on top of main's, and a bad file is named (#32)", () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Own rules');
+    specDone(r, id);
+    r.commit(id, 'factory/factory.config.json', JSON.stringify({ checks: [{ name: 'own', cmd: ' ' }] }));
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.match(jobText(r, id, 'gate-1.md'), /fail where main's pass: job-config-invalid: checks\[0\]\.cmd must be a non-blank string\.[\s\S]*\n## Checks\n\n- PASS `node check\.js`/);
+    r.commit(id, 'factory/factory.config.json', JSON.stringify({ checks: [{ name: 'own', cmd: 'node -e "process.exit(3)"' }], slop: { maxDiffLines: 1 } }));
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.match(gate, /- The job's own rules \(factory\/factory\.config\.json on the branch\) fail where main's pass: check `node -e "process\.exit\(3\)"` failed with exit code 3; its slop and secrets scan blocks/);
+    assert.match(gate, /\n## Checks\n\n- PASS `node check\.js`[\s\S]*\n## Checks \(this job's config\)\n\n- FAIL `node -e/);
+    assert.match(gate, /\n## Slop and secrets scan \(this job's config\)\n\n- BLOCKING `diff-too-large`/);
+    assert.doesNotMatch(gate, /\n## Slop and secrets scan\n/, "main's scan found nothing");
+    assert.deepEqual(r.state(id).lastGate.checks.map((c) => c.set), ['main', 'job']);
+  } finally { r.cleanup(); }
+});
+
+test('readConfigAt reads a branch config without throwing, and loadConfig() still reads the main checkout', async () => {
+  const { loadConfig, readConfigAt } = await import('../factory/lib/env.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  try {
+    assert.deepEqual(readConfigAt(dir), { cfg: null, error: null });
+    mkdirSync(join(dir, 'factory'));
+    writeFileSync(join(dir, 'factory', 'factory.config.json'), '{');
+    assert.match(readConfigAt(dir).error, /^not valid JSON: /);
+    writeFileSync(join(dir, 'factory', 'factory.config.json'), '{"maxRounds":7}');
+    assert.deepEqual([readConfigAt(dir).cfg, loadConfig(dir).maxRounds, loadConfig().label], [{ maxRounds: 7 }, 7, 'factory']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('pin: a branch reset to a commit without the reviewed head is not merged, and waits for a person (#30)', () => {
   const r = makeRepo();
   try {
     const id = toApprove(r, 'Add a', 'a.txt', 'a\n');
-    r.commit(id, 'late.txt', 'unreviewed\n');
+    const wt = r.state(id).worktree;
+    execFileSync('git', ['reset', '-q', '--hard', 'HEAD~1'], { cwd: wt });
+    r.commit(id, 'other.txt', 'unreviewed\n');
     r.job('approve', id, '--decision', 'merge', '--reason', 'ok');
     const s = r.state(id);
     assert.deepEqual([s.stage, s.waitingFor, s.prevStage], ['needs-human', 'approval', 'approve']);
-    assert.match(s.blockedReason, /changed after it was gated/);
-    assert.equal(existsSync(join(r.root, 'a.txt')), false, 'nothing merged into main');
+    assert.match(s.blockedReason, /reset or force-pushed.*Send it back with feedback, or reject it\.$/);
+    assert.equal(existsSync(join(r.root, 'other.txt')), false, 'nothing merged into main');
+  } finally { r.cleanup(); }
+});
+
+test('pin: a commit added after review re-gates as a new round with the full panel, once the worktree is clean (#30)', () => {
+  const r = makeRepo();
+  try {
+    const id = toApprove(r, 'Add a', 'a.txt', 'a\n');
+    const pinned = r.state(id).lastGate.head;
+    r.commit(id, 'late.txt', 'unreviewed\n');
+    const late = branchHead(r, id);
+    writeFileSync(join(r.state(id).worktree, 'scratch.txt'), 'dirty\n');
+    r.job('approve', id, '--decision', 'merge', '--reason', 'ok');
+    let s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage, s.round, s.reopened], ['needs-human', 'approval', 'approve', 1, undefined]);
+    assert.ok(s.blockedReason.startsWith(`Re-gate failed: Could not fast-forward the worktree to ${late.slice(0, 7)}`), s.blockedReason);
+    assert.equal(existsSync(join(r.root, 'factory', 'jobs', id, 'build-2.md')), false);
+    rmSync(join(s.worktree, 'scratch.txt'));
+    assert.match(r.job('approve-human', id).out, /goes through the gate again/);
+    s = r.state(id);
+    assert.deepEqual([s.stage, s.round, s.reopened], ['gate', 2, { round: 2, rule: 'head-moved', reviewedHead: pinned }]);
+    assert.match(r.job('next', id).out, /the branch moved after review/);
+    assert.equal(jobText(r, id, 'build-2.md').startsWith(BUILD_NOTE.trimEnd()), true);
+    assert.match(jobText(r, id, 'build-2.md'), new RegExp(`\\n## Carried forward\\n[\\s\\S]*${pinned}[\\s\\S]*${late}`));
+    assert.match(jobText(r, id, 'merge-1.md'), new RegExp(`${pinned}[\\s\\S]*${late}`));
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.deepEqual(r.state(id).panels[2].reviewers, ['code', 'qa']);
+    assert.equal(r.g('rev-parse', 'main').trim(), r.state(id).lastGate.base, 'nothing reached main');
   } finally { r.cleanup(); }
 });
 
@@ -575,6 +764,29 @@ test('a verdict is refused without the reviewer\'s written findings', () => {
     const out = r.job('verdict', id, 'code', 'pass');
     assert.equal(out.code, 1);
     assert.match(out.out, /review-1-code\.md is missing/);
+  } finally { r.cleanup(); }
+});
+
+test('no spec, or a spec with no criteria, stops the gate for a human and spec-done refuses it (#38)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'No spec');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'v1\n');
+    for (const [spec, message] of [[null, /spec\.md is missing from the job folder/], ['# Spec\n', /spec\.md has no numbered acceptance criteria/]]) {
+      if (spec === null) rmSync(join(r.root, 'factory', 'jobs', id, 'spec.md')); else r.jobFile(id, 'spec.md', spec);
+      assert.match(r.job('gate', id).out, /Gate stopped/);
+      const s = r.state(id);
+      assert.match(jobText(r, id, 'gate-1.md'), message);
+      assert.deepEqual([s.stage, s.waitingFor, s.gateFailures, s.mistakes.at(-1).stage, s.mistakes.at(-1).kind], ['needs-human', null, 0, 'spec', 'gate-spec']);
+      assert.ok(s.blockedReason.endsWith(`Send it back: feedback ${id} "<guidance>" --to spec.`), s.blockedReason);
+      assert.equal(r.job('feedback', id, 'write the spec', '--to', 'build').code, 0);
+    }
+    const other = toBuild(r, 'Spec without criteria', undefined, 'feature');
+    r.jobFile(other, 'spec.md', '# Spec\n');
+    const refused = r.job('spec-done', other);
+    assert.deepEqual([refused.code, r.state(other).stage], [1, 'spec']);
+    assert.match(refused.out, /spec\.md has no numbered acceptance criteria/);
   } finally { r.cleanup(); }
 });
 
@@ -757,7 +969,7 @@ test('spec check: a human can answer the questions or accept the recommendations
 
 // Lesson L10: a spec naming a skip rule (afterGrill) with a Boundary probes section that passes.
 const PROBED_SPEC = '# Spec\n\n## Plan\nChange `afterGrill`.\n\n## Boundary probes\n\n- S1: `<n:n> rows`\n\n| Probe | Input | Expected |\n|---|---|---|\n'
-  + '| S1 missing | none | hold |\n| S1 twice | two | hold |\n| S1 stray | extra | hold |\n| n=0 | 0 rows | hold |\n| n=max | 9999 rows | pass |\n';
+  + '| S1 missing | none | hold |\n| S1 twice | two | hold |\n| S1 stray | extra | hold |\n| n=0 | 0 rows | hold |\n| n=max | 9999 rows | pass |\n' + CRITERIA;
 const PROBES_BEYOND = '## Probes beyond the spec\n\n| Probe | Input | Expected |\n|---|---|---|\n| n=-1 | -1 rows | hold |\n';
 
 test('Boundary probes: spec-done refuses until the probes pass, grill needs a new probe, and a clear spec that broke goes back', () => {
@@ -766,7 +978,7 @@ test('Boundary probes: spec-done refuses until the probes pass, grill needs a ne
     const id = toBuild(r, 'Change a skip rule', undefined, 'feature');
     const dir = join(r.root, 'factory', 'jobs', id);
     const before = readFileSync(join(dir, 'job.json'), 'utf8');
-    r.jobFile(id, 'spec.md', '# Spec\n\n## Plan\nChange `afterGrill`.\n');
+    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nChange \`afterGrill\`.\n${CRITERIA}`);
     const refused = r.job('spec-done', id);
     assert.deepEqual([refused.code, readFileSync(join(dir, 'job.json'), 'utf8')], [1, before], 'refused, no state change');
     assert.match(refused.out, /Lesson L10: the spec names afterGrill.*"## Boundary probes"/);

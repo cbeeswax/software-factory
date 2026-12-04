@@ -38,10 +38,18 @@ export function saveLessons(lessons, rendered) {
   writeFileSync(join(FACTORY_DIR, 'LESSONS.md'), rendered);
 }
 
-export function loadConfig() {
-  const file = join(FACTORY_DIR, 'factory.config.json');
+/** The factory's config as the main checkout has it, or as the checkout at `root` has it. */
+export function loadConfig(root = ROOT) {
+  const file = join(root, 'factory', 'factory.config.json');
   if (!existsSync(file)) return DEFAULT_CONFIG;
   return mergeConfig(DEFAULT_CONFIG, JSON.parse(readFileSync(file, 'utf8')));
+}
+
+/** The raw config file under `dir` (a job's worktree): `{ cfg: null, error: null }` when there is none. Never throws. */
+export function readConfigAt(dir) {
+  const file = join(dir, 'factory', 'factory.config.json');
+  if (!existsSync(file)) return { cfg: null, error: null };
+  try { return { cfg: JSON.parse(readFileSync(file, 'utf8')), error: null }; } catch (e) { return { cfg: null, error: `not valid JSON: ${e.message}` }; }
 }
 
 export function git(args, cwd = ROOT) {
@@ -61,7 +69,9 @@ export function gitRaw(args, cwd = ROOT) {
 
 export function gh(args, { input } = {}) {
   if (!GH_ENABLED) throw new Error('GitHub is disabled (FACTORY_NO_GH is set)');
-  return execFileSync('gh', args, { cwd: ROOT, encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim();
+  // FACTORY_GH names a Node script that stands in for gh, so tests can play the host on every OS.
+  const [cmd, pre] = process.env.FACTORY_GH ? [process.execPath, [process.env.FACTORY_GH]] : ['gh', []];
+  return execFileSync(cmd, [...pre, ...args], { cwd: ROOT, encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim();
 }
 
 export function ghTry(args, opts) {

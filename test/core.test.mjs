@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
-  AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, globToRegExp, mergeConfig, needsPlanReview,
+  AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkSpecCriteria, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, decideHeadPin, decideHostMerge, jobRules, combineRuleSets, globToRegExp, mergeConfig, needsPlanReview,
   parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
   ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond,
 } from '../factory/lib/core.mjs';
@@ -347,9 +347,12 @@ test('base check: a clean merge that passes the gate merges with no new review, 
 });
 
 test('base check: before any re-check, the facts decide between merge, re-check and a human', () => {
-  const changed = decideBaseCheck(facts({ head: H, baseInHead: true }), { round: 1 }, cfg);
-  assert.deepEqual([changed.next, changed.rule], ['human', 'branch-changed'], 'rule 5 comes before rule 6');
-  assert.match(changed.reason, /changed after it was gated.*aaaaaaa.*bbbbbbb.*feedback/s);
+  const changed = decideBaseCheck(facts({ head: H, baseInHead: true, keepsPinned: true }), { round: 1 }, cfg);
+  assert.deepEqual(changed, decideHeadPin({ pinned: G, local: H, keepsPinned: true }, { round: 1 }, cfg), 'a moved head comes before containment');
+  assert.deepEqual([changed.next, changed.round, changed.sha], ['gate', 2, H]);
+  const reset = decideBaseCheck(facts({ head: H, baseInHead: true }), { round: 1 }, cfg);
+  assert.deepEqual([reset.next, reset.rule], ['human', 'head-diverged']);
+  assert.match(reset.reason, /reset or force-pushed.*bbbbbbb.*aaaaaaa.*feedback/s);
   assert.deepEqual(decideBaseCheck(facts({ baseInHead: true }), { round: 1 }, cfg), { next: 'merge', recheck: false });
   assert.deepEqual(decideBaseCheck(facts(), { round: 1 }, cfg), { next: 'recheck' });
   const gone = decideBaseCheck(facts({ worktree: false }), { round: 1 }, cfg);
@@ -361,6 +364,168 @@ test('base check: before any re-check, the facts decide between merge, re-check 
 test('base check: a job gated before the head was recorded is decided by containment alone', () => {
   assert.deepEqual(decideBaseCheck(facts({ gatedHead: null, head: H, baseInHead: true }), { round: 1 }, cfg), { next: 'merge', recheck: false });
   assert.deepEqual(decideBaseCheck(facts({ gatedHead: null, head: H }), { round: 1 }, cfg), { next: 'recheck' });
+});
+
+test('decideHeadPin: the Boundary probes rows S1 to S3 and R1 (#30)', () => {
+  const [P, Q, T, L64] = [G, H, 'd'.repeat(40), 'e'.repeat(64)];
+  const pin = (facts, round = 1, maxRounds = 3) => {
+    const c = { ...cfg, maxRounds };
+    if (maxRounds === 'absent') delete c.maxRounds;
+    const d = decideHeadPin({ keepsPinned: true, ...facts }, { round }, c);
+    return [d.next, d.rule ?? null, d.round ?? null, d.sha ?? null].filter((x) => x !== null).join(' ');
+  };
+  for (const [probe, facts, want, round, maxRounds] of [
+    ['pinned any, local any, remote any', { pinned: P, local: P, remote: P }, 'merge'],
+    ['S1 missing', { pinned: null, local: P }, 'human head-unpinned'],
+    ['S1 twice', { pinned: P, local: Q, remote: Q }, `gate head-moved 2 ${Q}`],
+    ['S1 stray', { pinned: P, local: P, remote: 'deadbeef' }, 'human head-unreadable'],
+    ['pinned upper case', { pinned: P.toUpperCase(), local: P, remote: null }, 'merge'],
+    ['pinned newline', { pinned: `${P}\n`, local: P }, 'merge'],
+    ['pinned short', { pinned: P.slice(0, 7), local: P }, 'human head-unpinned'],
+    ['pinned number', { pinned: 0, local: P }, 'human head-unpinned'],
+    ['local ref name', { pinned: P, local: 'HEAD' }, 'human head-unreadable'],
+    ['local moved only', { pinned: P, local: Q, remote: null }, `gate head-moved 2 ${Q}`],
+    ['remote moved only', { pinned: P, local: P, remote: Q }, `gate head-moved 2 ${Q}`],
+    ['local and remote diverged', { pinned: P, local: Q, remote: T }, 'human head-diverged'],
+    ['remote invisible', { pinned: P, local: P, remote: `${P.slice(0, 20)}​${P.slice(20)}` }, 'human head-unreadable'],
+    ['remote stale view', { pinned: P, local: P, remote: P }, 'merge'],
+    ['remote force-pushed', { pinned: P, local: P, remote: Q, keepsPinned: false }, 'human head-diverged'],
+    ['remote fetch failed', { pinned: P, local: P, remote: '' }, 'human head-unreadable'],
+    ['remote moved in a line', { pinned: P, local: Q, remote: T }, 'human head-diverged'],
+    ['keeps number', { pinned: P, local: Q, keepsPinned: 1 }, 'human head-diverged'],
+    ['max_rounds single round', { pinned: P, local: Q }, 'human head-moved', 1, 1],
+    ['pinned long hash', { pinned: L64, local: L64, remote: null }, 'merge'],
+    ['pinned too long', { pinned: `${P}a`, local: P }, 'human head-unpinned'],
+    ['pinned tab', { pinned: `\t${P}`, local: P, remote: null }, 'merge'],
+    ['keeps any', { pinned: P, local: Q }, `gate head-moved 2 ${Q}`],
+    ['S2 missing', { pinned: P, local: P, keepsPinned: null }, 'merge'],
+    ['S2 twice', { pinned: P, local: Q, remote: Q }, `gate head-moved 2 ${Q}`],
+    ['S2 stray', { pinned: P, local: Q, keepsPinned: 'true' }, 'human head-diverged'],
+    ['keeps false', { pinned: P, local: Q, keepsPinned: false }, 'human head-diverged'],
+    ['keeps unknown', { pinned: P, local: Q, keepsPinned: null }, 'human head-diverged'],
+    ['round=0', { pinned: P, local: Q }, `gate head-moved 1 ${Q}`, 0, 3],
+    ['round=max', { pinned: P, local: Q }, 'human head-moved', 3, 3],
+    ['round=max+1', { pinned: P, local: Q }, 'human head-moved', 4, 3],
+    ['max_rounds=0', { pinned: P, local: Q }, 'human head-moved', 1, 0],
+    ['max_rounds=max', { pinned: P, local: Q }, `gate head-moved 2 ${Q}`, 1, 1000],
+    ['R1 edge', { pinned: P, local: Q }, `gate head-moved 3 ${Q}`, 2, 3],
+    ['R1 past', { pinned: P, local: Q }, 'human head-moved', 3, 3],
+    ['S3 missing', { pinned: P, local: Q }, 'human head-moved', 1, 'absent'],
+    ['S3 twice', { pinned: P, local: Q }, 'human head-moved', '1', 3],
+    ['S3 stray', { pinned: P, local: P, remote: null }, 'merge', 3, 3],
+  ]) assert.equal(pin(facts, round, maxRounds), want, probe);
+  assert.match(decideHeadPin({ pinned: P, local: Q, keepsPinned: true }, { round: 3 }, cfg).reason, /all 3 rounds are used\. Send it back with feedback, or reject it\.$/);
+  assert.match(decideHeadPin({ pinned: P, local: P, remote: Q, keepsPinned: false }, { round: 1 }, cfg).reason, /reset or force-pushed.*Send it back with feedback, or reject it\.$/);
+});
+
+test('decideHostMerge: the Boundary probes rows S4 and S9 (#37)', () => {
+  const [P, Q] = [G, H];
+  const VIEW = { state: 'OPEN', headRefOid: P, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' };
+  const without = (key) => Object.fromEntries(Object.entries(VIEW).filter(([k]) => k !== key));
+  const run = (status) => ({ __typename: 'CheckRun', name: `ci/${status}`, status: 'COMPLETED', conclusion: status });
+  const host = (view, when = 'merge') => {
+    const d = decideHostMerge(view, P, when);
+    return [d.next, d.rule, d.merged && 'merged', d.remote].filter(Boolean).join(' ');
+  };
+  for (const [probe, view, want, when] of [
+    ['state any, oid any, mergeable any, status any', VIEW, 'merge'],
+    ['S4 missing', null, 'merge'],
+    ['S4 twice', { ...VIEW, headRefOid: Q }, `head-moved ${Q}`],
+    ['S4 stray', [], 'wait host-unreadable'],
+    ['state lower case', { ...VIEW, state: 'open' }, 'merge'],
+    ['state merged', { ...VIEW, state: 'MERGED' }, 'merge merged'],
+    ['state merged elsewhere', { ...VIEW, state: 'MERGED', headRefOid: Q }, `head-moved ${Q}`],
+    ['state closed', { ...VIEW, state: 'CLOSED' }, 'wait host-closed'],
+    ['state closed before approval', { ...VIEW, state: 'CLOSED' }, 'wait host-closed', 'approve'],
+    ['state unlisted', { ...VIEW, state: 'LOCKED' }, 'wait host-unreadable'],
+    ['state absent', without('state'), 'wait host-unreadable'],
+    ['oid moved', { ...VIEW, headRefOid: Q }, `head-moved ${Q}`],
+    ['oid upper case', { ...VIEW, headRefOid: P.toUpperCase() }, 'merge'],
+    ['oid short', { ...VIEW, headRefOid: P.slice(0, 7) }, 'wait host-unreadable'],
+    ['oid absent', {}, 'wait host-unreadable'],
+    ['mergeable lower case', { ...VIEW, mergeable: 'conflicting' }, 'wait host-conflict'],
+    ['state trailing space', { ...VIEW, state: 'MERGED ' }, 'merge merged'],
+    ['mergeable conflicting', { ...VIEW, mergeable: 'CONFLICTING' }, 'wait host-conflict'],
+    ['mergeable unknown', { ...VIEW, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }, 'merge'],
+    ['status dirty', { ...VIEW, mergeStateStatus: 'DIRTY' }, 'wait host-conflict'],
+    ['status draft', { ...VIEW, mergeStateStatus: 'DRAFT' }, 'wait host-draft'],
+    ['status unstable', { ...VIEW, mergeStateStatus: 'UNSTABLE' }, 'merge'],
+    ['status unlisted', { ...VIEW, mergeStateStatus: 'SOMETHING_NEW' }, 'merge'],
+    ['status absent', without('mergeStateStatus'), 'merge'],
+    ['when any', { ...VIEW, mergeStateStatus: 'BEHIND' }, 'wait host-behind'],
+    ['S9 missing', { ...VIEW, mergeStateStatus: 'BEHIND' }, 'wait host-behind', undefined],
+    ['S9 stray', { ...VIEW, mergeStateStatus: 'BEHIND' }, 'wait host-behind', 'Approve'],
+    ['when approve', { ...VIEW, mergeStateStatus: 'BEHIND' }, 'merge', 'approve'],
+    ['status blocked unexplained', { ...VIEW, mergeStateStatus: 'BLOCKED' }, 'wait host-blocked'],
+  ]) assert.equal(host(view, when), want, probe);
+  const notes = (view, when) => decideHostMerge(view, P, when).note;
+  assert.deepEqual([notes(null), notes({ ...VIEW, mergeStateStatus: 'UNKNOWN' }), notes({ ...VIEW, mergeStateStatus: 'UNSTABLE' }), notes({ ...VIEW, mergeStateStatus: 'BEHIND' }, 'approve')],
+    ['the host could not be read', 'the host has not worked out mergeability yet', 'checks that are not required are failing', 'the base check will bring the branch up to date']);
+  const blocked = (extra) => decideHostMerge({ ...VIEW, mergeStateStatus: 'BLOCKED', ...extra }, P, 'merge');
+  assert.deepEqual(blocked({}).blockers, ['a ruleset or another branch rule']);
+  const named = blocked({ reviewDecision: 'REVIEW_REQUIRED', statusCheckRollup: [run('FAILURE'), run('SUCCESS'), { context: 'ci/test', state: 'FAILURE' }, { context: 'ok', state: 'SUCCESS' }] });
+  assert.deepEqual(named.blockers, ['a required review', 'ci/FAILURE', 'ci/test'], 'status blocked');
+  assert.equal(named.reason, 'The host blocks the merge: a required review, ci/FAILURE, ci/test.');
+  assert.equal(named.nextStep, 'Clear what blocks it, then approve-human to retry.');
+  assert.equal(blocked({ statusCheckRollup: Array.from({ length: 12 }, (_, i) => ({ name: `c${i}`, status: 'COMPLETED', conclusion: 'FAILURE' })) }).blockers.length, 10, 'status many failing');
+  assert.deepEqual(blocked({ statusCheckRollup: [{ name: 'slow', status: 'IN_PROGRESS' }] }).blockers, ['slow'], 'status running');
+  assert.deepEqual(blocked({ reviewDecision: 'CHANGES_REQUESTED' }).blockers, ['changes requested by a reviewer']);
+  assert.deepEqual([host({ ...VIEW, state: 'MERGED' }), decideHostMerge({ ...VIEW, state: 'MERGED' }, null, 'merge').next], ['merge merged', 'head-moved'], 'pinned null with a host view');
+  const hostWait = { next: 'wait', reason: 'The pull request is a draft.' };
+  const job = { id: 'j1', risk: 'low', lastGate: { none: false } };
+  assert.deepEqual(decideApproval({ job: { ...job, hostCheck: hostWait }, recommendation: 'merge' }, noAudit).reasons, ['The host will refuse the merge: The pull request is a draft.']);
+  assert.deepEqual(decideApproval({ job: { ...job, hostCheck: { next: 'merge', note: 'the host could not be read' } }, recommendation: 'merge' }, noAudit).reasons, []);
+});
+
+test('jobRules: the Boundary probes rows S5 and S6, and combineRuleSets: S8 (#32)', () => {
+  const MAIN = [{ name: 'test', cmd: 'node --test test/' }];
+  const rules = (raw, mainChecks = MAIN) => {
+    const r = jobRules(cfg, raw, mainChecks);
+    return r.error ? `error ${r.error.split(' ')[0]}` : `checks ${r.checks.map((c) => c.cmd).join('+') || '-'} slop ${r.slop ? r.slop.maxDiffLines : '-'}`;
+  };
+  const check = (over) => ({ checks: [{ name: 'lint', cmd: 'node lint.js', ...over }] });
+  for (const [probe, raw, want, mainChecks] of [
+    ['cname any, cmd any', check(), 'checks node lint.js slop -'],
+    ['S5 missing', { label: 'x' }, 'checks - slop -'],
+    ['S5 twice', { checks: [check().checks[0], check().checks[0]] }, 'checks node lint.js slop -'],
+    ['S5 stray', check({ timeout: 5 }), 'error checks[0]'],
+    ['cmd same as main', check({ name: 'test', cmd: 'node --test test/' }), 'checks - slop -'],
+    ['cmd trailing space', check({ cmd: 'node --test test/ ' }), 'checks node --test test/  slop -'],
+    ['cmd blank', check({ cmd: ' ' }), 'error checks[0].cmd'],
+    ['cmd number', check({ cmd: 1 }), 'error checks[0].cmd'],
+    ['cname blank', check({ name: '' }), 'error checks[0].name'],
+    ['cmd checks object', { checks: {} }, 'error checks'],
+    ['cname whole file array', [], 'error the'],
+    ['cname no branch file', null, 'checks - slop -'],
+    ['cname empty checks', { checks: [] }, 'checks - slop -'],
+    ['cname constructor', check({ name: 'constructor', cmd: 'node c.js' }), 'checks node c.js slop -'],
+    ['cmd detected main', check({ name: 't', cmd: 'npm run test' }), 'checks - slop -', [{ name: 'test', cmd: 'npm run test' }]],
+    ['main checks unreadable', check(), 'checks node lint.js slop -', 'nope'],
+    ['max_diff=0', { slop: { maxDiffLines: 0 } }, 'checks - slop 0'],
+    ['max_diff=max', { slop: { maxDiffLines: Number.MAX_SAFE_INTEGER } }, `checks - slop ${Number.MAX_SAFE_INTEGER}`],
+    ['max_diff=max+1', { slop: { maxDiffLines: 9007199254740992 } }, 'error slop.maxDiffLines'],
+    ['max_diff fraction', { slop: { maxDiffLines: 800.5 } }, 'error slop.maxDiffLines'],
+    ['max_diff negative', { slop: { maxDiffLines: -1 } }, 'error slop.maxDiffLines'],
+    ['max_diff text', { slop: { maxDiffLines: '800' } }, 'error slop.maxDiffLines'],
+    ['S6 missing', { checks: [] }, 'checks - slop -'],
+    ['S6 twice', JSON.parse('{"slop":{"maxDiffLines":100,"maxDiffLines":900}}'), 'checks - slop 900'],
+    ['S6 stray', { slop: { maxDiffLine: 100 } }, 'error slop.maxDiffLine'],
+    ['max_diff same as main', { slop: cfg.slop }, 'checks - slop -'],
+    ['max_diff mode off', { slop: { mode: 'off' } }, 'error slop.mode'],
+    ['max_diff ignorePaths string', { slop: { ignorePaths: '**' } }, 'error slop.ignorePaths'],
+  ]) assert.equal(rules(raw, mainChecks), want, probe);
+  assert.deepEqual(jobRules(cfg, { slop: { maxDiffLines: 5 } }, MAIN).slop, { ...cfg.slop, maxDiffLines: 5 }, 'over main, keeping its ignorePaths');
+  const set = (over) => ({ scanBlocking: false, checksPass: true, error: null, ...over });
+  for (const [probe, sets, failed] of [
+    ['main_set any, job_set any', { main: set(), job: set() }, []],
+    ['S8 missing', { main: set() }, []],
+    ['S8 twice', { main: set({ scanBlocking: true }), job: set() }, ['main']],
+    ['S8 stray', { main: set(), job: set({ error: 'checks[0]' }) }, ['job']],
+    ['main_set fail', { main: set({ checksPass: false }), job: set() }, ['main']],
+    ['job_set fail', { main: set(), job: set({ checksPass: false }) }, ['job']],
+    ['main_set error', { main: set({ error: 'x' }), job: set() }, ['main']],
+    ['main_set fail both', { main: set({ checksPass: false }), job: set({ scanBlocking: true }) }, ['main', 'job']],
+  ]) assert.deepEqual(combineRuleSets(sets), { pass: !failed.length, failed }, probe);
 });
 
 test('gate base: merge a moved base only into a clean branch with work on it, and send a conflict back', () => {
@@ -675,7 +840,7 @@ test('evidence: a missing build note is one problem, with a missing row for each
   const r = checkBuildNote({ spec: SPEC, note: null, files: FILES, round: 3 });
   assert.deepEqual(r.problems, [{ rule: 'build-note-missing', message: 'build-3.md is missing. Write it in the format in the builder instructions.' }]);
   assert.deepEqual(statuses(r), ['AC1:missing', 'AC2:missing']);
-  assert.deepEqual(rules(evidenceOf('# Spec\n', null)), ['build-note-missing']);
+  assert.deepEqual(rules(evidenceOf('# Spec\n', null)), ['no-criteria'], 'the spec is checked first');
 });
 
 test('evidence: criteria are column-0 list items of the first Acceptance criteria section outside a fence', () => {
@@ -689,10 +854,35 @@ test('evidence: criteria are column-0 list items of the first Acceptance criteri
   assert.match(evidenceOf('## Acceptance criteria\n- AC16a: first\n- AC16A: second\n', note()).problems[0].message, /"first"/);
 });
 
-test('evidence: a spec with no criteria passes any present note', () => {
+test('evidence: no spec, or a spec with no criteria, is one problem and nothing else is checked (#38)', () => {
   for (const spec of ['', '# Spec\n', '# Spec\n\n## Acceptance criteria\n\nNone: this is a spike.\n']) {
-    assert.deepEqual(evidenceOf(spec, 'anything at all\n- AC4: not met'), { problems: [], rows: [], anchors: { spec: [], diff: [] }, specProbes: false });
+    assert.deepEqual(evidenceOf(spec, 'anything at all\n- AC4: not met'), { problems: [checkSpecCriteria(spec)], rows: [], anchors: { spec: [], diff: [] }, specProbes: false });
   }
+  assert.deepEqual(rules(evidenceOf(null, null)), ['spec-missing']);
+});
+
+test('checkSpecCriteria: S7 rows', () => {
+  const rule = (spec) => checkSpecCriteria(spec)?.rule ?? 'pass';
+  const ac = (item, heading = '## Acceptance criteria') => `# Spec\n\n${heading}\n${item}\n`;
+  for (const [probe, spec, want] of [
+    ['ac any, criterion any', ac('- [ ] AC1: Exports rows as CSV.'), 'pass'],
+    ['S7 missing', '# Spec\n\n## Plan\nx\n', 'no-criteria'],
+    ['S7 twice', ac('- [ ] AC1: x\n- [ ] AC1: y'), 'pass'],
+    ['S7 stray', ac('- [ ] AC1: x', '## Plan'), 'no-criteria'],
+    ['criterion no spec file', null, 'spec-missing'],
+    ['criterion blank spec', ' \n\t\n', 'no-criteria'],
+    ['ac suffix', ac('- AC16a: x'), 'pass'],
+    ['ac lower case', ac('- ac1: x'), 'pass'],
+    ['ac indented', ac('  - [ ] AC1: x'), 'no-criteria'],
+    ['ac fenced', ac('```\n- [ ] AC1: x\n```'), 'no-criteria'],
+    ['ac deeper heading', ac('- [ ] AC1: x', '### Acceptance criteria'), 'no-criteria'],
+    ['ac heading title case', ac('- [ ] AC1: x', '## Acceptance Criteria'), 'pass'],
+    ['ac checked box', ac('- [x] AC1: x'), 'pass'],
+    ['ac ordered item', ac('1. AC1: x'), 'pass'],
+    ['criterion bom crlf', '﻿# Spec\r\n\r\n## Acceptance criteria\r\n- [ ] AC1: x\r\n', 'pass'],
+  ]) assert.equal(rule(spec), want, probe);
+  assert.match(checkSpecCriteria(undefined).message, /^spec\.md is missing from the job folder/);
+  assert.match(checkSpecCriteria('').message, /^spec\.md has no numbered acceptance criteria/);
 });
 
 test('evidence: a note without an Acceptance criteria section is one problem naming every criterion', () => {
@@ -787,7 +977,7 @@ test('evidence: the gate file section shows a table, or says why there is none, 
   assert.equal(table, '## Acceptance criteria evidence\n\n| Criterion | Status | Evidence |\n|---|---|---|\n| AC1 | proven | `test/a.test.mjs`, `docs/guide.md` |\n| AC2 | by-hand | by hand: piped a \\| b and saw the quotes. |');
   const missing = renderEvidence(checkBuildNote({ spec: SPEC, note: null, files: FILES, round: 2 }), 2);
   assert.equal(missing, '## Acceptance criteria evidence\n\nbuild-2.md is missing, so no criterion is accounted for.\n\n- build-2.md is missing. Write it in the format in the builder instructions.');
-  assert.equal(renderEvidence(evidenceOf('# Spec\n', 'note'), 1), '## Acceptance criteria evidence\n\nThe spec has no numbered acceptance criteria, so none were checked.');
+  assert.equal(renderEvidence(evidenceOf('# Spec\n', 'note'), 1), `## Acceptance criteria evidence\n\n- ${checkSpecCriteria('').message}`);
   assert.match(renderEvidence(evidenceOf(SPEC, note('- AC1: met.')), 1), /\| AC1 \| unproven \| - \|\n\| AC2 \| missing \| - \|\n\n- AC1 .*\n- AC2 /);
 });
 
@@ -1368,13 +1558,13 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
   }
   assert.deepEqual(spec('`x` `afterGrill`', { probes: { anchors: ['', 7, null, 'x'] } }), ['x']);
   const list = 'afterGrill|autoAnswerHeld|parseGrill|acceptRecommendations|maxAutoAnswers|needsPlanReview|planReview|decideApproval|escalatePaths|escalateRisk|autoMerge|auditRate|'
-    + 'function route(|routing|decidePanel|roundReviewers|conflictOnly|afterReviews|decideBaseCheck|decideGateBase|planJob|specCheck|specReview|REVIEW_CONTRACT.md|missingBoundaryProbes|'
+    + 'function route(|routing|decidePanel|roundReviewers|conflictOnly|afterReviews|decideBaseCheck|decideHeadPin|decideHostMerge|jobRules|combineRuleSets|decideGateBase|planJob|specCheck|specReview|REVIEW_CONTRACT.md|missingBoundaryProbes|'
     + 'missingProbesBeyond|ruleAnchors|grillOutline|grillItem|grillItems|grillLabels|GRILL_HEADINGS|NONE_LINE|beyondConflict|conflictRegions|hunkInside|parseBoundaryProbes|'
     + 'fullPassingRun|hashFraction|autoAnswerCount|path:factory.config.json|probeTable|readTag|probeCoverage|specAnchors|diffAnchors|anchorHits|codeSpans|'
     + 'tableCells|looksLike|DECLARATION|EXPECTED|grillPaths|probeKey|INVISIBLE|NEW_PROBE|COUNT_NAME|commentedLines|GRILL_TITLE|GRILL_HEADING|CLAIM_HELD|'
     + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS';
   assert.deepEqual(DEFAULT_CONFIG.probes.anchors, list.split('|'));
-  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 69);
+  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 73);
 });
 
 test('ruleAnchors: the diff side reads paths, hunk headers and lines, and skips only prose and test files', () => {
@@ -1462,13 +1652,14 @@ test('parseGrill reads only a table under the first Probes beyond the spec headi
 
 test('checkBuildNote asks for probes beyond the spec when an anchor fires, and renderEvidence says which fired', () => {
   const diff = gd(CORE, ['+  decideApproval();']);
-  const r = checkBuildNote({ spec: '# Spec\n', note: '# Build\n', round: 2, diff });
+  const met = '## Acceptance criteria\n- AC1: met. Verified by hand: read the whole file back line by line.\n';
+  const r = checkBuildNote({ spec: '# Spec\n\n## Acceptance criteria\n- AC1: x\n', note: `# Build\n\n${met}`, round: 2, diff });
   assert.deepEqual([rules(r), r.anchors, r.specProbes], [['probes-beyond-missing'], { spec: [], diff: ['decideApproval'] }, false]);
-  assert.match(renderEvidence(r, 2), /checked\.\n\nRule anchors \(lesson L10\): decideApproval from the diff\. The spec has no Boundary probes section\.\n\n- build-2\.md needs/);
-  const ok = checkBuildNote({ spec: probesSpec(), note: `# Build\n\n${BEYOND(NEW_ROW)}`, round: 1, diff });
+  assert.match(renderEvidence(r, 2), /\|\n\nRule anchors \(lesson L10\): decideApproval from the diff\. The spec has no Boundary probes section\.\n\n- build-2\.md needs/);
+  const ok = checkBuildNote({ spec: `${probesSpec()}\n\n## Acceptance criteria\n- AC1: x\n`, note: `# Build\n\n${met}\n${BEYOND(NEW_ROW)}`, round: 1, diff });
   assert.deepEqual([ok.problems, ok.specProbes], [[], true]);
   assert.match(renderEvidence(ok, 1), /\n\nRule anchors \(lesson L10\): afterGrill from the spec; decideApproval from the diff\.$/);
-  assert.deepEqual(rules(checkBuildNote({ spec: probesSpec(), note: null, round: 1 })), ['build-note-missing']);
+  assert.deepEqual(rules(checkBuildNote({ spec: `${probesSpec()}\n\n## Acceptance criteria\n- AC1: x\n`, note: null, round: 1 })), ['build-note-missing']);
   assert.deepEqual(rules(evidenceOf(`${SPEC}\`afterGrill\`\n`, note('- AC1: met. `test/a.test.mjs`'))), ['criterion-unaccounted', 'probes-beyond-missing']);
   assert.deepEqual(rules(evidenceOf(`${SPEC}\`afterGrill\`\n`, '# Build\n')), ['criteria-section-missing', 'probes-beyond-missing']);
 });
