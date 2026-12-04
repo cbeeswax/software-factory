@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_CONFIG, mergeConfig, parseDiff, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 import { credential, defineCase, fileDiff, fixture, pattern } from '../bench/fixture.mjs';
 import { evaluate } from '../bench/adapter.mjs';
-import { compareToFloor, loadCases, measureCosts, readCommitted, renderJson, replayHistory, runBench, scoreCase, staleProblems, validateCases } from '../bench/bench.mjs';
+import { compareToFloor, loadCases, measureCosts, readCommitted, renderFloor, renderJson, replayHistory, runBench, scoreCase, staleProblems, validateCases } from '../bench/bench.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const committed = readCommitted(root);
@@ -119,4 +121,43 @@ test('the repository config ignores bench/ and keeps the default generated files
   const slop = mergeConfig(DEFAULT_CONFIG, JSON.parse(readFileSync(join(root, 'factory', 'factory.config.json'), 'utf8'))).slop;
   assert.deepEqual(slop.ignorePaths, ['factory/lib/core.mjs', 'bench/**']);
   for (const g of [...DEFAULT_CONFIG.slop.generated, 'bench/SCORECARD.md', 'bench/scorecard.json']) assert.ok(slop.generated.includes(g), g);
+});
+
+test('generated bench files check out as the LF bytes the benchmark writes, so a run that changes nothing leaves the tree clean', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-eol-'));
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    git('init', '-q');
+    for (const [key, value] of [['user.email', 'bench@example.invalid'], ['user.name', 'bench'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'true'], ['core.safecrlf', 'false']]) git('config', key, value);
+    copyFileSync(join(root, '.gitattributes'), join(dir, '.gitattributes'));
+    const files = { 'SCORECARD.md': run.markdown, 'scorecard.json': run.json, 'floor.json': renderFloor(committed.floor) };
+    const write = () => { for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, 'bench', name), text); };
+    mkdirSync(join(dir, 'bench'));
+    write();
+    git('add', '-A');
+    git('commit', '-q', '-m', 'seed');
+    for (const name of Object.keys(files)) rmSync(join(dir, 'bench', name));
+    git('checkout', '--', 'bench');
+    for (const [name, text] of Object.entries(files)) {
+      const restored = readFileSync(join(dir, 'bench', name), 'utf8');
+      assert.equal(restored.includes('\r'), false, `${name} checked out with CR`);
+      assert.equal(restored, text, name);
+    }
+    for (const round of [1, 2]) {
+      write();
+      assert.equal(git('status', '--porcelain'), '', `round ${round}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('.gitattributes pins exactly the generated files to LF, with no catch-all line', () => {
+  const pinned = ['bench/SCORECARD.md', 'bench/scorecard.json', 'bench/floor.json', 'factory/LESSONS.md', '.github/agents/factory-*.agent.md'];
+  const rules = readFileSync(join(root, '.gitattributes'), 'utf8').split(/\r?\n/).filter((l) => l.trim() && !l.startsWith('#'));
+  assert.deepEqual(rules, pinned.map((p) => `${p} text eol=lf`));
+  const lf = [...pinned.slice(0, 4), '.github/agents/factory-builder.agent.md'];
+  const plain = ['README.md', 'bench/bench.mjs'];
+  const eol = execFileSync('git', ['check-attr', 'eol', '--', ...lf, ...plain], { cwd: root, encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
+  assert.deepEqual(eol, [...lf.map((p) => `${p}: eol: lf`), ...plain.map((p) => `${p}: eol: unspecified`)]);
 });
