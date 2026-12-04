@@ -210,7 +210,7 @@ The gate runs again at merge time when the base branch moved after it ran (the b
 
 **Gaps are found before code, not after.** The spec check costs one agent. A gap found in review costs a rebuild and a second round of every reviewer.
 
-**Review matched to risk.** A copy change gets two reviewers on a faster model. A high-risk change to personal data gets security, privacy and doubt reviewers on the strongest model. The routing is one function in `factory/lib/core.mjs`.
+**Review matched to risk.** A copy change gets two reviewers on a faster model. A high-risk change to personal data gets security, privacy and doubt reviewers on the strongest model. The routing is one function in `factory/lib/core.mjs`, and the gate corrects it from the files the build actually changed: a build that touches a dependency manifest, an auth module or a stylesheet gains the reviewers for it.
 
 **Humans where judgement matters.** A human is asked at three points, each for a reason:
 
@@ -243,9 +243,10 @@ Everything is in `factory/factory.config.json`.
 | `specReview` | `true` | Run the spec check before building. |
 | `maxSpecRounds` | `2` | Times the spec writer may revise on its own before the open gaps go to a human. |
 | `maxAutoAnswers` | `2` | Times per job the factory may accept the spec check's recommended answers itself when no item needs a human. `0` turns this off. |
-| `probes.anchors` | 76 names (`afterGrill`, `decideApproval`, `REVIEW_CONTRACT.md`, ...) | Names of the functions, config keys and files that decide whether a job skips a human, a reviewer or a stage. A spec or diff that names one needs a `## Boundary probes` section and a probe beyond it (lesson L10). Hand-maintained; `[]` turns the check off. |
+| `probes.anchors` | 79 names (`afterGrill`, `decideApproval`, `REVIEW_CONTRACT.md`, ...) | Names of the functions, config keys and files that decide whether a job skips a human, a reviewer or a stage. A spec or diff that names one needs a `## Boundary probes` section and a probe beyond it (lesson L10). Hand-maintained; `[]` turns the check off. |
 | `playbooks` | see `core.mjs` | Per kind of job: whether it is designed and spec-checked, how the builder approaches it, which skills fit. |
 | `routing` | see `core.mjs` | Which reviewers run for which risk levels, kinds of job and areas of code. |
+| `surfacePaths` | see `core.mjs` | Globs per surface (`deps`, `data`, `auth`, `infra`, `ui`, `docs`), case ignored. When the diff touches a surface intake did not flag, the gate adds it and the reviewers it routes, and says so under `## Re-route` in the gate file. A project's list replaces the default for that surface. |
 | `memory.maxLessonsInBrief` | `12` | How many lessons a job brief carries. |
 | `memory.promoteAfter` | `3` | Recurrences after which a lesson is flagged to become a check. |
 | `skills.autoInstall` | `true` | Install missing agent skills automatically. |
@@ -339,7 +340,7 @@ This project implements the ideas in four talks and that skill, and says so wher
 
 ## Benchmark
 
-Planted problems detected: 27 of 47; false positives: 1 of 24; replay findings: 4
+Planted problems detected: 30 of 47; false positives: 1 of 24; replay findings: 4
 
 That line is the head of [bench/SCORECARD.md](bench/SCORECARD.md): 62 small fixtures, most with one planted problem (a skipped test, a committed key, a stub), the rest near-misses that must not fire, scored against what the gate, the approval rules and the base check do with them today, plus a replay of the gate over this repository's accepted commits and what agents are made to read. `npm run bench` regenerates it. `npm test` fails when the committed scorecard is stale or a number is worse than `bench/floor.json`, so a change to the gate, routing, approval rules or briefs shows its effect in its own diff.
 

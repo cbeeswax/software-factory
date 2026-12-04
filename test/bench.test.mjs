@@ -44,7 +44,7 @@ test('the adapter turns factory decisions into signals and reports a crash inste
   const cited = fixture(fileDiff('src/a.js', { add: ['x'] }), { spec: '## Acceptance criteria\n- AC1: a\n', build: '## Acceptance criteria\n- AC1: met. `test/a.test.js`\n' });
   assert.deepEqual(signals(cited), ['evidence:block:cited-file-missing']);
   const crashed = evaluate({ diff: '', nameStatus: 42 });
-  assert.deepEqual([crashed.unsupported, typeof crashed.error], [['routing'], 'string']);
+  assert.deepEqual([crashed.unsupported, typeof crashed.error], [[], 'string']);
 });
 
 test('each unprobed-rule case fires only its one intended rule, and the clean twin fires nothing', () => {
