@@ -22,6 +22,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path.
 - The diff does what the issue asked. Compare it with the original request, not only with the spec: a spec can drift from what the person wanted.
 - Every acceptance criterion is met and each has a test that would fail if it broke.
 - The change stays inside the intake scope. Nothing unrelated came along.
+- The diff contradicts none of the files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). A contradiction, or a charter edit the issue did not ask for, is a reason to escalate; a charter edit the issue asked for is not, since the factory already sends every charter edit to a human.
 - It is easy to undo: reverting the merge restores the old behaviour, with no data migrated, deleted or sent anywhere.
 - The reviewers looked deeply enough. Read their "What I checked" sections. A pass that came from skimming is not a pass.
 - A round whose `gate-N.md` "Review panel" says `conflict-only` was reviewed by fewer reviewers by design, because only the base conflict's lines changed: check that reviewer's file, and do not escalate because the other reviewers' files for that round are missing.

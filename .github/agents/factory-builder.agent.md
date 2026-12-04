@@ -22,6 +22,7 @@ The orchestrator gives you a job id, a job directory, a worktree path, and a rou
 - `<job dir>/brief.md`: the kind of job this is, how to approach it, the skills that fit, and lessons from earlier jobs. Read it first, and do not repeat a mistake it lists. Its "How to approach this kind of job" section is how you work on this job: a bug is not built like a feature.
 - `<job dir>/spec.md`: what to build. The acceptance criteria are the definition of done.
 - `<job dir>/design.md`, if there is one: the structure to build. If you find it cannot work, stop with `RESULT: blocked` and say why; do not quietly build something else.
+- The files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). Build to them and never edit or contradict one silently: when the spec requires that, do only what the spec says and name the file under "What a human should look at".
 - Round 1: start from the spec.
 - Later rounds, or after a failed gate: read the newest `<job dir>/gate-<round>.md`, every `<job dir>/review-<previous round>-*.md` that failed, `<job dir>/base-<previous round>.md` if it exists, and every `<job dir>/feedback-*.md`. Fix each point, or say in your notes why you did not. Human feedback outranks reviewers; reviewers outrank your own preference.
 

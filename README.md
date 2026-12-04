@@ -247,6 +247,7 @@ Everything is in `factory/factory.config.json`.
 | `playbooks` | see `core.mjs` | Per kind of job: whether it is designed and spec-checked, how the builder approaches it, which skills fit. |
 | `routing` | see `core.mjs` | Which reviewers run for which risk levels, kinds of job and areas of code. |
 | `surfacePaths` | see `core.mjs` | Globs per surface (`deps`, `data`, `auth`, `infra`, `ui`, `docs`), case ignored. When the diff touches a surface intake did not flag, the gate adds it and the reviewers it routes, and says so under `## Re-route` in the gate file. A project's list replaces the default for that surface. |
+| `charter` | `PRODUCT.md`, `DESIGN.md`, `CONSTRAINTS.md`, `GLOSSARY.md`, `CONTEXT.md`, `docs/adr/**` | Root files that form the [product charter](#product-charter), case ignored. `[]` turns it off. |
 | `memory.maxLessonsInBrief` | `12` | How many lessons a job brief carries. |
 | `memory.promoteAfter` | `3` | Recurrences after which a lesson is flagged to become a check. |
 | `skills.autoInstall` | `true` | Install missing agent skills automatically. |
@@ -265,6 +266,14 @@ Everything is in `factory/factory.config.json`.
 | `slop.mode` | `fail` | `fail` blocks on slop findings; `warn` only reports them. Credentials always block. |
 | `collect.sources` | inbox | Where new work comes from (below). |
 | `pricing` | `{}` | Dollars per million tokens by model name, to show cost estimates in `job.mjs status`, `job.mjs stats` and the dashboard. |
+
+### Product charter
+
+A project's charter is the set of files that say what the product is and how it must be built: by default `PRODUCT.md`, `DESIGN.md`, `CONSTRAINTS.md`, `GLOSSARY.md` and `CONTEXT.md` at the repository root and everything under `docs/adr/`, matched without case. `charter` in the config changes the list; `[]` turns it off. Only root paths match, so the factory's own `factory/DESIGN.md` is not a charter file.
+
+- Every job brief lists the charter files on the base branch as binding. The spec writer, builder, code and UI reviewers and approver read them and report a contradiction instead of making one.
+- A change to a charter file, renaming one away included, always goes to a human, even with auto-merge on.
+- The factory neither runs nor depends on a design linter. A project that keeps a `DESIGN.md` can add `npx -p @google/design.md designmd lint DESIGN.md` (exit 1 on errors) to its own `checks` in `factory/factory.config.json`, as the Design tokens row under [Recommended checks](#recommended-checks) shows; `designmd diff A B` exits 1 on a regression.
 
 ### Recommended checks
 

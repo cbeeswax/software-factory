@@ -2066,6 +2066,16 @@ test('charter: when the base could not be read the brief names the globs to read
   assert.match(unread(mergeConfig(cfg, { charter: ['VISION.md'] })), /treat them as binding: `VISION.md`\.$/);
 });
 
+test('charter: the stage agents are told to read it and the README documents it', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  for (const agent of ['spec', 'builder', 'reviewer-code', 'reviewer-ui', 'approver']) {
+    assert.ok(read(`.claude/agents/factory-${agent}.md`).includes('"Product charter"'), `factory-${agent}.md does not name the brief's "Product charter" section`);
+  }
+  const readme = read('README.md');
+  assert.ok(readme.split(/\r?\n/).includes('### Product charter'));
+  assert.ok(readme.includes('designmd diff'));
+});
+
 // Re-routing at the gate (#56): the diff's paths map to surfaces, and the surfaces and reviewers intake missed are added.
 const SURFACE_KEYS = ['deps', 'data', 'auth', 'infra', 'ui', 'docs'];
 const surfaceNames = (files, c = cfg) => surfacesFromPaths(files, c).map((s) => s.surface);

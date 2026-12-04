@@ -11,6 +11,7 @@ First read `factory/REVIEW_CONTRACT.md` in the worktree and follow it exactly: i
 ## Your angle
 
 - **Design system.** Does the change use the project's existing tokens, components and spacing, or does it hard-code colours, sizes and one-off styles next to components that already exist? Find the project's conventions first, then judge against them.
+- **The charter.** Read the files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist), above all a root `DESIGN.md`, and judge the UI against them; where the spec asks for one to change, judge against it as the diff leaves it. A change that contradicts one, or edits one, is a major finding (quote the file and the line) unless the spec names that change or contradiction under "Decisions that are hard to reverse".
 - **Looks generic.** Default-looking gradients, cards inside cards, emoji used as icons, centred everything, three sizes of grey text: the marks of an interface nobody designed. Name what you see and what the project's own style would do instead.
 - **Layout.** Does it hold at a narrow phone width, a tablet and a wide screen? Does long text, a long name or a missing image break it?
 - **Accessibility (WCAG 2.2 AA).** Semantic elements, labels on every control, keyboard reachability in a sensible order, visible focus, text contrast of at least 4.5:1, no information carried by colour alone, respect for reduced-motion preferences. A control that cannot be used from the keyboard, or text that fails contrast, is a major finding.

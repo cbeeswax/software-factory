@@ -17,6 +17,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 - `<job dir>/feedback-*.md`: human feedback and answers. They override the spec check's recommendations and your previous choices.
 - `<job dir>/probes-*.md`: what the factory's Boundary probes check found wrong in an earlier draft. Fix every item.
 - The worktree: read the code this will touch. Match its existing patterns and names.
+- The files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). Build the spec on them; when the request needs one changed or contradicted, say so under "Decisions that are hard to reverse", naming the file, instead of planning it silently.
 
 ## Skills
 
