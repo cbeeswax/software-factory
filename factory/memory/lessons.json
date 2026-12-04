@@ -206,10 +206,11 @@
       "logic"
     ],
     "jobs": [
-      "48-enforce-lesson-l10-in-code-require-a-bou"
+      "48-enforce-lesson-l10-in-code-require-a-bou",
+      "51-harden-the-boundary-probes-brake-config"
     ],
-    "seen": 1,
+    "seen": 2,
     "createdAt": "2026-12-03T23:10:36.789Z",
-    "updatedAt": "2026-12-03T23:10:36.789Z"
+    "updatedAt": "2026-12-04T02:05:39.512Z"
   }
 ]
