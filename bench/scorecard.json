@@ -29,7 +29,7 @@
       "reviewers": { "bytes": 2701, "lines": 49 },
       "spec": { "bytes": 2701, "lines": 49 }
     },
-    "round2Review": { "toldToRead": 2585, "round2Delta": 148, "wholeDiff": 2585 },
+    "round2Review": { "toldToRead": 148, "round2Delta": 148, "wholeDiff": 2585 },
     "failureLine": { "outputLines": 1000, "kept": false, "gateBytes": 3961 },
     "failingTest": { "outputLines": 1000, "kept": true, "gateBytes": 3798 }
   },

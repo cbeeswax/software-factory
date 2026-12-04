@@ -144,8 +144,9 @@ test('happy path: a low-risk local job is built, gated, reviewed and auto-merged
     assert.match(jobText(r, id, 'gate-1.md'), new RegExp(`main at ${lastGate.base.slice(0, 7)}\\.\\n\\nGated commit: ${lastGate.head}\\.\\n\\nDiff: `));
     assert.match(jobText(r, id, 'gate-1.md'), /\n## Checks\n\n- PASS `node check\.js` \(\d+s\)\. Exit code 0\. Test counts unavailable: the output has no node --test summary\.\n/);
     assert.deepEqual(lastGate.checks, [{ name: 'check', cmd: 'node check.js', set: 'main', pass: true, code: 0, ms: lastGate.checks[0].ms, tests: null }]);
-    assert.deepEqual(r.state(id).panels, { 1: { reviewers: ['code', 'qa'], rule: 'full', reason: 'a normal round', beyond: [] } });
-    assert.match(jobText(r, id, 'gate-1.md'), /\n## Review panel\n\nRule: full\. Reviewers: code, qa\. Reason: a normal round\.\nBeyond the conflict: none\.\n$/);
+    const first = { from: null, to: lastGate.head, rule: 'first-review' };
+    assert.deepEqual(r.state(id).panels, { 1: { reviewers: ['code', 'qa'], rule: 'full', reason: 'a normal round', beyond: [], ranges: { code: first, qa: first } } });
+    assert.match(jobText(r, id, 'gate-1.md'), /\n## Review panel\n\nRule: full\. Reviewers: code, qa\. Reason: a normal round\.\nBeyond the conflict: none\.\nRange for code: whole diff, main\.\.\.HEAD \(first-review\)\.\nRange for qa: whole diff, main\.\.\.HEAD \(first-review\)\.\n$/);
     assert.equal(lastGate.merged, undefined, 'the base did not move, so the gate merged nothing');
     assert.doesNotMatch(jobText(r, id, 'gate-1.md'), /this job's config/, "the branch config equals main's, so its rules run once");
 
@@ -237,7 +238,9 @@ test('base check: a conflict with the moved base goes back to the builder, then 
     const gate = r.job('gate', id).out;
     assert.match(gate, /Gate PASSED/);
     assert.deepEqual([r.state(id).stage, r.state(id).verdicts['2']], ['review', {}]);
-    assert.deepEqual(r.state(id).panels['2'], { reviewers: ['code'], rule: 'conflict-only', reason: 'only the base conflict was resolved', beyond: [] });
+    const gated2 = r.state(id).lastGate.head;
+    assert.deepEqual(r.state(id).panels['2'], { reviewers: ['code'], rule: 'conflict-only', reason: 'only the base conflict was resolved', beyond: [], ranges: { code: { from: null, to: gated2, rule: 'merge-in-range' } } });
+    assert.match(gate, /"factory-reviewer-code" \(model [^)]+, whole diff\)/, 'a merge in the range gives the whole diff');
     const gate2 = jobText(r, id, 'gate-2.md');
     assert.match(gate2, /^# Gate, round 2: PASS/);
     assert.match(gate2, /## Review panel\n\nRule: conflict-only\. Reviewers: code\. Reason: only the base conflict was resolved\.\nBeyond the conflict: none\./);
@@ -286,7 +289,8 @@ test('base check: when the reviewed head is no longer in the branch, the round g
     execFileSync('git', ['reset', '-q', '--hard', 'main'], { cwd: wt });
     r.commit(id, 'a.txt', 'job and main\n', 'redo the work on main');
     assert.match(r.job('gate', id).out, /Gate PASSED/);
-    assert.deepEqual(r.state(id).panels['2'], { reviewers: ['code', 'qa'], rule: 'full', reason: 'the resolution could not be read', beyond: [] });
+    const rewritten = { from: null, to: r.state(id).lastGate.head, rule: 'not-ancestor' };
+    assert.deepEqual(r.state(id).panels['2'], { reviewers: ['code', 'qa'], rule: 'full', reason: 'the resolution could not be read', beyond: [], ranges: { code: rewritten, qa: rewritten } });
   } finally { r.cleanup(); }
 });
 
@@ -593,6 +597,43 @@ test('pin: a branch reset to a commit without the reviewed head is not merged, a
   } finally { r.cleanup(); }
 });
 
+test('review range: a returning reviewer reads the delta since its last verdict, a reviewer new to the job the whole diff', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Add a', ['--risk', 'medium', '--surfaces', 'logic']);
+    assert.deepEqual(r.state(id).reviewers.map((x) => x.name), ['code', 'qa', 'security']);
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'a\n');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    const A = r.state(id).lastGate.head;
+    r.jobFile(id, 'review-1-code.md', review('fail', 'a.txt needs a second line'));
+    r.job('verdict', id, 'code', 'fail', '--summary', 'needs work');
+    r.jobFile(id, 'review-1-qa.md', review('pass', 'ok'));
+    r.job('verdict', id, 'qa', 'pass', '--summary', 'ok');
+    assert.equal(r.job('block', id, '--reason', 'stop before security reports').code, 0);
+    assert.equal(r.job('feedback', id, 'fix', 'the', 'code', 'finding').code, 0);
+    assert.deepEqual([r.state(id).stage, r.state(id).round], ['build', 2]);
+
+    r.commit(id, 'a.txt', 'a\nb\n', 'second line');
+    const gate = r.job('gate', id).out;
+    assert.match(gate, /Gate PASSED/);
+    const s = r.state(id);
+    const B = s.lastGate.head;
+    assert.equal(B, worktreeHead(r, id));
+    assert.deepEqual([s.verdicts['1'].code.commit, s.verdicts['1'].qa.commit], [A, A]);
+    assert.ok(gate.includes(`"factory-reviewer-code" (model ${s.reviewers[0].model}, range ${A}..${B})`), gate);
+    assert.ok(gate.includes(`"factory-reviewer-qa" (model ${s.reviewers[1].model}, range ${A}..${B})`), gate);
+    assert.match(gate, /"factory-reviewer-security" \(model [^)]+, whole diff\)\. /);
+    const gate2 = jobText(r, id, 'gate-2.md');
+    assert.ok(gate2.includes(`\nRange for code: ${A}..${B} (delta since round 1).\n`), gate2);
+    assert.ok(gate2.includes('\nRange for security: whole diff, main...HEAD (first-review).'), gate2);
+    assert.deepEqual(s.panels['2'].reviewers, ['code', 'qa', 'security']);
+
+    passAllReviews(r, id);
+    assert.equal(r.state(id).verdicts['2'].code.commit, B);
+  } finally { r.cleanup(); }
+});
+
 test('pin: a commit added after review re-gates as a new round with the full panel, once the worktree is clean (#30)', () => {
   const r = makeRepo();
   try {
@@ -616,6 +657,8 @@ test('pin: a commit added after review re-gates as a new round with the full pan
     assert.match(jobText(r, id, 'merge-1.md'), new RegExp(`${pinned}[\\s\\S]*${late}`));
     assert.match(r.job('gate', id).out, /Gate PASSED/);
     assert.deepEqual(r.state(id).panels[2].reviewers, ['code', 'qa']);
+    assert.equal(r.state(id).lastGate.head, late);
+    assert.deepEqual(r.state(id).panels[2].ranges.code, { from: pinned, to: late, rule: 'delta' }, 'the moved head descends from the reviewed one');
     assert.equal(r.g('rev-parse', 'main').trim(), r.state(id).lastGate.base, 'nothing reached main');
   } finally { r.cleanup(); }
 });

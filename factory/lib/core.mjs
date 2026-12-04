@@ -113,7 +113,8 @@ export const DEFAULT_CONFIG = {
       'conflictRegions', 'hunkInside', 'parseBoundaryProbes', 'fullPassingRun', 'hashFraction', 'autoAnswerCount',
       'path:factory.config.json', 'probeTable', 'readTag', 'probeCoverage', 'specAnchors', 'diffAnchors', 'anchorHits', 'codeSpans', 'tableCells',
       'looksLike', 'DECLARATION', 'EXPECTED', 'grillPaths', 'probeKey', 'INVISIBLE', 'NEW_PROBE', 'COUNT_NAME', 'commentedLines', 'GRILL_TITLE', 'GRILL_HEADING',
-      'CLAIM_HELD', 'ABSOLUTE_PATH', 'HEADING_LIKE', 'SETEXT', 'blankCode', 'anchorList', 'isIdent', 'DIFF_PATH', 'MARKS', 'charterFiles', 'touchedPaths',
+      'CLAIM_HELD', 'ABSOLUTE_PATH', 'HEADING_LIKE', 'SETEXT', 'blankCode', 'anchorList', 'isIdent', 'DIFF_PATH', 'MARKS', 'lastReviewed',
+      'decideReviewRanges', 'reviewRange', 'charterFiles', 'touchedPaths',
     ],
   },
   collect: { label: 'factory:triage', autoQueue: false, maxPerRun: 5, sources: [] },
@@ -357,7 +358,7 @@ export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAUL
   return { merge: reasons.length === 0, reasons };
 }
 
-const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** A commit id as git or the host prints it, trimmed and lower-cased; null when it is not one. */
 const readSha = (x) => (typeof x === 'string' && SHA.test(x.trim().toLowerCase()) ? x.trim().toLowerCase() : null);
 const hostEnum = (x) => (typeof x === 'string' ? x.trim().toUpperCase() : '');
@@ -528,6 +529,65 @@ export function decidePanel({ reopened, previous, resolution }, job, cfg = DEFAU
   const reviewers = all.filter((n) => (cfg.routing.conflictOnly || []).includes(n));
   if (!reviewers.length) return full('no conflict-only reviewer is on this job');
   return { reviewers, rule: 'conflict-only', reason: 'only the base conflict was resolved', beyond: [] };
+}
+
+const hasOwnKey = (o, k) => o !== null && typeof o === 'object' && Object.hasOwn(o, k);
+const ROUND_KEY = /^[1-9]\d*$/;
+
+/**
+ * The verdict each name last gave before `round`: { round, commit } from the newest earlier round holding one
+ * (commit null when the verdict did not record one), or null when it gave none. Skipped rounds are looked past.
+ */
+export function lastReviewed(verdicts, names, round) {
+  const out = Object.create(null);
+  if (!Array.isArray(names)) return out;
+  const rounds = Number.isSafeInteger(round) && round > 0 && verdicts !== null && typeof verdicts === 'object'
+    ? Object.keys(verdicts).filter((k) => ROUND_KEY.test(k) && Number.isSafeInteger(Number(k)) && Number(k) < round).sort((a, b) => b - a)
+    : [];
+  for (const name of names) {
+    if (typeof name !== 'string' || Object.hasOwn(out, name)) continue;
+    const r = rounds.find((k) => hasOwnKey(verdicts[k], name));
+    const entry = r === undefined ? null : verdicts[r][name];
+    out[name] = r === undefined ? null : { round: Number(r), commit: hasOwnKey(entry, 'commit') && typeof entry.commit === 'string' ? entry.commit : null };
+  }
+  return out;
+}
+
+/**
+ * What each reviewer on a round's panel reads: { from, to, rule }, a delta from..to only when its last reviewed
+ * commit is a verified linear, merge-free ancestor of the gated commit; anything else is the whole diff (from null).
+ * Pure: facts[commit] = { ancestor: boolean | null, merges: number | null } for commit..gated, gathered by job.mjs.
+ */
+export function decideReviewRanges(input) {
+  const { reviewers, verdicts, round, gated, facts } = input ?? {};
+  const out = Object.create(null);
+  if (!Array.isArray(reviewers)) return out;
+  const last = lastReviewed(verdicts, reviewers, round);
+  const readable = typeof gated === 'string' && SHA.test(gated);
+  const whole = (rule) => ({ from: null, to: readable ? gated : null, rule });
+  const decide = (seen) => {
+    if (!readable) return whole('unreadable');
+    if (!seen) return whole('first-review');
+    const { commit } = seen;
+    if (commit === null) return whole('unrecorded');
+    if (!SHA.test(commit)) return whole('unreadable');
+    if (commit === gated) return whole('unchanged');
+    const f = hasOwnKey(facts, commit) ? facts[commit] : null;
+    if (f === null || typeof f !== 'object' || typeof f.ancestor !== 'boolean' || !(Number.isSafeInteger(f.merges) && f.merges >= 0)) return whole('unreadable');
+    if (!f.ancestor) return whole('not-ancestor');
+    if (f.merges > 0) return whole('merge-in-range');
+    return { from: commit, to: gated, rule: 'delta' };
+  };
+  for (const name of Object.keys(last)) out[name] = decide(last[name]);
+  return out;
+}
+
+/** The commit range `from..to` a reviewer reads from a recorded ranges map, or null for the whole diff. */
+export function reviewRange(ranges, name) {
+  if (typeof name !== 'string' || !hasOwnKey(ranges, name)) return null;
+  const r = ranges[name];
+  const sha = (x) => typeof x === 'string' && SHA.test(x);
+  return r !== null && typeof r === 'object' && r.rule === 'delta' && sha(r.from) && sha(r.to) && r.from !== r.to ? `${r.from}..${r.to}` : null;
 }
 
 const PLACEHOLDER = /example|changeme|change_me|placeholder|your[-_ ]?|xxxx|\*\*\*\*|<[^>]+>|\$\{|process\.env|os\.environ|dummy|redacted|test[-_]?(key|secret|token|password)/i;
