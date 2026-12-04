@@ -105,7 +105,7 @@ export const DEFAULT_CONFIG = {
     anchors: [
       'afterGrill', 'autoAnswerHeld', 'parseGrill', 'acceptRecommendations', 'maxAutoAnswers', 'needsPlanReview', 'planReview', 'decideApproval',
       'escalatePaths', 'escalateRisk', 'autoMerge', 'auditRate', 'function route(', 'routing', 'decidePanel', 'roundReviewers', 'conflictOnly',
-      'afterReviews', 'decideBaseCheck', 'decideGateBase', 'planJob', 'specCheck', 'specReview', 'REVIEW_CONTRACT.md', 'missingBoundaryProbes',
+      'afterReviews', 'decideBaseCheck', 'decideHeadPin', 'decideHostMerge', 'jobRules', 'combineRuleSets', 'decideGateBase', 'planJob', 'specCheck', 'specReview', 'REVIEW_CONTRACT.md', 'missingBoundaryProbes',
       'missingProbesBeyond', 'ruleAnchors', 'grillOutline', 'grillItem', 'grillItems', 'grillLabels', 'GRILL_HEADINGS', 'NONE_LINE', 'beyondConflict',
       'conflictRegions', 'hunkInside', 'parseBoundaryProbes', 'fullPassingRun', 'hashFraction', 'autoAnswerCount',
       'path:factory.config.json', 'probeTable', 'readTag', 'probeCoverage', 'specAnchors', 'diffAnchors', 'anchorHits', 'codeSpans', 'tableCells',
@@ -177,6 +177,51 @@ export function globToRegExp(glob) {
 export function matchesAny(path, globs = []) {
   const p = path.replace(/\\/g, '/');
   return globs.some((g) => globToRegExp(g).test(p));
+}
+
+const isPlain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+/** Is `v` a value slop setting `key` can take? */
+function slopValue(key, v) {
+  if (key === 'mode') return v === 'fail' || v === 'warn';
+  if (key === 'maxDiffLines' || key === 'maxNewFileLines') return Number.isSafeInteger(v) && v >= 0;
+  return Array.isArray(v) && v.every((x) => typeof x === 'string');
+}
+
+/** What a job's own branch config adds at the gate: `checks` and `slop` only, on top of main's, so a job cannot lower its own bar. raw: the parsed file, or null. mainChecks: main's resolved checks. Any other shape is an `error`; never throws. */
+export function jobRules(mainCfg, raw, mainChecks) {
+  const none = { checks: [], slop: null, error: null };
+  const invalid = (error) => ({ ...none, error });
+  if (raw === null || raw === undefined) return none;
+  if (!isPlain(raw)) return invalid('the file is not a JSON object');
+  const checks = [];
+  if (Object.hasOwn(raw, 'checks')) {
+    if (!Array.isArray(raw.checks)) return invalid('checks must be an array');
+    const seen = new Set((Array.isArray(mainChecks) ? mainChecks : []).map((c) => c?.cmd));
+    for (const [i, c] of raw.checks.entries()) {
+      if (!isPlain(c) || Object.keys(c).sort().join() !== 'cmd,name') return invalid(`checks[${i}] must have exactly the keys name and cmd`);
+      for (const key of ['name', 'cmd']) if (typeof c[key] !== 'string' || !c[key].trim()) return invalid(`checks[${i}].${key} must be a non-blank string`);
+      if (!seen.has(c.cmd)) checks.push({ name: c.name, cmd: c.cmd });
+      seen.add(c.cmd);
+    }
+  }
+  let slop = null;
+  if (Object.hasOwn(raw, 'slop')) {
+    if (!isPlain(raw.slop)) return invalid('slop must be an object');
+    for (const [key, v] of Object.entries(raw.slop)) {
+      if (!Object.hasOwn(DEFAULT_CONFIG.slop, key)) return invalid(`slop.${key} is not a slop setting`);
+      if (!slopValue(key, v)) return invalid(`slop.${key} has a value it cannot take`);
+    }
+    const merged = mergeConfig(mainCfg.slop, raw.slop);
+    if (JSON.stringify(merged) !== JSON.stringify(mainCfg.slop)) slop = merged;
+  }
+  return { checks, slop, error: null };
+}
+
+/** Main's rules and the job's, each `{ scanBlocking, checksPass, error }`: the gate passes only when neither set fails. */
+export function combineRuleSets({ main, job }) {
+  const fails = (set) => Boolean(set) && (Boolean(set.scanBlocking) || set.checksPass === false || Boolean(set.error));
+  const failed = [['main', main], ['job', job]].filter(([, set]) => fails(set)).map(([name]) => name);
+  return { pass: failed.length === 0, failed };
 }
 
 /** Which reviewers a job gets, and on which model. Decided once, at intake, from risk and surfaces. */
@@ -280,10 +325,80 @@ export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAUL
   const touched = files.filter((f) => matchesAny(f, a.escalatePaths));
   if (touched.length) reasons.push(`Touches protected paths: ${touched.slice(0, 5).join(', ')}`);
   if (!job.lastGate || job.lastGate.none) reasons.push('The gate ran no checks, so nothing verified this build');
+  if (job.hostCheck?.next === 'wait') reasons.push(`The host will refuse the merge: ${job.hostCheck.reason}`);
   if (!reasons.length && a.auditRate > 0 && hashFraction(job.id) < a.auditRate) {
     reasons.push(`Spot-check audit (${Math.round(a.auditRate * 100)}% of auto-mergeable jobs get a human look)`);
   }
   return { merge: reasons.length === 0, reasons };
+}
+
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/** A commit id as git or the host prints it, trimmed and lower-cased; null when it is not one. */
+const readSha = (x) => (typeof x === 'string' && SHA.test(x.trim().toLowerCase()) ? x.trim().toLowerCase() : null);
+const hostEnum = (x) => (typeof x === 'string' ? x.trim().toUpperCase() : '');
+const SEND_BACK = 'Send it back with feedback, or reject it.';
+
+/** Is the branch still at the pinned head (job.lastGate.head, what the gate and every reviewer passed)? remote: the fetched pull request head, or null locally. keepsPinned: the moved head descends from the pinned one. A move re-gates as a new round. */
+export function decideHeadPin({ pinned, local, remote = null, keepsPinned = null }, job, cfg = DEFAULT_CONFIG) {
+  const [P, L, R] = [readSha(pinned), readSha(local), readSha(remote)];
+  const hasRemote = remote !== null && remote !== undefined;
+  const short = (s) => String(s).slice(0, 7);
+  if (!P) return { next: 'human', rule: 'head-unpinned', reason: `The job has no reviewed commit to merge, so nothing can be pinned. ${SEND_BACK}` };
+  if (!L || (hasRemote && !R)) return { next: 'human', rule: 'head-unreadable', reason: `The branch head could not be read, so the factory cannot tell whether it is the reviewed commit ${short(P)}. ${SEND_BACK}` };
+  if (L === P && (!hasRemote || R === P)) return { next: 'merge' };
+  const sha = R && R !== P ? R : L;
+  if ((L !== P && R && R !== P && R !== L) || keepsPinned !== true) {
+    return { next: 'human', rule: 'head-diverged', reason: `The branch was reset or force-pushed: it is at ${short(sha)}, which does not build on the reviewed commit ${short(P)}. ${SEND_BACK}` };
+  }
+  if (!(Number.isInteger(job.round) && Number.isInteger(cfg.maxRounds) && job.round < cfg.maxRounds)) {
+    return { next: 'human', rule: 'head-moved', reason: `The branch moved after review (reviewed ${short(P)}, now ${short(sha)}), and all ${cfg.maxRounds} rounds are used. ${SEND_BACK}` };
+  }
+  return { next: 'gate', rule: 'head-moved', round: job.round + 1, sha, reason: `The branch moved after review (reviewed ${short(P)}, now ${short(sha)}), so the new commit goes through the gate and review again.` };
+}
+
+/** What a person does about each host wait. host-queued and host-refused are made by job.mjs after `gh pr merge`. */
+export const HOST_NEXT_STEP = {
+  'host-closed': 'Reopen the pull request, then approve-human to retry; or reject.', 'host-draft': 'Mark it ready for review, then approve-human to retry.',
+  'host-conflict': 'Send it back: feedback <id> "merge the base".', 'host-blocked': 'Clear what blocks it, then approve-human to retry.',
+  'host-behind': 'approve-human to retry (the base check merges the base), or update the branch on the host.',
+  'host-unreadable': 'Check the pull request on the host, then approve-human to retry.', 'host-queued': "Wait for the host's merge queue, then approve-human to record it.",
+  'host-refused': 'Check the pull request on the host, then approve-human to retry; or reject.',
+};
+const GREEN_CONCLUSIONS = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
+
+/** What stops the host merging a BLOCKED pull request, as far as its view says. Never empty. */
+function hostBlockers(view) {
+  const blockers = [];
+  const decision = hostEnum(view.reviewDecision);
+  if (decision === 'REVIEW_REQUIRED') blockers.push('a required review');
+  if (decision === 'CHANGES_REQUESTED') blockers.push('changes requested by a reviewer');
+  const green = (c) => (hostEnum(c?.status) === 'COMPLETED' && GREEN_CONCLUSIONS.includes(hostEnum(c?.conclusion))) || hostEnum(c?.state) === 'SUCCESS';
+  const checks = Array.isArray(view.statusCheckRollup) ? view.statusCheckRollup : [];
+  for (const c of checks.filter((x) => !green(x)).slice(0, 10)) blockers.push(String(c?.name ?? c?.context ?? 'an unnamed check').replace(LINE_BREAKERS, ' ').slice(0, 100));
+  return blockers.length ? blockers : ['a ruleset or another branch rule'];
+}
+
+/** Will the host merge the pinned head? view: `gh pr view`'s parsed JSON, or null. when: 'approve' or 'merge'. */
+export function decideHostMerge(view, pinned, when) {
+  if (view === null || view === undefined) return { next: 'merge', note: 'the host could not be read' };
+  const wait = (rule, reason, blockers = []) => ({ next: 'wait', rule, reason, nextStep: HOST_NEXT_STEP[rule], blockers });
+  const plain = typeof view === 'object' && !Array.isArray(view);
+  const oid = plain ? readSha(view.headRefOid) : null;
+  const state = plain ? hostEnum(view.state) : '';
+  if (!oid || !['OPEN', 'CLOSED', 'MERGED'].includes(state)) return wait('host-unreadable', 'The host answered, but its view of the pull request has no readable head or state.');
+  if (oid !== readSha(pinned)) return { next: 'head-moved', remote: oid };
+  if (state === 'MERGED') return { next: 'merge', merged: true, note: 'already merged' };
+  if (state === 'CLOSED') return wait('host-closed', 'The pull request is closed on the host.');
+  const status = hostEnum(view.mergeStateStatus);
+  if (status === 'DRAFT') return wait('host-draft', 'The pull request is a draft.');
+  if (hostEnum(view.mergeable) === 'CONFLICTING' || status === 'DIRTY') return wait('host-conflict', 'The pull request conflicts with its base on the host.');
+  if (status === 'BEHIND' && when === 'approve') return { next: 'merge', note: 'the base check will bring the branch up to date' };
+  if (status === 'BEHIND') return wait('host-behind', 'The host requires the branch to be up to date with its base, and it is behind.');
+  const blockers = status === 'BLOCKED' ? hostBlockers(view) : null;
+  if (blockers) return wait('host-blocked', `The host blocks the merge: ${blockers.join(', ')}.`, blockers);
+  if (status === 'UNSTABLE') return { next: 'merge', note: 'checks that are not required are failing' };
+  if (status === 'UNKNOWN') return { next: 'merge', note: 'the host has not worked out mergeability yet' };
+  return { next: 'merge' };
 }
 
 /**
@@ -291,8 +406,7 @@ export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAUL
  * Called once with merge and checks null, and again after a re-check with both filled in.
  * Only a clean merge the script made, gated green, skips another review: it adds no lines of the job's own.
  */
-export function decideBaseCheck({ gatedHead, head, baseInHead, worktree, merge, checks }, job, cfg = DEFAULT_CONFIG) {
-  const short = (sha) => String(sha).slice(0, 7);
+export function decideBaseCheck({ gatedHead, head, keepsPinned = null, baseInHead, worktree, merge, checks }, job, cfg = DEFAULT_CONFIG) {
   if (merge === 'conflict' || checks === 'fail') {
     const rule = merge === 'conflict' ? 'base-conflict' : 'base-checks';
     if (job.round < cfg.maxRounds) return { next: 'build', rule, reviewAgain: true, round: job.round + 1 };
@@ -301,9 +415,8 @@ export function decideBaseCheck({ gatedHead, head, baseInHead, worktree, merge, 
   }
   if (merge === 'clean' && checks === 'pass') return { next: 'merge', recheck: true, reviewAgain: false };
   if (merge === 'clean') throw new Error('A clean merge of the base must be gated before it is decided.');
-  if (gatedHead && head !== gatedHead) {
-    return { next: 'human', rule: 'branch-changed', reason: `The branch changed after it was gated (gated ${short(gatedHead)}, now ${short(head)}), so what would merge is not what was reviewed. Send it back with feedback, or reject it.` };
-  }
+  // The branch moved after the gate: decideHeadPin re-gates it, or asks a human.
+  if (gatedHead && head !== gatedHead) return decideHeadPin({ pinned: gatedHead, local: head, keepsPinned }, job, cfg);
   if (baseInHead) return { next: 'merge', recheck: false };
   if (!worktree) return { next: 'human', rule: 'base-unchecked', reason: 'The base branch moved and the worktree is gone, so the merged result cannot be checked. Send it back with feedback, or reject it.' };
   return { next: 'recheck' };
@@ -1209,22 +1322,31 @@ export function missingProbesBeyond({ spec, text, file, diff = '' } = {}, cfg = 
 
 const CITE_HOW = 'Cite a committed file in backticks (`path/to/file`, or `./name` at the root), or write "Verified by hand: <how>".';
 
+/** A build has something to prove only when spec.md exists and has a criterion. Null, or the problem that stops the gate. */
+export function checkSpecCriteria(spec) {
+  if (typeof spec !== 'string') return { rule: 'spec-missing', message: 'spec.md is missing from the job folder, so the build has nothing to prove.' };
+  if (!specCriteria(spec).size) return { rule: 'no-criteria', message: 'spec.md has no numbered acceptance criteria (a "## Acceptance criteria" section with items AC1, AC2, …), so the build has nothing to prove.' };
+  return null;
+}
+
 /**
  * Does the builder's note account for every acceptance criterion with evidence that exists?
- * spec: spec.md text ('' if absent). note: build-<round>.md text, or null when missing.
+ * spec: spec.md text, or null when absent. note: build-<round>.md text, or null when missing.
  * files: the branch's committed files, repository-relative with forward slashes. round: used in messages.
  * diff: the branch's diff, for the rule anchors it names (lesson L10).
  */
 export function checkBuildNote({ spec, note, files = [], round, diff = '' }, cfg = DEFAULT_CONFIG) {
+  const text = typeof spec === 'string' ? spec : '';
+  const probes = { anchors: ruleAnchors({ spec: text, diff }, cfg), specProbes: parseBoundaryProbes(text) !== null };
+  const specProblem = checkSpecCriteria(spec);
+  if (specProblem) return { problems: [specProblem], rows: [], ...probes };
   const criteria = specCriteria(spec);
   const ids = [...criteria.keys()];
-  const probes = { anchors: ruleAnchors({ spec, diff }, cfg), specProbes: parseBoundaryProbes(spec) !== null };
   const missingRows = () => ids.map((id) => ({ id, text: criteria.get(id), status: 'missing', files: [], byHand: null }));
   if (note === null || note === undefined) {
     return { problems: [{ rule: 'build-note-missing', message: `build-${round}.md is missing. Write it in the format in the builder instructions.` }], rows: missingRows(), ...probes };
   }
   const beyond = missingProbesBeyond({ spec, text: note, file: `build-${round}.md`, diff }, cfg);
-  if (!ids.length) return { problems: beyond, rows: [], ...probes };
   const section = sectionLines(fenced(note, true), 'Acceptance criteria');
   if (!section) {
     return { problems: [{ rule: 'criteria-section-missing', message: `build-${round}.md has no "## Acceptance criteria" section. Add a "## Acceptance criteria" section with one item for each of ${ids.join(', ')}.` }, ...beyond], rows: missingRows(), ...probes };
@@ -1260,13 +1382,13 @@ export function checkBuildNote({ spec, note, files = [], round, diff = '' }, cfg
 /** The "## Acceptance criteria evidence" section of gate-<round>.md. */
 export function renderEvidence({ problems, rows, anchors, specProbes }, round) {
   const fired = [['the spec', anchors?.spec], ['the diff', anchors?.diff]].filter(([, a]) => a?.length);
-  const probeLine = fired.length ? ['', `Rule anchors (lesson L10): ${fired.map(([where, a]) => `${a.join(', ')} from ${where}`).join('; ')}.${anchors.diff.length && !specProbes ? ' The spec has no Boundary probes section.' : ''}`] : [];
+  const probeLine = fired.length ? `Rule anchors (lesson L10): ${fired.map(([where, a]) => `${a.join(', ')} from ${where}`).join('; ')}.${anchors.diff.length && !specProbes ? ' The spec has no Boundary probes section.' : ''}` : '';
   const cell = (s) => String(s).replace(/\|/g, '\\|').replace(LINE_BREAKERS, ' ');
   const evidence = (r) => (r.files.length ? r.files.map((f) => `\`${f}\``).join(', ') : r.byHand ? `by hand: ${r.byHand}` : '-');
   const body = problems.some((p) => p.rule === 'build-note-missing') ? [`build-${round}.md is missing, so no criterion is accounted for.`]
-    : rows.length ? ['| Criterion | Status | Evidence |\n|---|---|---|', ...rows.map((r) => `| ${cell(r.id)} | ${r.status} | ${cell(evidence(r))} |`)]
-      : ['The spec has no numbered acceptance criteria, so none were checked.'];
-  return ['## Acceptance criteria evidence', '', body.join('\n'), ...probeLine, ...(problems.length ? ['', problems.map((p) => `- ${p.message}`).join('\n')] : [])].join('\n');
+    : rows.length ? ['| Criterion | Status | Evidence |\n|---|---|---|', ...rows.map((r) => `| ${cell(r.id)} | ${r.status} | ${cell(evidence(r))} |`)] : [];
+  const list = problems.map((p) => `- ${p.message}`).join('\n');
+  return ['## Acceptance criteria evidence', ...[body.join('\n'), probeLine, list].filter(Boolean).flatMap((part) => ['', part])].join('\n');
 }
 
 /** What is wrong with recording `verdict` ('pass' or 'fail') for this review file. Empty means it may be recorded. */

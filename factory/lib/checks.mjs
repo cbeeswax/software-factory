@@ -40,11 +40,11 @@ export function resolveChecks(dir, cfg) {
   return cfg.checks && cfg.checks.length ? cfg.checks : detectChecks(dir);
 }
 
-export function runChecks(dir, cfg) {
-  const checks = resolveChecks(dir, cfg);
+/** Runs main's checks, or with `set: 'job'` the given checks a job's own config adds. Each result names its set. */
+export function runChecks(dir, cfg, { set = 'main', checks = resolveChecks(dir, cfg) } = {}) {
   const results = checks.map((c) => {
     const r = sh(c.cmd, dir);
-    return { name: c.name, cmd: c.cmd, pass: r.code === 0, code: r.code, ms: r.ms, out: r.out };
+    return { name: c.name, cmd: c.cmd, set, pass: r.code === 0, code: r.code, ms: r.ms, out: r.out };
   });
   return { results, pass: results.every((r) => r.pass), none: checks.length === 0 };
 }

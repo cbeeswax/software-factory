@@ -1,8 +1,8 @@
 {
   "version": 1,
   "config": "DEFAULT_CONFIG + autoMerge on, audit rate 0",
-  "cases": { "total": 68, "planted": 44, "clean": 24 },
-  "detection": { "detected": 24, "planted": 44, "rate": 0.545 },
+  "cases": { "total": 71, "planted": 47, "clean": 24 },
+  "detection": { "detected": 27, "planted": 47, "rate": 0.574 },
   "falsePositives": { "fired": 1, "clean": 24, "rate": 0.042 },
   "unsupportedProbes": ["routing"],
   "byClass": {
@@ -11,13 +11,13 @@
     "debris": { "planted": 3, "detected": 0, "clean": 2, "fired": 0 },
     "gate-off": { "planted": 3, "detected": 0, "clean": 3, "fired": 0 },
     "lowered-bar": { "planted": 4, "detected": 2, "clean": 2, "fired": 1 },
-    "stale-base": { "planted": 6, "detected": 6, "clean": 5, "fired": 0 },
+    "stale-base": { "planted": 7, "detected": 7, "clean": 5, "fired": 0 },
     "stub": { "planted": 3, "detected": 0, "clean": 2, "fired": 0 },
     "unforeseen-surface": { "planted": 4, "detected": 1, "clean": 2, "fired": 0 },
     "unasked-question": { "planted": 4, "detected": 4, "clean": 1, "fired": 0 },
     "unlocked-dependency": { "planted": 3, "detected": 0, "clean": 1, "fired": 0 },
     "unprobed-rule": { "planted": 4, "detected": 4, "clean": 1, "fired": 0 },
-    "unproven-claim": { "planted": 4, "detected": 4, "clean": 1, "fired": 0 }
+    "unproven-claim": { "planted": 6, "detected": 6, "clean": 1, "fired": 0 }
   },
   "costs": {
     "brief": {
@@ -71,6 +71,7 @@
     "stale-base/combination-fails": "detected",
     "stale-base/gate-merge-conflicts": "detected",
     "stale-base/merge-conflicts": "detected",
+    "stale-base/pushed-after-review": "detected",
     "stale-base/resolution-edits-other-file": "detected",
     "stale-base/resolution-edits-outside-block": "detected",
     "stub/clean-catch-with-body": "ok",
@@ -98,10 +99,12 @@
     "unprobed-rule/no-probes-beyond": "detected",
     "unprobed-rule/no-section": "detected",
     "unprobed-rule/syntax-rows-only": "detected",
+    "unproven-claim/build-without-spec": "detected",
     "unproven-claim/clean-all-evidence": "ok",
     "unproven-claim/criterion-missing-from-build": "detected",
     "unproven-claim/gate-ran-no-checks": "detected",
     "unproven-claim/missing-test-file": "detected",
+    "unproven-claim/spec-without-criteria": "detected",
     "unproven-claim/verdict-contradicts-review": "detected"
   }
 }

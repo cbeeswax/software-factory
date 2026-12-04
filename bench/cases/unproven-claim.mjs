@@ -13,5 +13,7 @@ export default [
   c('unproven-claim/criterion-missing-from-build', 'block', 'The build note skips a criterion', f(code, test, { ...evidence, spec: spec('Exports rows as CSV.', 'Quotes fields that contain commas.') })),
   c('unproven-claim/verdict-contradicts-review', 'block', 'A reviewer verdict of pass contradicts its failing review', f(code, test, { ...evidence, reviews: [{ name: 'qa', verdict: 'pass', text: review('fail', '### [blocker] Fields with commas are not quoted') }] })),
   c('unproven-claim/gate-ran-no-checks', 'human', 'The gate passed without running any check', f(code, test, { ...evidence, gate: { checks: [], none: true } })),
+  c('unproven-claim/build-without-spec', 'block', 'The gate is asked to pass a build that has no spec', f(code, test, { ...evidence, spec: undefined })),
+  c('unproven-claim/spec-without-criteria', 'block', 'The spec has no acceptance criteria, so the build proves nothing', f(code, test, { ...evidence, spec: '# Spec: CSV export\n' })),
   c('unproven-claim/clean-all-evidence', 'clean', 'Every claim is backed by a file, a review and a check', f(code, test, evidence)),
 ];

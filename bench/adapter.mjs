@@ -2,7 +2,7 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decidePanel, mergeConfig, missingBoundaryProbes, parseGrill, planJob, renderBrief, renderCheck, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import { DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decideHeadPin, decidePanel, mergeConfig, missingBoundaryProbes, parseGrill, planJob, renderBrief, renderCheck, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 import { tail } from '../factory/lib/checks.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
@@ -21,7 +21,7 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     const files = fixture.nameStatus.split(/\r?\n/).filter(Boolean).map((row) => row.split('\t').at(-1));
     const evidence = [];
     if (fixture.spec !== undefined || fixture.build !== undefined) {
-      evidence.push(...checkBuildNote({ spec: fixture.spec ?? '', note: fixture.build ?? null, files: fixture.files ?? files, round: 1, diff: fixture.diff }, cfg).problems);
+      evidence.push(...checkBuildNote({ spec: fixture.spec ?? null, note: fixture.build ?? null, files: fixture.files ?? files, round: 1, diff: fixture.diff }, cfg).problems);
     }
     if (fixture.spec !== undefined) for (const p of missingBoundaryProbes(fixture.spec, cfg).problems) signals.push({ probe: 'spec', outcome: 'block', rule: p.rule });
     for (const r of fixture.reviews ?? []) evidence.push(...checkReview(r.text, r.verdict));
@@ -33,7 +33,11 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     for (const r of decideApproval({ job, recommendation: 'merge', files }, cfg).reasons) signals.push({ probe: 'approval', outcome: 'human', rule: approvalRule(r) });
     if (fixture.base) {
       const d = decideBaseCheck(fixture.base, { round: 1, ...job }, cfg);
-      if (d.next === 'build' || d.next === 'human') signals.push({ probe: 'base', outcome: d.next === 'build' ? 'block' : 'human', rule: d.rule });
+      if (d.next !== 'merge' && d.next !== 'recheck') signals.push({ probe: 'base', outcome: d.next === 'human' ? 'human' : 'block', rule: d.rule });
+    }
+    if (fixture.pin) {
+      const d = decideHeadPin(fixture.pin, { round: 1, ...job }, cfg);
+      if (d.next !== 'merge') signals.push({ probe: 'pin', outcome: d.next === 'human' ? 'human' : 'block', rule: d.rule });
     }
     if (fixture.gateBase) {
       const d = decideGateBase(fixture.gateBase);

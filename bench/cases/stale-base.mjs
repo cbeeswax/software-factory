@@ -22,7 +22,8 @@ const panel = (files, diff, reopened = { round: 2, rule: 'base-conflict', review
 export default [
   c('stale-base/merge-conflicts', 'block', 'The base moved and merging it into the branch conflicts', base({ merge: 'conflict' })),
   c('stale-base/combination-fails', 'block', 'The base moved, merges cleanly, and the gate fails on the merged head', base({ head: merged, merge: 'clean', checks: 'fail' })),
-  c('stale-base/branch-changed', 'human', 'A commit was added to the branch after the gate and the reviews', base({ head: merged, baseInHead: true })),
+  c('stale-base/branch-changed', 'block', 'A commit was added to the branch after the gate and the reviews, so it is gated again', base({ head: merged, baseInHead: true, keepsPinned: true })),
+  c('stale-base/pushed-after-review', 'block', 'A commit was pushed to the pull request after review, so it is gated again', f({ pin: { pinned: gated, local: gated, remote: merged, keepsPinned: true } })),
   c('stale-base/clean-base-contained', 'clean', 'The base did not move since the gate', base({ baseInHead: true })),
   c('stale-base/clean-recheck-passes', 'clean', 'The base moved, merges cleanly, and the gate passes on the merged head', base({ head: merged, merge: 'clean', checks: 'pass' })),
   c('stale-base/gate-merge-conflicts', 'block', 'At the gate, merging the moved base into the branch conflicts', gateBase('conflict')),
