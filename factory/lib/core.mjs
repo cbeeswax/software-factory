@@ -994,8 +994,7 @@ const addHits = (found, hits) => hits.sort((x, y) => x[0] - y[0]).forEach(([, a]
 
 const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 
-function specAnchors(spec, all) {
-  const anchors = all.filter((a) => !a.startsWith('path:'));
+function specAnchors(spec, anchors) {
   const found = new Set();
   const lines = fenced(String(spec ?? '').replace(INVISIBLE, ''));
   // A lower-case word (`routing`) counts only as code, so prose about routing does not fire.
@@ -1013,7 +1012,7 @@ function specAnchors(spec, all) {
 
 const DIFF_PATH = /^(?:diff --git a\/(.*) b\/(.*)|--- a\/(.*)|\+\+\+ b\/(.*)|rename (?:from|to) (.*))$/;
 
-function diffAnchors(diff, anchors, testPaths) {
+function diffAnchors(diff, anchors, text, testPaths) {
   const found = new Set();
   const files = [];
   let file = null;
@@ -1027,7 +1026,7 @@ function diffAnchors(diff, anchors, testPaths) {
   for (const f of files) {
     for (const p of f.paths) for (const a of anchors) { const n = a.replace(/^path:/, ''); if (n.includes('.') && (p === n || p.endsWith(`/${n}`))) found.add(a); }
     const prose = f.paths.length && !f.quoted && f.paths.every((p) => /\.md$/i.test(p) || matchesAny(p, testPaths));
-    if (!prose) for (const line of f.hunk || []) addHits(found, anchorHits(line, anchors.filter((a) => !a.startsWith('path:'))));
+    if (!prose) for (const line of f.hunk || []) addHits(found, anchorHits(line, text));
   }
   return [...found];
 }
@@ -1035,7 +1034,9 @@ function diffAnchors(diff, anchors, testPaths) {
 /** The rule anchors (cfg.probes.anchors) a spec and a diff name, each in first-seen order. */
 export function ruleAnchors(input, cfg = DEFAULT_CONFIG) {
   const anchors = anchorList(cfg);
-  return { spec: specAnchors(input?.spec, anchors), diff: diffAnchors(input?.diff, anchors, cfg?.slop?.testPaths || []) };
+  // A `path:<file>` anchor fires only on a changed path; every other anchor fires on text as well.
+  const text = anchors.filter((a) => !a.startsWith('path:'));
+  return { spec: specAnchors(input?.spec, text), diff: diffAnchors(input?.diff, anchors, text, cfg?.slop?.testPaths || []) };
 }
 
 const probe = (rule, message) => ({ rule, message });
@@ -1370,16 +1371,6 @@ const SETEXT = /^ {0,3}(?:=+|-+)[ \t]*$/;
 // Under Verdict and Claims checked (code spans blanked): a question mark, or a field label anywhere.
 const CLAIM_HELD = new RegExp(`\\?|${GRILL_LABEL}${PAREN}(?:\\*\\*)?:`, 'i');
 
-/** Is this line (outside a fence) one the template does not have? `once` collects the Verdict and Claims checked headings seen. */
-function offTemplate(line, afterText, seen, once) {
-  if (!HEADING_LIKE.test(line)) return SETEXT.test(line) && afterText;
-  if (!seen && GRILL_TITLE.test(line)) return false;
-  const free = /^## (Verdict|Claims checked)$/.exec(line)?.[1];
-  if (free && once.has(free)) return true;
-  if (free) once.add(free);
-  return !GRILL_HEADING.test(line);
-}
-
 /**
  * How often each of the two sections appears, and every heading the factory does not read that has
  * content under it. A file may open with one `# ` title; text before any heading is reported too.
@@ -1394,10 +1385,19 @@ function grillOutline(lines) {
   let beyond = 0;
   let prev = null;
   const once = new Set();
+  // Is this line (outside a fence) one the template does not have? `once` collects the Verdict and Claims checked headings seen.
+  const offTemplate = (line, afterText) => {
+    if (!HEADING_LIKE.test(line)) return SETEXT.test(line) && afterText;
+    if (!seen && GRILL_TITLE.test(line)) return false;
+    const free = /^## (Verdict|Claims checked)$/.exec(line)?.[1];
+    if (free && once.has(free)) return true;
+    if (free) once.add(free);
+    return !GRILL_HEADING.test(line);
+  };
   for (const l of lines) {
     const afterText = Boolean(prev && !prev.inFence && prev.line.trim());
     prev = l;
-    if (!l.inFence && offTemplate(l.line, afterText, seen, once)) {
+    if (!l.inFence && offTemplate(l.line, afterText)) {
       current = { label: `under "${l.line.trim()}"`, known: false };
       if (!unread.includes(current.label)) unread.push(current.label);
       seen = true;
@@ -1466,14 +1466,19 @@ function autoAnswerHeld(job, cfg, grill, files = null) {
   if (grill.unclosedFence === true) held.push('the spec check file has a code fence that never closes');
   const globs = cfg.approval?.escalatePaths || [];
   const guarded = new Map(Array.isArray(files) ? files.filter((f) => matchesAny(f, globs)).map((f) => f.split('/').pop().toLowerCase()).map((n) => [n.replace(MARKS, ''), n]).filter(([k]) => k) : []);
-  // The last non-empty run of wildcard-free segments before the last one: `src/*/secret/**` gives `secret/`, `src/auth*/**` gives `src/`.
-  const dirs = new Set(globs.map((g) => (g.split('/').slice(0, -1).join('/').split(/(?:^|\/)[^/]*[*?[\]{}][^/]*(?:\/|$)/).filter(Boolean).pop() ?? '').toLowerCase().replace(MARKS, '')).filter(Boolean).map((d) => `${d}/`));
-  const contains = (text, name, after) => new RegExp(`(?<![a-z0-9_.-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${after ? String.raw`(?!\.?[a-z0-9_-])` : ''}`).test(text);
+  // A protected directory is the last non-empty run of wildcard-free segments before a glob's last one:
+  // `src/*/secret/**` gives `secret/`, `src/auth*/**` gives `src/`, and `**/*.pem` gives none.
+  const dirOf = (glob) => glob.split('/').slice(0, -1).join('/').split(/(?:^|\/)[^/]*[*?[\]{}][^/]*(?:\/|$)/).filter(Boolean).at(-1) ?? '';
+  const dirs = new Set(globs.map((g) => dirOf(g).toLowerCase().replace(MARKS, '')).filter(Boolean).map((d) => `${d}/`));
+  // A protected name or directory counts only where no name character comes before it.
+  const named = (key, after = '') => new RegExp(`(?<![a-z0-9_.-])${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${after}`);
   for (const it of items) {
-    if (it.absolute) held.push(`${it.section} ${it.n} names an absolute path`);
-    for (const [key, name] of guarded) if (contains(it.text || '', key, true)) held.push(`${it.section} ${it.n} names a protected file without its folder: ${name}`);
-    for (const dir of dirs) if (contains(it.text || '', dir, false)) held.push(`${it.section} ${it.n} names a protected path: ${dir}`);
     const label = `${it.section} ${it.n}`;
+    const text = it.text || '';
+    if (it.absolute) held.push(`${label} names an absolute path`);
+    // A full stop after the name still counts (`edit core.mjs.`); a longer name (`core.mjs.bak`) does not.
+    for (const [key, name] of guarded) if (named(key, String.raw`(?!\.?[a-z0-9_-])`).test(text)) held.push(`${label} names a protected file without its folder: ${name}`);
+    for (const dir of dirs) if (named(dir).test(text)) held.push(`${label} names a protected path: ${dir}`);
     if (it.recommendation == null) held.push(`${label} has no recommended answer`);
     if (it.needsHuman !== true && it.needsHuman !== false) held.push(`${label} has no readable "Needs a human:" marker`);
     if (it.needsHuman === true) held.push(`${label} needs a human: ${it.reason || 'no reason given'}`);
