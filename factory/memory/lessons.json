@@ -335,5 +335,74 @@
     "seen": 1,
     "createdAt": "2026-12-04T20:01:46.169Z",
     "updatedAt": "2026-12-04T20:01:46.169Z"
+  },
+  {
+    "id": "L21",
+    "text": "Code that reads paths from git output (--name-status, --name-only, diff headers) must pass -c core.quotePath=false or decode them with changedPaths in factory/lib/core.mjs (unquoteGitPath). By default git prints non-ASCII names quoted, e.g. \"src/\\303\\251.css\", which no glob matches. Say which in the spec's plan.",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "infra"
+    ],
+    "jobs": [
+      "56-re-route-review-at-the-gate-from-the-sur"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-04T20:28:54.276Z",
+    "updatedAt": "2026-12-04T20:28:54.276Z"
+  },
+  {
+    "id": "L22",
+    "text": "When a spec adds reviewers or stages because of new input (surfaces from the diff, paths, labels), add only what route(job + new input) names and route(job as it stands, same cfg) does not. Diffing against stored job.reviewers lets config drift since intake ride along and announce a reviewer the diff did not cause.",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "56-re-route-review-at-the-gate-from-the-sur"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-04T20:28:55.023Z",
+    "updatedAt": "2026-12-04T20:28:55.023Z"
+  },
+  {
+    "id": "L23",
+    "text": "When a spec makes an agent treat something as a failing finding (major/blocker) or a reason to hold, exempt the case the spec itself sanctions under 'Decisions that are hard to reverse', and say which copy the reviewer judges a file the job edits against (base or as the diff leaves it). Without it a sanctioned change fails review every round until maxRounds.",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [],
+    "jobs": [
+      "58-tell-the-stage-agents-to-honour-the-char"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-04T21:35:32.920Z",
+    "updatedAt": "2026-12-04T21:35:32.920Z"
+  },
+  {
+    "id": "L24",
+    "text": "The checkout has core.autocrlf=true, so repo files a test reads (README.md, .claude/agents/*.md) are CRLF on Windows. A test that compares whole lines must split on /\\r?\\n/ or match /^...\\r?$/m, as skillsNamedIn in test/core.test.mjs does; write that into the spec's test criterion.",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [],
+    "jobs": [
+      "58-tell-the-stage-agents-to-honour-the-char"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-04T21:35:33.666Z",
+    "updatedAt": "2026-12-04T21:35:33.666Z"
   }
 ]
