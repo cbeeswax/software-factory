@@ -2,10 +2,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BRIEF_ROLES, renderBriefs } from '../factory/lib/core.mjs';
 
 const JOB = resolve(dirname(fileURLToPath(import.meta.url)), '../factory/bin/job.mjs');
 
@@ -1197,6 +1198,49 @@ test('the Copilot agent copies are in sync with the Claude agents', () => {
   assert.equal(out.status, 0, out.stderr);
 });
 
+test('role briefs: every brief an agent names is written, and every role brief written is named', () => {
+  const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const agents = readdirSync(join(repo, '.claude', 'agents')).filter((f) => /^factory-.*\.md$/.test(f)).map((f) => join(repo, '.claude', 'agents', f));
+  const named = [...agents, join(repo, 'factory', 'REVIEW_CONTRACT.md')].flatMap((f) => readFileSync(f, 'utf8').match(/brief(?:-[a-z]+)?\.md/g) ?? []);
+  const written = Object.keys(renderBriefs({ title: 'x', type: 'chore', surfaces: [] }, []));
+  for (const name of named) assert.ok(written.includes(name), `${name} is named by an agent but never written`);
+  for (const name of written.filter((n) => n !== 'brief.md')) assert.ok(named.includes(name), `${name} is written but no agent reads it`);
+});
+
+test('role briefs: written with the full brief, printed by --role, and filled in by queue', () => {
+  const r = makeRepo();
+  try {
+    const files = ['brief.md', ...BRIEF_ROLES.map((role) => `brief-${role}.md`)];
+    const has = (id) => files.filter((f) => existsSync(join(r.root, 'factory', 'jobs', id, f)));
+    assert.equal(r.job('create', '--title', 'Role briefs', '--no-setup').code, 0);
+    const id = JSON.parse(r.job('list', '--json').out).at(-1).id;
+    assert.deepEqual(has(id), files, 'before intake');
+    r.jobFile(id, 'intake.md', '# Intake\n');
+    assert.equal(r.job('intake', id, '--decision', 'accept', '--type', 'bug', '--risk', 'low', '--surfaces', 'logic', '--reason', 'ok').code, 0);
+    assert.deepEqual(has(id), files, 'after intake');
+
+    const builder = r.job('brief', id, '--role', 'builder');
+    assert.equal(builder.code, 0);
+    assert.match(builder.out, /This copy is for the Builder/);
+    assert.equal(r.job('brief', '--role', 'reviewers', id).out, `${jobText(r, id, 'brief-reviewers.md')}\n`);
+    const refused = 'ERROR: --role must be one of: intake, design, spec, grill, builder, reviewers. Omit --role for the full brief.\n';
+    for (const args of [[id, '--role', 'approver'], [id, '--role'], [id, '--role='], [id, '--role', ' builder'], ['nosuchjob', '--role', 'nope']]) {
+      assert.deepEqual(r.job('brief', ...args), { code: 1, out: refused }, args.join(' '));
+    }
+
+    const before = JSON.parse(r.job('queue').out);
+    for (const f of ['brief-builder.md', 'brief-reviewers.md']) rmSync(join(r.root, 'factory', 'jobs', id, f));
+    assert.deepEqual(JSON.parse(r.job('queue').out), before);
+    assert.deepEqual(has(id), files, 'queue wrote the missing briefs');
+    assert.equal(r.job('brief', id, '--role', 'builder').out, `${jobText(r, id, 'brief-builder.md')}\n`);
+
+    const pinned = new Date('2020-01-01');
+    utimesSync(join(r.root, 'factory', 'jobs', id, 'brief-builder.md'), pinned, pinned);
+    r.job('queue');
+    assert.equal(statSync(join(r.root, 'factory', 'jobs', id, 'brief-builder.md')).mtimeMs, pinned.getTime(), 'a complete folder is not rewritten');
+  } finally { r.cleanup(); }
+});
+
 test('the kind of job decides the pipeline: a risky feature is designed first, a bug is not', () => {
   const r = makeRepo();
   try {
@@ -1268,6 +1312,8 @@ test('memory: mistakes are recorded, a lesson is learned, and the next job is br
 
     const second = toBuild(r, 'Second job');
     assert.match(readFileSync(join(r.root, 'factory', 'jobs', second, 'brief.md'), 'utf8'), /\*\*Builder\*\*\n- Dates are formatted with formatDate/);
+    assert.match(jobText(r, second, 'brief-builder.md'), /\*\*Builder\*\*\n- Dates are formatted with formatDate/);
+    assert.doesNotMatch(jobText(r, second, 'brief-reviewers.md'), /formatDate/);
 
     const other = toBuild(r, 'Docs only job', ['--risk', 'low', '--surfaces', 'docs']);
     assert.doesNotMatch(readFileSync(join(r.root, 'factory', 'jobs', other, 'brief.md'), 'utf8'), /formatDate/, 'lessons are only shown where they apply');

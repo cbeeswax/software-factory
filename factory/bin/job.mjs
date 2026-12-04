@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
-  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
+  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
   changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs,
 } from '../lib/core.mjs';
@@ -162,8 +162,10 @@ function nextHint(job) {
   }
 }
 
+/** Writes the full brief.md and one brief-<role>.md per stage, while the job is not finished. */
 function writeBrief(job) {
-  if (!TERMINAL.includes(job.stage)) writeJobFile(job, 'brief.md', renderBrief(job, loadLessons(), cfg, baseCharter(job)));
+  if (TERMINAL.includes(job.stage)) return;
+  for (const [name, text] of Object.entries(renderBriefs(job, loadLessons(), cfg, baseCharter(job)))) writeJobFile(job, name, text);
 }
 
 function report(job, headline) {
@@ -243,6 +245,11 @@ commands.queue = () => {
         else pending.push(entry);
       }
     } else warning = `Could not read GitHub issues: ${r.err}`;
+  }
+  if (running.length) {
+    // A job started before role briefs existed has only brief.md until its next report: write the rest now.
+    const names = Object.keys(renderBriefs(running[0], [], cfg, []));
+    for (const j of running) if (names.some((n) => !existsSync(join(jobDir(j.id), n)))) writeBrief(j);
   }
   const slots = Math.max(0, cfg.concurrency - running.length);
   say(JSON.stringify({
@@ -1151,7 +1158,12 @@ commands['pr-preview'] = ({ _ }) => {
   say(prBody(job));
 };
 
-commands.brief = ({ _ }) => { const job = loadJob(_[0]); say(renderBrief(job, loadLessons(), cfg, baseCharter(job))); };
+commands.brief = ({ _, flags }) => {
+  const role = flags.role ?? null;
+  if (role !== null && !BRIEF_ROLES.includes(role)) fail(`--role must be one of: ${BRIEF_ROLES.join(', ')}. Omit --role for the full brief.`);
+  const job = loadJob(_[0]);
+  say(renderBrief(job, loadLessons(), cfg, baseCharter(job), role));
+};
 
 const csv = (v) => (v && v !== true ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : []);
 
@@ -1210,7 +1222,7 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   lesson add|seen|remove|list             The factory's memory of its own mistakes
   learned <job>                           The retro for a finished job is done
   pr-preview <job>                        Check pr.md and print the pull request description as it will be posted
-  brief <job>                             Print the job's brief: plan, approach, lessons that apply
+  brief <job> [--role <role>]             Print the job's brief, or one stage's (intake, design, spec, grill, builder, reviewers)
   next <job> | status [job] | list | stats`);
 
 const [cmd = 'help', ...rest] = process.argv.slice(2);
