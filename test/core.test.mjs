@@ -1906,3 +1906,32 @@ test('charter: the Boundary probes rows over decideApproval', () => {
   ];
   for (const [probe, files, want, over] of rows) assert.deepEqual(approveFiles(files, over), want, probe);
 });
+
+const CHARTER_PARAGRAPH = 'These files on the base branch say what the product is and how it must be built. They are binding: build to them and do not contradict them. If the ticket needs one of them changed or contradicted, say so in your output instead of doing it silently. Any change to one of them goes to a human.';
+
+test('charter: an empty or turned-off charter leaves the brief as it is', () => {
+  for (const job of [briefJob, bareJob]) {
+    const today = renderBrief(job, [briefLesson], cfg);
+    assert.equal(renderBrief(job, [briefLesson], cfg, []), today);
+    assert.doesNotMatch(today, /Product charter/);
+    const off = mergeConfig(cfg, { charter: [] });
+    for (const charter of [null, ['PRODUCT.md']]) assert.equal(renderBrief(job, [briefLesson], off, charter), renderBrief(job, [briefLesson], off));
+  }
+});
+
+test('charter: the brief lists the charter files before the lessons', () => {
+  const section = `## Product charter\n\n${CHARTER_PARAGRAPH}\n\n- \`PRODUCT.md\`\n- \`docs/adr/0001-x.md\`\n\n## Lessons from earlier jobs`;
+  const withPlan = renderBrief(briefJob, [briefLesson], cfg, ['PRODUCT.md', 'docs/adr/0001-x.md']);
+  assert.ok(withPlan.includes(`- **builder:** \`tdd\`\n\n${section}`), withPlan);
+  assert.ok(renderBrief(bareJob, [], cfg, ['PRODUCT.md', 'docs/adr/0001-x.md']).includes(`This job has not been through intake yet.\n\n${section}`));
+  const paths = (n) => Array.from({ length: n }, (_, i) => `docs/adr/${i}.md`);
+  const body = (n) => renderBrief(briefJob, [], cfg, paths(n)).split('## Product charter\n\n')[1].split('\n\n## Lessons')[0].split('\n');
+  assert.deepEqual(body(23).slice(2), [...paths(20).map((p) => `- \`${p}\``), '- and 3 more']);
+  assert.deepEqual(body(20).slice(2), paths(20).map((p) => `- \`${p}\``));
+});
+
+test('charter: when the base could not be read the brief names the globs to read', () => {
+  const unread = (c) => renderBrief(briefJob, [], c, null).split('## Product charter\n\n')[1].split('\n\n## Lessons')[0];
+  assert.equal(unread(cfg), 'The factory could not list the charter files on the base branch. If any of these exist at the repository root, read them yourself and treat them as binding: `PRODUCT.md`, `DESIGN.md`, `CONSTRAINTS.md`, `GLOSSARY.md`, `CONTEXT.md`, `docs/adr/**`.');
+  assert.match(unread(mergeConfig(cfg, { charter: ['VISION.md'] })), /treat them as binding: `VISION.md`\.$/);
+});
