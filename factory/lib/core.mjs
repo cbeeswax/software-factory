@@ -333,7 +333,7 @@ export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAUL
   return { merge: reasons.length === 0, reasons };
 }
 
-const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** A commit id as git or the host prints it, trimmed and lower-cased; null when it is not one. */
 const readSha = (x) => (typeof x === 'string' && SHA.test(x.trim().toLowerCase()) ? x.trim().toLowerCase() : null);
 const hostEnum = (x) => (typeof x === 'string' ? x.trim().toUpperCase() : '');
