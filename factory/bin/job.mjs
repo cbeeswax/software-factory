@@ -8,6 +8,7 @@ import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, decidePanel, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
+  charterFiles, charterGlobs,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobs, loadConfig, readConfigAt, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
@@ -93,6 +94,24 @@ function changedFiles(job) {
   return r.ok ? r.out.split(/\r?\n/).filter(Boolean) : [];
 }
 
+/**
+ * Every path the job's pinned head changes against the base, both sides of a rename, read in the main checkout so a
+ * missing or broken worktree cannot hide a change. null when it cannot be read: approval then fails closed.
+ */
+function touchedPaths(job) {
+  if (!job.baseRef || !job.lastGate?.head) return null;
+  const r = gitRaw(['diff', '--name-only', '-z', '--no-renames', '--no-relative', '--no-color', '--no-ext-diff', `${job.baseRef}...${job.lastGate.head}`]);
+  return r.ok ? r.out.split('\0').filter(Boolean) : null;
+}
+
+/** The product charter files on the base branch, read in the main checkout; null when the base cannot be listed. */
+function baseCharter(job) {
+  if (!charterGlobs(cfg).length) return [];
+  if (!job.baseRef) return null;
+  const r = gitRaw(['ls-tree', '-r', '-z', '--full-tree', '--name-only', job.baseRef]);
+  return r.ok ? charterFiles(r.out.split('\0').filter(Boolean), cfg) : null;
+}
+
 function cleanupWorktree(job) {
   if (job.worktree && existsSync(job.worktree)) gitTry(['worktree', 'remove', '--force', job.worktree]);
   gitTry(['worktree', 'prune']);
@@ -142,7 +161,7 @@ function nextHint(job) {
 }
 
 function writeBrief(job) {
-  if (!TERMINAL.includes(job.stage)) writeJobFile(job, 'brief.md', renderBrief(job, loadLessons(), cfg));
+  if (!TERMINAL.includes(job.stage)) writeJobFile(job, 'brief.md', renderBrief(job, loadLessons(), cfg, baseCharter(job)));
 }
 
 function report(job, headline) {
@@ -939,7 +958,7 @@ commands.approve = ({ _, flags }) => {
   requireStage(job, 'approve');
   if (!['merge', 'escalate'].includes(flags.decision)) fail('--decision must be merge or escalate');
   if (!existsSync(join(jobDir(job.id), 'decision.md'))) fail(`decision.md is missing from ${jobDir(job.id)}. The approver must write it before its recommendation is recorded.`);
-  const verdict = decideApproval({ job, recommendation: flags.decision, files: changedFiles(job) }, cfg);
+  const verdict = decideApproval({ job, recommendation: flags.decision, files: touchedPaths(job) }, cfg);
   job.approval = { recommendation: flags.decision, reason: flags.reason === true ? '' : flags.reason || '', escalations: verdict.reasons, at: new Date().toISOString() };
   if (verdict.merge) return tryMerge(job, 'factory');
   const why = [...verdict.reasons, job.approval.reason].filter(Boolean).join('. ');
@@ -1082,7 +1101,7 @@ commands['pr-preview'] = ({ _ }) => {
   say(prBody(job));
 };
 
-commands.brief = ({ _ }) => { const job = loadJob(_[0]); say(renderBrief(job, loadLessons(), cfg)); };
+commands.brief = ({ _ }) => { const job = loadJob(_[0]); say(renderBrief(job, loadLessons(), cfg, baseCharter(job))); };
 
 const csv = (v) => (v && v !== true ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : []);
 
