@@ -22,12 +22,12 @@
   "costs": {
     "brief": {
       "approver": { "bytes": 2701, "lines": 49 },
-      "builder": { "bytes": 2701, "lines": 49 },
-      "design": { "bytes": 2701, "lines": 49 },
-      "grill": { "bytes": 2701, "lines": 49 },
-      "intake": { "bytes": 2701, "lines": 49 },
-      "reviewers": { "bytes": 2701, "lines": 49 },
-      "spec": { "bytes": 2701, "lines": 49 }
+      "builder": { "bytes": 1628, "lines": 31 },
+      "design": { "bytes": 1479, "lines": 30 },
+      "grill": { "bytes": 1396, "lines": 25 },
+      "intake": { "bytes": 1234, "lines": 24 },
+      "reviewers": { "bytes": 1404, "lines": 25 },
+      "spec": { "bytes": 1569, "lines": 31 }
     },
     "round2Review": { "toldToRead": 148, "round2Delta": 148, "wholeDiff": 2585 },
     "failureLine": { "outputLines": 1000, "kept": false, "gateBytes": 3961 },
