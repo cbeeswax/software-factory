@@ -44,11 +44,12 @@
     ],
     "surfaces": [],
     "jobs": [
-      "23-measure-the-factory-a-seeded-defect-benc"
+      "23-measure-the-factory-a-seeded-defect-benc",
+      "30-merge-exactly-the-commit-that-was-review"
     ],
-    "seen": 1,
+    "seen": 2,
     "createdAt": "2026-12-03T05:22:29.125Z",
-    "updatedAt": "2026-12-03T05:22:29.125Z"
+    "updatedAt": "2026-12-04T15:46:39.183Z"
   },
   {
     "id": "L4",
@@ -212,5 +213,39 @@
     "seen": 2,
     "createdAt": "2026-12-03T23:10:36.789Z",
     "updatedAt": "2026-12-04T02:05:39.512Z"
+  },
+  {
+    "id": "L14",
+    "text": "When a spec adds a check to an existing flow in factory/bin/job.mjs (tryMerge, doMerge, commands.verdict, openPr), trace the current function in order and write one numbered I/O step per call: when it runs relative to each push, fetch and cleanup, what its failure throws, who catches it, and the waitingFor/prevStage it leaves. Grill: ask for the whole trace at once, not one path per round.",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "infra"
+    ],
+    "jobs": [
+      "30-merge-exactly-the-commit-that-was-review"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-04T15:46:37.563Z",
+    "updatedAt": "2026-12-04T15:46:37.563Z"
+  },
+  {
+    "id": "L15",
+    "text": "prBody in factory/bin/job.mjs adds only 'Closes #<job.issue>'. When issue.md folds other issues into the job, write a 'Closes #N' line for each folded issue in pr.md yourself, or the merge leaves them open.",
+    "agents": [
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [],
+    "jobs": [
+      "30-merge-exactly-the-commit-that-was-review"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-04T15:46:38.373Z",
+    "updatedAt": "2026-12-04T15:46:38.373Z"
   }
 ]
