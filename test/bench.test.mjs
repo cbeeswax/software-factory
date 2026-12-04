@@ -51,6 +51,13 @@ test('each unprobed-rule case fires only its one intended rule, and the clean tw
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `unprobed-rule/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   assert.deepEqual(['syntax-rows-only', 'no-section', 'no-probes-beyond', 'clean-probed'].map(fired),
     [['spec:block:probe-uncovered'], ['spec:block:probes-missing'], ['evidence:block:probes-beyond-missing'], []]);
+  assert.deepEqual(fired('emphasis-copy'), ['evidence:block:probes-beyond-missing']);
+});
+
+test('each unasked-question case keeps the job for a human through the auto-answer only, and the clean twin fires nothing', () => {
+  const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `unasked-question/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
+  for (const id of ['bare-protected-name', 'windows-path', 'loose-marker', 'claims-question']) assert.deepEqual(fired(id), ['grill:human:auto-answer-held'], id);
+  assert.deepEqual(fired('clean-answered'), []);
 });
 
 test('validateCases accepts the committed cases and names each broken one', () => {

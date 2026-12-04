@@ -11,8 +11,8 @@ const FULL = [...AS_WRITTEN.slice(0, 4), `| run=0, passed=0, skipped=0 | ${line(
   `| run=max, passed=max | ${line(9999, 9999, 0)} | pass |`, `| R1 edge | ${line(3, 2, 1)} | pass |`, `| R1 past | ${line(4, 2, 1)} | hold |`];
 const spec = (rows) => ['# Spec: rely on the gate\'s test run', '', '## Acceptance criteria', '', '- [ ] AC1: Reviewers rely on a full passing run.', '', '## Plan', '',
   '1. Edit `factory/REVIEW_CONTRACT.md`.', '', ...(rows ? ['## Boundary probes', '', ...DECLARED, '', '| Probe | Input | Expected |', '|---|---|---|', ...rows, ''] : [])].join('\n');
-const build = (beyond = true) => ['# Build, round 1', '', '## Acceptance criteria', '- AC1: met. Proven by `test/rely.test.js` ("relies on a full run").', '',
-  ...(beyond ? ['## Probes beyond the spec', '', '| Probe | Input | Expected |', '|---|---|---|', `| cancelled | ${line(5, 4, 0)} with 1 cancelled | hold |`, ''] : [])].join('\n');
+const build = (beyond = `| cancelled | ${line(5, 4, 0)} with 1 cancelled | hold |`) => ['# Build, round 1', '', '## Acceptance criteria', '- AC1: met. Proven by `test/rely.test.js` ("relies on a full run").', '',
+  ...(beyond ? ['## Probes beyond the spec', '', '| Probe | Input | Expected |', '|---|---|---|', beyond, ''] : [])].join('\n');
 const code = d('src/rely.js', { add: ['export const relies = (s) => s.run > 0 && s.passed === s.run;'] });
 const test = d('test/rely.test.js', { status: 'A', add: ["test('relies on a full run', () => assert.equal(relies({ run: 1, passed: 1 }), true));"] });
 const evidence = (rows, beyond) => ({ spec: spec(rows), build: build(beyond), files: ['src/rely.js', 'test/rely.test.js'] });
@@ -21,5 +21,6 @@ export default [
   c('unprobed-rule/syntax-rows-only', 'block', 'The spec probes only the syntax of the allowed line, not its zero, all-skipped and sum boundaries', f(code, test, evidence(AS_WRITTEN))),
   c('unprobed-rule/no-section', 'block', 'The spec changes a skip rule and has no Boundary probes section', f(code, test, evidence(null))),
   c('unprobed-rule/no-probes-beyond', 'block', 'The build note adds no probe beyond the spec\'s table', f(code, test, evidence(FULL, false))),
+  c('unprobed-rule/emphasis-copy', 'block', 'The build note\'s only probe beyond the spec is a spec Input in bold', f(code, test, evidence(FULL, `| bold copy | **${line(3, 2, 1)}** | hold |`))),
   c('unprobed-rule/clean-probed', 'clean', 'The spec probes every boundary and the builder adds one more', f(code, test, evidence(FULL))),
 ];

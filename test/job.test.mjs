@@ -661,6 +661,7 @@ test('high-pain work stops for human plan review before any code is written', ()
     assert.match(specDone(r, id).out, /Waiting for a human to approve the plan/);
     assert.equal(r.state(id).stage, 'needs-human');
     assert.equal(r.state(id).waitingFor, 'plan');
+    assert.equal(r.state(id).blockedReason, 'Plan review: read spec.md and approve it, or give feedback, before any code is written.');
 
     assert.equal(r.job('feedback', id, 'use', 'a', 'separate', 'table').code, 0);
     assert.equal(r.state(id).stage, 'spec', 'feedback sends the plan back to the spec agent');
@@ -812,7 +813,7 @@ test('Boundary probes: a diff that edits a skip rule fails the gate until the bu
 });
 
 // A spec check file in the marked format: one gap with this answer and this marker.
-const markedGrill = (answer = 'Use the default.', marker = 'no') => `# Spec check\n\n## Questions for a human\nNone.\n\n## Gaps the spec writer should close\n- **Gap:** something.\n  **Answer:** ${answer}\n  **Needs a human:** ${marker}\n`;
+const markedGrill = (answer = 'Use the default.', marker = 'no') => `# Spec check, round 2: REVISE\n\n## Questions for a human\nNone.\n\n## Gaps the spec writer should close\n- **Gap:** something.\n  **Answer:** ${answer}\n  **Needs a human:** ${marker}\n`;
 
 // Takes a job through the spec check with this grill file and result, revising first when the rounds must be used up.
 function grillWith(r, id, text, result = 'revise') {
@@ -850,6 +851,11 @@ test('spec check: an item that needs a human, or names a protected path, still s
     const other = toBuild(r, 'Protected path', undefined, 'feature');
     assert.match(grillWith(r, other, markedGrill('Edit `factory/lib/core.mjs`.')), /- gap 1 names a protected path: factory\/lib\/core\.mjs/);
     assert.equal(r.state(other).stage, 'needs-human');
+
+    // The worktree commits factory/factory.config.json, a protected file, so its bare name holds too.
+    const bare = toBuild(r, 'Bare name', undefined, 'feature');
+    assert.match(grillWith(r, bare, markedGrill('Leave `factory.config.json` alone.')), /- gap 1 names a protected file without its folder: factory\.config\.json/);
+    assert.equal(r.state(bare).stage, 'needs-human');
   } finally { r.cleanup(); }
 });
 

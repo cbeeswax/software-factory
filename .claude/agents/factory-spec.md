@@ -32,11 +32,11 @@ The brief says what kind of job this is. A bug spec states the wrong behaviour, 
 When the spec names a function, config key or file that decides whether a job skips a human, a reviewer or a stage (the names in `probes.anchors` in `DEFAULT_CONFIG`, `factory/lib/core.mjs`), `job.mjs spec-done` refuses it until its `## Boundary probes` section passes, and lists what is wrong in `probes-<spec round>.md`. A spec that has the section is always checked. The rule's pass condition is an allowlist: name the exact input shapes it passes, and probe every boundary.
 
 - Declare each allowed input line as `- S1: ` followed by one code span holding its shape, and nothing else on the line (a double-backtick span when the shape holds backticks). Declare each relation between values as `- R1: ` and one code span, such as `passed + skipped = run`. A line that looks like a declaration but is not exactly one is a problem and declares nothing.
-- Every value in a shape is a placeholder: `<name>` for text, `<name:n>` for a number, the name lower case and used once. Type every number as `<name:n>`: code cannot check a literal number.
+- Every value in a shape is a placeholder: `<name>` for text, `<name:n>` for a number, the name lower case and used once. Type every number as `<name:n>`: code cannot check a literal number. A text placeholder named as a count (`<n>`, `<n2>`, `<count>`, `<num>`, `<total>`, or ending in `_n`, `_count`, `_num` or `_total`) is a problem.
 - Then a `| Probe | Input | Expected |` table. Probe holds comma-separated tags; Expected is `pass` or `hold`, with an optional note in parentheses. Rows end at the first line that does not start with `|`.
 - Coverage: per shape the tags `S1 missing`, `S1 twice` and `S1 stray`; per placeholder one tag naming it (`cmd any`); per number `run=0` and `run=max`, where max is the largest value the rule should accept or could see; per relation `R1 edge` and `R1 past`. Where a bound exists, add a `run=max+1` row as well. One row cannot hold both ends of a value or both sides of a relation.
 
-A change that adds a function or config key deciding a skip must add its name to `probes.anchors` in `DEFAULT_CONFIG`; the list is hand-maintained.
+A change that adds a function or config key deciding a skip must add its name to `probes.anchors` in `DEFAULT_CONFIG`; the list is hand-maintained. An anchor written `path:<file>`, such as `path:factory.config.json`, fires only when the diff changes a file of that name, never on text.
 
 ## Output
 
