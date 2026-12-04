@@ -109,6 +109,9 @@ export const DEFAULT_CONFIG = {
     escalateRisk: ['high'],
     escalatePaths: ['**/migrations/**', '**/billing/**', '**/auth/**', '.github/**', 'factory/**', '.claude/**'],
   },
+  // The product charter: durable intent files at the repository root, matched case-insensitively. The brief
+  // lists the ones on the base branch, and any change to one needs a human (decideApproval). [] turns it off.
+  charter: ['PRODUCT.md', 'DESIGN.md', 'CONSTRAINTS.md', 'GLOSSARY.md', 'CONTEXT.md', 'docs/adr/**'],
   slop: {
     mode: 'fail',
     maxDiffLines: 800,
@@ -129,7 +132,7 @@ export const DEFAULT_CONFIG = {
       'path:factory.config.json', 'probeTable', 'readTag', 'probeCoverage', 'specAnchors', 'diffAnchors', 'anchorHits', 'codeSpans', 'tableCells',
       'looksLike', 'DECLARATION', 'EXPECTED', 'grillPaths', 'probeKey', 'INVISIBLE', 'NEW_PROBE', 'COUNT_NAME', 'commentedLines', 'GRILL_TITLE', 'GRILL_HEADING',
       'CLAIM_HELD', 'ABSOLUTE_PATH', 'HEADING_LIKE', 'SETEXT', 'blankCode', 'anchorList', 'isIdent', 'DIFF_PATH', 'MARKS', 'lastReviewed',
-      'decideReviewRanges', 'reviewRange', 'surfacesFromPaths', 'decideReroute', 'surfacePaths',
+      'decideReviewRanges', 'reviewRange', 'charterFiles', 'touchedPaths', 'surfacesFromPaths', 'decideReroute', 'surfacePaths',
     ],
   },
   collect: { label: 'factory:triage', autoQueue: false, maxPerRun: 5, sources: [] },
@@ -196,6 +199,21 @@ export function globToRegExp(glob, { ignoreCase = false } = {}) {
 export function matchesAny(path, globs = [], { ignoreCase = false } = {}) {
   const p = path.replace(/\\/g, '/');
   return globs.some((g) => globToRegExp(g, { ignoreCase }).test(p));
+}
+
+/** The effective charter globs: cfg.charter when it is a list of non-empty strings ([] turns the charter off), else the default. */
+export function charterGlobs(cfg = DEFAULT_CONFIG) {
+  const c = cfg?.charter;
+  return Array.isArray(c) && c.every((g) => typeof g === 'string' && g) ? c : DEFAULT_CONFIG.charter;
+}
+
+/** The paths that are product charter files, case-insensitively, in input order without duplicates and in their original spelling. */
+export function charterFiles(paths, cfg = DEFAULT_CONFIG) {
+  if (!Array.isArray(paths)) return [];
+  const res = charterGlobs(cfg).map((g) => new RegExp(globToRegExp(g).source, 'i'));
+  const found = new Set();
+  for (const p of paths) if (typeof p === 'string' && res.some((re) => re.test(p.replace(/\\/g, '/')))) found.add(p);
+  return [...found];
 }
 
 const isPlain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -409,8 +427,15 @@ export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAUL
   if (!a.autoMerge) reasons.push('Auto-merge is turned off');
   if (job.plan && job.plan.autoMerge === false) reasons.push(`A ${job.type} is never merged without a human`);
   if (a.escalateRisk.includes(job.risk)) reasons.push(`Risk is ${job.risk}`);
-  const touched = files.filter((f) => matchesAny(f, a.escalatePaths));
+  // files null (or not a list) means the changed files could not be read: fail closed rather than pass every path rule.
+  const list = Array.isArray(files) ? files : null;
+  const touched = (list ?? []).filter((f) => typeof f === 'string' && matchesAny(f, a.escalatePaths));
   if (touched.length) reasons.push(`Touches protected paths: ${touched.slice(0, 5).join(', ')}`);
+  if (list === null) reasons.push('Could not list the files this job changed, so protected paths and the product charter were not checked');
+  else {
+    const charter = charterFiles(list, cfg);
+    if (charter.length) reasons.push(`Changes the product charter: ${charter.slice(0, 5).join(', ')}`);
+  }
   if (!job.lastGate || job.lastGate.none) reasons.push('The gate ran no checks, so nothing verified this build');
   if (job.hostCheck?.next === 'wait') reasons.push(`The host will refuse the merge: ${job.hostCheck.reason}`);
   if (!reasons.length && a.auditRate > 0 && hashFraction(job.id) < a.auditRate) {
@@ -1029,8 +1054,28 @@ function lessonLines(lessons) {
   return out;
 }
 
-/** The one page every agent reads first: what kind of job this is, how to approach it, what was learned before. */
-export function renderBrief(job, lessons, cfg = DEFAULT_CONFIG) {
+const CHARTER_LISTED = 20;
+/** The brief's "Product charter" section: the charter files on the base branch, or null when they could not be listed. */
+function charterLines(charter, cfg) {
+  const globs = charterGlobs(cfg);
+  if (!globs.length || (Array.isArray(charter) && !charter.length)) return [];
+  const head = ['## Product charter', ''];
+  if (!Array.isArray(charter)) {
+    return [...head, `The factory could not list the charter files on the base branch. If any of these exist at the repository root, read them yourself and treat them as binding: ${globs.map((g) => `\`${g}\``).join(', ')}.`, ''];
+  }
+  const more = charter.length - CHARTER_LISTED;
+  return [
+    ...head,
+    'These files on the base branch say what the product is and how it must be built. They are binding: build to them and do not contradict them. If the ticket needs one of them changed or contradicted, say so in your output instead of doing it silently. Any change to one of them goes to a human.',
+    '', ...charter.slice(0, CHARTER_LISTED).map((p) => `- \`${p}\``), ...(more > 0 ? [`- and ${more} more`] : []), '',
+  ];
+}
+
+/**
+ * The one page every agent reads first: what kind of job this is, how to approach it, what was learned before.
+ * charter: the product charter files on the base branch ([] prints nothing), or null when they could not be listed.
+ */
+export function renderBrief(job, lessons, cfg = DEFAULT_CONFIG, charter = []) {
   const plan = job.plan;
   const lines = [`# Job brief: ${job.title}`, '', 'Generated by the factory from the intake decision and the factory\'s memory. Read it before anything else.', ''];
   if (plan) {
@@ -1038,6 +1083,7 @@ export function renderBrief(job, lessons, cfg = DEFAULT_CONFIG) {
     const skills = Object.entries(plan.skills);
     if (skills.length) lines.push('## Skills that fit this job', '', 'Load the ones for your stage if your harness has them, in addition to the ones in your own instructions.', '', ...skills.map(([agent, list]) => `- **${agent}:** ${list.map((s) => `\`${s}\``).join(', ')}`), '');
   } else lines.push('This job has not been through intake yet.', '');
+  lines.push(...charterLines(charter, cfg));
   const picked = selectLessons(lessons, { type: job.type, surfaces: job.surfaces }, cfg.memory.maxLessonsInBrief);
   lines.push('## Lessons from earlier jobs', '');
   if (!picked.length) lines.push('None recorded yet that apply here.');

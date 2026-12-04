@@ -1356,3 +1356,68 @@ test('recorded tokens are shown per stage in status and totalled by stage and mo
     assert.deepEqual(stats.tokensByModel, { opus: { tokens: 1000000, cost: 15 }, unknown: { tokens: 500, cost: null } });
   } finally { r.cleanup(); }
 });
+
+// ---------------------------------------------------------------- product charter
+
+const CHARTER_REASON = 'Changes the product charter: PRODUCT.md';
+const assertCharterHeld = (r, id, what) => {
+  const s = r.state(id);
+  assert.deepEqual([s.stage, s.waitingFor], ['needs-human', 'approval'], what);
+  assert.ok(s.blockedReason.includes(CHARTER_REASON), `${what}: ${s.blockedReason}`);
+};
+
+test('charter: the brief lists the charter files on the base branch, re-read on every render', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Add a thing');
+    assert.doesNotMatch(jobText(r, id, 'brief.md'), /## Product charter/);
+    onMain(r, 'PRODUCT.md', '# Product\n');
+    assert.match(r.job('brief', id).out, /## Product charter[\s\S]*- `PRODUCT.md`/);
+    r.commit(id, 'DESIGN.md', '# Design written by the job\n');
+    specDone(r, id);
+    const brief = jobText(r, id, 'brief.md');
+    assert.match(brief, /- `PRODUCT.md`/);
+    assert.doesNotMatch(brief, /`DESIGN.md`/, 'a file only on the job branch is not charter');
+  } finally { r.cleanup(); }
+});
+
+test('charter: approve escalates a job that edits or renames a charter file', () => {
+  const r = makeRepo();
+  try {
+    onMain(r, 'PRODUCT.md', '# Product\n');
+    const edit = toApprove(r, 'Edit the product', 'PRODUCT.md', '# Product, rewritten\n');
+    assert.match(r.job('approve', edit, '--decision', 'merge', '--reason', 'ok').out, /Escalated to a human/);
+    assertCharterHeld(r, edit, 'edit');
+
+    const rename = toBuild(r, 'Move the product file');
+    specDone(r, rename);
+    const wt = r.state(rename).worktree;
+    mkdirSync(join(wt, 'docs'), { recursive: true });
+    execFileSync('git', ['mv', 'PRODUCT.md', 'docs/product.md'], { cwd: wt });
+    execFileSync('git', ['commit', '-q', '-m', 'move'], { cwd: wt });
+    r.jobFile(rename, 'pr.md', PR_DESCRIPTION);
+    r.jobFile(rename, 'build-1.md', BUILD_NOTE);
+    assert.match(r.job('gate', rename).out, /Gate PASSED/);
+    passAllReviews(r, rename);
+    r.job('approve', rename, '--decision', 'merge', '--reason', 'ok');
+    assertCharterHeld(r, rename, 'rename');
+  } finally { r.cleanup(); }
+});
+
+test('charter: approve reads the changed files from the pinned head, whatever state the worktree is in', () => {
+  const r = makeRepo();
+  try {
+    onMain(r, 'PRODUCT.md', '# Product\n');
+    const breakWorktree = {
+      'worktree removed': (wt) => rmSync(wt, { recursive: true, force: true, maxRetries: 5 }),
+      'worktree without git link': (wt) => rmSync(join(wt, '.git'), { force: true }),
+      'worktree on another commit': (wt) => execFileSync('git', ['checkout', '-q', '--detach', 'main'], { cwd: wt }),
+    };
+    for (const [what, damage] of Object.entries(breakWorktree)) {
+      const id = toApprove(r, `Edit the product (${what})`, 'PRODUCT.md', `# Product, ${what}\n`);
+      damage(r.state(id).worktree);
+      r.job('approve', id, '--decision', 'merge', '--reason', 'ok');
+      assertCharterHeld(r, id, what);
+    }
+  } finally { r.cleanup(); }
+});

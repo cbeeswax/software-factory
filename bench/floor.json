@@ -1,10 +1,10 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 30,
+  "detected": 33,
   "falsePositivesMax": 1,
   "replayFindingsMax": 4,
   "byClass": {
-    "charter-edit": { "detected": 0 },
+    "charter-edit": { "detected": 3 },
     "credential": { "detected": 3 },
     "debris": { "detected": 0 },
     "gate-off": { "detected": 0 },

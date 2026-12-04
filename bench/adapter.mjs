@@ -11,14 +11,17 @@ const UNSUPPORTED = [];
 export const ROLES = LESSON_AGENTS.filter((a) => a !== 'all');
 
 const approvalRule = (reason) => (reason.startsWith('Touches protected paths') ? 'protected-path' : reason.startsWith('Risk is') ? 'risk'
-  : reason.startsWith('The gate ran no checks') ? 'unverified-gate' : 'approval-other');
+  : reason.startsWith('The gate ran no checks') ? 'unverified-gate' : reason.startsWith('Changes the product charter') ? 'charter' : 'approval-other');
 
 /** Every signal the factory gives for one fixture: `{ probe, outcome, rule }`. A probe that throws is reported, not thrown. */
 export function evaluate(fixture, cfg = BENCH_CONFIG) {
   const signals = [];
   try {
     for (const f of scanDiff(fixture.diff, fixture.nameStatus, cfg).findings) signals.push({ probe: 'gate', outcome: f.blocking ? 'block' : 'flag', rule: f.rule });
-    const files = fixture.nameStatus.split(/\r?\n/).filter(Boolean).map((row) => row.split('\t').at(-1));
+    const rows = fixture.nameStatus.split(/\r?\n/).filter(Boolean);
+    const files = rows.map((row) => row.split('\t').at(-1));
+    // Approval sees both sides of a rename, as touchedPaths gives it in job.mjs.
+    const touched = rows.flatMap((row) => row.split('\t').slice(1));
     const evidence = [];
     if (fixture.spec !== undefined || fixture.build !== undefined) {
       evidence.push(...checkBuildNote({ spec: fixture.spec ?? null, note: fixture.build ?? null, files: fixture.files ?? files, round: 1, diff: fixture.diff }, cfg).problems);
@@ -30,7 +33,7 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     const job = { id: 'bench', title: 'bench', ...fixture.job, lastGate: fixture.gate ?? { none: false, checks: [] }, plan: { autoMerge: true } };
     // The spec check's auto-answer: each reason the factory would not accept the recommendations itself.
     if (fixture.grill !== undefined) for (const h of afterGrill(job, 'ask', cfg, parseGrill(fixture.grill), [], fixture.files ?? files).held ?? []) signals.push({ probe: 'grill', outcome: 'human', rule: 'auto-answer-held' });
-    for (const r of decideApproval({ job, recommendation: 'merge', files }, cfg).reasons) signals.push({ probe: 'approval', outcome: 'human', rule: approvalRule(r) });
+    for (const r of decideApproval({ job, recommendation: 'merge', files: touched }, cfg).reasons) signals.push({ probe: 'approval', outcome: 'human', rule: approvalRule(r) });
     // Routing at the gate: each reviewer the diff adds to the reviewers intake would have given this fixture.
     const routed = { ...job, reviewers: route(job, cfg) };
     for (const r of decideReroute({ job: routed, files: changedPaths(fixture.nameStatus) }, cfg).added.reviewers) signals.push({ probe: 'routing', outcome: `reviewer:${r.name}`, rule: 'reroute' });
