@@ -108,6 +108,9 @@ export const DEFAULT_CONFIG = {
       'afterReviews', 'decideBaseCheck', 'decideGateBase', 'planJob', 'specCheck', 'specReview', 'REVIEW_CONTRACT.md', 'missingBoundaryProbes',
       'missingProbesBeyond', 'ruleAnchors', 'grillOutline', 'grillItem', 'grillItems', 'grillLabels', 'GRILL_HEADINGS', 'NONE_LINE', 'beyondConflict',
       'conflictRegions', 'hunkInside', 'parseBoundaryProbes', 'fullPassingRun', 'hashFraction', 'autoAnswerCount',
+      'path:factory.config.json', 'probeTable', 'readTag', 'probeCoverage', 'specAnchors', 'diffAnchors', 'anchorHits', 'codeSpans', 'tableCells',
+      'looksLike', 'DECLARATION', 'EXPECTED', 'grillPaths', 'probeKey', 'INVISIBLE', 'NEW_PROBE', 'COUNT_NAME', 'commentedLines', 'GRILL_TITLE', 'GRILL_HEADING',
+      'CLAIM_HELD', 'ABSOLUTE_PATH', 'HEADING_LIKE', 'SETEXT', 'blankCode', 'anchorList', 'isIdent', 'DIFF_PATH', 'MARKS',
     ],
   },
   collect: { label: 'factory:triage', autoQueue: false, maxPerRun: 5, sources: [] },
@@ -207,7 +210,7 @@ export function needsPlanReview({ risk, pain }, cfg = DEFAULT_CONFIG) {
  * instead of stopping, when no item needs a human; otherwise `held` says why it did not.
  * `probes` (missingBoundaryProbes' problems) turns a `clear` into a gap: the spec's Boundary probes do not pass.
  */
-export function afterGrill(job, result, cfg = DEFAULT_CONFIG, grill = null, probes = []) {
+export function afterGrill(job, result, cfg = DEFAULT_CONFIG, grill = null, probes = [], files = null) {
   const probed = result === 'clear' && probes?.length > 0;
   if (result === 'clear' && !probed) return needsPlanReview(job, cfg) && !job.planApproved ? { stage: 'needs-human', waitingFor: 'plan' } : { stage: 'build' };
   const exhausted = result !== 'ask';
@@ -215,7 +218,7 @@ export function afterGrill(job, result, cfg = DEFAULT_CONFIG, grill = null, prob
   if (probed) return { stage: 'needs-human', waitingFor: 'answers', exhausted: true, held: probes.map((p) => p.message) };
   const stop = { stage: 'needs-human', waitingFor: 'answers', ...(exhausted ? { exhausted: true } : {}) };
   if (!grill) return stop;
-  const held = autoAnswerHeld(job, cfg, grill);
+  const held = autoAnswerHeld(job, cfg, grill, files);
   return held.length ? { ...stop, held } : { stage: 'spec', specRound: (job.specRound || 1) + 1, autoAnswered: true };
 }
 
@@ -989,9 +992,12 @@ function anchorHits(text, anchors, offset = 0) {
 
 const addHits = (found, hits) => hits.sort((x, y) => x[0] - y[0]).forEach(([, a]) => found.add(a));
 
-function specAnchors(spec, anchors) {
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+
+function specAnchors(spec, all) {
+  const anchors = all.filter((a) => !a.startsWith('path:'));
   const found = new Set();
-  const lines = fenced(spec);
+  const lines = fenced(String(spec ?? '').replace(INVISIBLE, ''));
   // A lower-case word (`routing`) counts only as code, so prose about routing does not fire.
   const lower = anchors.filter((a) => /^[a-z]+$/.test(a));
   let exempt = false;
@@ -1011,7 +1017,7 @@ function diffAnchors(diff, anchors, testPaths) {
   const found = new Set();
   const files = [];
   let file = null;
-  for (const line of normalise(diff).split('\n')) {
+  for (const line of normalise(diff).replace(INVISIBLE, '').split('\n')) {
     if (line.startsWith('diff --git ') || !file) files.push(file = { paths: [], quoted: false, hunk: null });
     if (!file.hunk && line.startsWith('@@')) file.hunk = [];
     if (file.hunk) file.hunk.push(line);
@@ -1019,9 +1025,9 @@ function diffAnchors(diff, anchors, testPaths) {
     else file.paths.push(...(line.match(DIFF_PATH)?.slice(1).filter(Boolean) || []));
   }
   for (const f of files) {
-    for (const p of f.paths) for (const a of anchors) if (a.includes('.') && (p === a || p.endsWith(`/${a}`))) found.add(a);
+    for (const p of f.paths) for (const a of anchors) { const n = a.replace(/^path:/, ''); if (n.includes('.') && (p === n || p.endsWith(`/${n}`))) found.add(a); }
     const prose = f.paths.length && !f.quoted && f.paths.every((p) => /\.md$/i.test(p) || matchesAny(p, testPaths));
-    if (!prose) for (const line of f.hunk || []) addHits(found, anchorHits(line, anchors));
+    if (!prose) for (const line of f.hunk || []) addHits(found, anchorHits(line, anchors.filter((a) => !a.startsWith('path:'))));
   }
   return [...found];
 }
@@ -1038,6 +1044,8 @@ const DECLARATION = /^\s*(?:[-*]|\d+\.)\s+(?:\*\*)?([SR]\d+)(?::\*\*|\*\*:|:)\s*
 const looksLike = (line, spans) => /^[^A-Za-z0-9]*(?:\d+[.)][^A-Za-z0-9]*)?[SsRr][ -]?\d/.test(line)
   || spans.some((s) => /<[a-z][a-z0-9_]*(?::n)?>/.test(s.body)) || /(?<![A-Za-z0-9_])[SsRr] ?-?\d+[*_~`)\]]*\s*:/.test(line);
 const EXPECTED = /^(?:pass|hold)(?: \(.*\))?$/i;
+// A text placeholder named as a count (n, n2, count, num, total, or ending in _n, _count, _num, _total) must be typed <name:n>.
+const COUNT_NAME = /^(?:n\d*|count|num|total)$|_(?:n|count|num|total)$/;
 const FORMAT = 'See "Boundary probes" in .claude/agents/factory-spec.md.';
 
 const tableCells = (line) => {
@@ -1046,10 +1054,24 @@ const tableCells = (line) => {
   return cells.map((c) => c.trim().replace(/\\\|/g, '|'));
 };
 
-/** The `| Probe | Input | Expected |` table in a section's lines: its three-cell rows, and what could not be read. */
-function probeTable(lines) {
+/**
+ * Sets `commented` on each line outside a fence that an HTML comment covers: one is open at its start, or
+ * `<!--` occurs on it. A comment runs from `<!--` to the next `-->`; markers inside inline code do nothing.
+ */
+function commentedLines(lines) {
+  let open = false;
+  for (const l of lines) {
+    l.commented = open && !l.inFence;
+    if (!l.inFence) for (const m of blankCode(l.line).matchAll(/<!--|-->/g)) if (m[0] === '<!--') open = l.commented = true; else open = false;
+  }
+  return lines;
+}
+
+/** The `| Probe | Input | Expected |` table in a section's lines: its three-cell rows, and what could not be read. A commented line reads as fenced. */
+function probeTable(all) {
   const rows = [];
   const problems = [];
+  const lines = all.map((l) => (l.commented ? { ...l, inFence: true } : l));
   const start = lines.findIndex((l) => !l.inFence && l.line.startsWith('|'));
   if (start < 0) return { rows, problems };
   if (tableCells(lines[start].line).join('|').toLowerCase() !== 'probe|input|expected') {
@@ -1071,7 +1093,7 @@ function probeTable(lines) {
 
 /** The first "## Boundary probes" section read as data, or null when there is none. Never throws. */
 export function parseBoundaryProbes(text) {
-  const all = fenced(text);
+  const all = commentedLines(fenced(text));
   const lines = sectionLines(all, 'Boundary probes');
   if (!lines) return null;
   const sections = all.filter((l) => isHeading(l, 'Boundary probes')).length;
@@ -1083,8 +1105,10 @@ export function parseBoundaryProbes(text) {
     const placeholders = [];
     for (const [whole, inner] of id[0] === 'S' ? body.matchAll(/<([^<>]*)>/g) : []) {
       const m = inner.match(/^([a-z][a-z0-9_]*)(:n)?$/);
-      if (!m) problems.push(probe('placeholder-unreadable', `${id} has ${whole}; a placeholder is <name> (text) or <name:n> (a number), name in lower case.`));
-      else if (names.has(m[1])) problems.push(probe('placeholder-repeated', `The placeholder name "${m[1]}" is used twice. Give each value its own name.`));
+      if (!m) { problems.push(probe('placeholder-unreadable', `${id} has ${whole}; a placeholder is <name> (text) or <name:n> (a number), name in lower case.`)); continue; }
+      // Still declared below, so the problem is this one alone.
+      if (!m[2] && COUNT_NAME.test(m[1])) problems.push(probe('placeholder-count-as-text', `${id} has ${whole}, a count typed as text; declare it as <${m[1]}:n>.`));
+      if (names.has(m[1])) problems.push(probe('placeholder-repeated', `The placeholder name "${m[1]}" is used twice. Give each value its own name.`));
       else {
         const p = { name: m[1], numeric: Boolean(m[2]), shape: id };
         names.set(p.name, p);
@@ -1165,16 +1189,20 @@ export function missingBoundaryProbes(spec, cfg = DEFAULT_CONFIG) {
   return { anchors, problems };
 }
 
+/** A probe Input as compared: NFKC, no invisible or control characters, backticks or emphasis marks, one space, lower case. */
+const probeKey = (s) => s.normalize('NFKC').replace(INVISIBLE, '').replace(/[`*_~\p{Cc}]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
+// A key that holds a letter or digit and is not a bare <placeholder> or TBD.
+const NEW_PROBE = /^(?!(?:<[^<>]*>|tbd)\.?$).*[\p{L}\p{N}]/u;
+
 /** Does grill-N.md or build-N.md (`text`, named `file`) add a probe row the spec's table does not have? */
 export function missingProbesBeyond({ spec, text, file, diff = '' } = {}, cfg = DEFAULT_CONFIG) {
   const anchors = ruleAnchors({ spec, diff }, cfg);
   const own = parseBoundaryProbes(spec);
   if (!anchors.spec.length && !anchors.diff.length && !own) return [];
   // Invisible characters go too, so a zero-width space neither fills an Input nor makes a copied row new.
-  const flat = (s) => s.replace(/[`\p{Cf}\p{Cc}]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
-  const known = new Set((own?.rows || []).map((r) => flat(r.input)));
-  const { rows } = probeTable(sectionLines(fenced(text, true), 'Probes beyond the spec') || []);
-  if (rows.some((r) => EXPECTED.test(r.expected) && flat(r.input) && !known.has(flat(r.input)))) return [];
+  const known = new Set((own?.rows || []).map((r) => probeKey(r.input)));
+  const { rows } = probeTable(sectionLines(commentedLines(fenced(text, true)), 'Probes beyond the spec') || []);
+  if (rows.some((r) => EXPECTED.test(r.expected) && NEW_PROBE.test(probeKey(r.input)) && !known.has(probeKey(r.input)))) return [];
   return [probe('probes-beyond-missing', `${file} needs a "## Probes beyond the spec" section: a | Probe | Input | Expected | table with at least one hostile row whose Input is not in the spec's Boundary probes table and whose Expected is pass or hold (lesson L10).`)];
 }
 
@@ -1232,7 +1260,7 @@ export function checkBuildNote({ spec, note, files = [], round, diff = '' }, cfg
 export function renderEvidence({ problems, rows, anchors, specProbes }, round) {
   const fired = [['the spec', anchors?.spec], ['the diff', anchors?.diff]].filter(([, a]) => a?.length);
   const probeLine = fired.length ? ['', `Rule anchors (lesson L10): ${fired.map(([where, a]) => `${a.join(', ')} from ${where}`).join('; ')}.${anchors.diff.length && !specProbes ? ' The spec has no Boundary probes section.' : ''}`] : [];
-  const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+  const cell = (s) => String(s).replace(/\|/g, '\\|').replace(LINE_BREAKERS, ' ');
   const evidence = (r) => (r.files.length ? r.files.map((f) => `\`${f}\``).join(', ') : r.byHand ? `by hand: ${r.byHand}` : '-');
   const body = problems.some((p) => p.rule === 'build-note-missing') ? [`build-${round}.md is missing, so no criterion is accounted for.`]
     : rows.length ? ['| Criterion | Status | Evidence |\n|---|---|---|', ...rows.map((r) => `| ${cell(r.id)} | ${r.status} | ${cell(evidence(r))} |`)]
@@ -1290,7 +1318,10 @@ function grillItems(section) {
   return items;
 }
 
-/** Path-like tokens: they contain a slash, and are not part of a URL. Globs are kept. */
+/**
+ * Path-like tokens (they contain a slash, and are not part of a URL; globs are kept), the text normalised
+ * for the containment rule, and whether it names an absolute path.
+ */
 function grillPaths(text) {
   const paths = [];
   for (const m of text.matchAll(/[A-Za-z0-9_.\-*?\/\\~@+]+/g)) {
@@ -1298,8 +1329,15 @@ function grillPaths(text) {
     const p = m[0].replace(/\\/g, '/').replace(/\.+$/, '').replace(/^(?:\.?\/)+/, '');
     if (p && !paths.includes(p)) paths.push(p);
   }
-  return paths;
+  // The text as autoAnswerHeld searches it. With HTML tags in it, both readings, so removing a tag never hides a path.
+  const plain = text.normalize('NFKC').replace(INVISIBLE, '').replace(/\\/g, '/').toLowerCase();
+  const untagged = plain.replace(/<[^<>]*>/g, '');
+  return { paths, text: (untagged === plain ? plain : `${plain}\n${untagged}`).replace(MARKS, ''), absolute: ABSOLUTE_PATH.test(text) };
 }
+// Markdown code and emphasis marks, removed from the text and from each protected name and directory.
+const MARKS = /[`*_~]/g;
+// A drive letter (`C:\`, `C:/`) or a UNC start (`\\server`).
+const ABSOLUTE_PATH = /(?<![A-Za-z0-9])[A-Za-z]:[\\/]|(?<!\\)\\\\[A-Za-z0-9]/;
 
 function grillItem(section, n, lines) {
   const text = lines.map((l) => l.line).join('\n');
@@ -1313,22 +1351,40 @@ function grillItem(section, n, lines) {
   const values = (...names) => fields.filter((f) => names.includes(f.name)).map((f) => f.value);
   const recommendation = values('answer', 'recommended').filter(Boolean).join('\n') || null;
   const markers = values('needs a human').map((v) => v.replace(/^\*+/, ''));
-  const word = (v) => v.match(/^(yes|no)\b/i)?.[1].toLowerCase();
-  const yes = markers.find((v) => word(v) === 'yes');
-  const needsHuman = yes !== undefined ? true : markers.length && markers.every((v) => word(v) === 'no') ? false : null;
+  const yes = markers.find((v) => /^yes\b/i.test(v));
+  const needsHuman = yes !== undefined ? true : markers.length && markers.every((v) => /^no\.?$/i.test(v)) ? false : null;
   const reason = yes === undefined ? '' : yes.slice(3).replace(/^[\s,:;.\-–—]+/, '');
-  const paths = grillPaths([recommendation || '', ...(section === 'question' ? values('options') : [])].join('\n'));
-  return { section, n, recommendation, needsHuman, reason, paths };
+  const { paths, text: named, absolute } = grillPaths([recommendation || '', ...values('options')].join('\n'));
+  return { section, n, recommendation, needsHuman, reason, paths, text: named, absolute };
 }
 
 // The one thing a section may hold besides its items: a line saying it has none.
 const NONE_LINE = /^\s*(?:\*\*)?none\.?(?:\*\*)?\s*$/i;
 // The `##` headings of the spec check's output template (factory-grill.md), in lower case.
 const GRILL_HEADINGS = ['verdict', ...GRILL_SECTIONS.map(([, name]) => name.toLowerCase()), 'claims checked'];
+// The only heading lines a grill file may have: the title as its first line, and the template's `## ` headings exactly.
+const GRILL_TITLE = /^# Spec check, round [1-9]\d*: (?:CLEAR|REVISE|ASK)$/;
+const GRILL_HEADING = /^## (?:Verdict|Questions for a human|Gaps the spec writer should close|Claims checked|Probes beyond the spec)$/;
+const HEADING_LIKE = /^[ \t>]*#/;
+const SETEXT = /^ {0,3}(?:=+|-+)[ \t]*$/;
+// Under Verdict and Claims checked (code spans blanked): a question mark, or a field label anywhere.
+const CLAIM_HELD = new RegExp(`\\?|${GRILL_LABEL}${PAREN}(?:\\*\\*)?:`, 'i');
+
+/** Is this line (outside a fence) one the template does not have? `once` collects the Verdict and Claims checked headings seen. */
+function offTemplate(line, afterText, seen, once) {
+  if (!HEADING_LIKE.test(line)) return SETEXT.test(line) && afterText;
+  if (!seen && GRILL_TITLE.test(line)) return false;
+  const free = /^## (Verdict|Claims checked)$/.exec(line)?.[1];
+  if (free && once.has(free)) return true;
+  if (free) once.add(free);
+  return !GRILL_HEADING.test(line);
+}
 
 /**
  * How often each of the two sections appears, and every heading the factory does not read that has
  * content under it. A file may open with one `# ` title; text before any heading is reported too.
+ * A heading line off the template is unread even with nothing under it, and so is a line under
+ * Verdict or Claims checked that is fenced or holds a `?` or a field label outside inline code.
  */
 function grillOutline(lines) {
   const sections = Object.fromEntries(GRILL_SECTIONS.map(([section]) => [section, 0]));
@@ -1336,7 +1392,17 @@ function grillOutline(lines) {
   let current = { label: 'before its first heading', known: false };
   let seen = false;
   let beyond = 0;
+  let prev = null;
+  const once = new Set();
   for (const l of lines) {
+    const afterText = Boolean(prev && !prev.inFence && prev.line.trim());
+    prev = l;
+    if (!l.inFence && offTemplate(l.line, afterText, seen, once)) {
+      current = { label: `under "${l.line.trim()}"`, known: false };
+      if (!unread.includes(current.label)) unread.push(current.label);
+      seen = true;
+      continue;
+    }
     const heading = !l.inFence && /^#{1,2} /.test(l.line);
     if (heading) {
       const name = l.line.match(/^## (.*?)\s*$/)?.[1].toLowerCase();
@@ -1344,8 +1410,9 @@ function grillOutline(lines) {
       if (section) sections[section]++;
       // The first "## Probes beyond the spec" is read as a table only (lesson L10); anything else under it is unread.
       const table = name === 'probes beyond the spec' && ++beyond === 1;
-      current = { label: `under "${l.line.trim()}"`, known: GRILL_HEADINGS.includes(name) || (!seen && l.line.startsWith('# ')), table };
-    } else if (l.line.trim() && !current.known && !(current.table && !l.inFence && l.line.startsWith('|')) && !unread.includes(current.label)) unread.push(current.label);
+      current = { label: `under "${l.line.trim()}"`, known: GRILL_HEADINGS.includes(name), table, claims: name === 'verdict' || name === 'claims checked' };
+    } else if (current.claims && (l.inFence || CLAIM_HELD.test(blankCode(l.line)))) unread.push(`${current.label}: "${l.line.trim()}"`);
+    else if (l.line.trim() && !current.known && !(current.table && !l.inFence && l.line.startsWith('|')) && !unread.includes(current.label)) unread.push(current.label);
     seen ||= Boolean(l.line.trim());
   }
   return { sections, unread };
@@ -1358,7 +1425,7 @@ function grillOutline(lines) {
  * `unclosedFence`, and each of those keeps the job for a human.
  */
 export function parseGrill(text) {
-  const lines = fenced(text, true);
+  const lines = fenced(String(text ?? '').normalize('NFKC').replace(INVISIBLE, ''), true);
   const owned = new Set();
   const items = [];
   let unclaimed = 0;
@@ -1380,7 +1447,7 @@ export function autoAnswerCount(job) {
 }
 
 /** Why the factory may not accept this spec check's recommendations itself. Empty means it may. */
-function autoAnswerHeld(job, cfg, grill) {
+function autoAnswerHeld(job, cfg, grill, files = null) {
   const held = [];
   const max = cfg.maxAutoAnswers;
   const done = autoAnswerCount(job);
@@ -1398,7 +1465,14 @@ function autoAnswerHeld(job, cfg, grill) {
   if (grill.stray > 0) held.push(`the spec check file has ${grill.stray} "Needs a human:" marker(s) outside the questions and gaps it can read`);
   if (grill.unclosedFence === true) held.push('the spec check file has a code fence that never closes');
   const globs = cfg.approval?.escalatePaths || [];
+  const guarded = new Map(Array.isArray(files) ? files.filter((f) => matchesAny(f, globs)).map((f) => f.split('/').pop().toLowerCase()).map((n) => [n.replace(MARKS, ''), n]).filter(([k]) => k) : []);
+  // The last non-empty run of wildcard-free segments before the last one: `src/*/secret/**` gives `secret/`, `src/auth*/**` gives `src/`.
+  const dirs = new Set(globs.map((g) => (g.split('/').slice(0, -1).join('/').split(/(?:^|\/)[^/]*[*?[\]{}][^/]*(?:\/|$)/).filter(Boolean).pop() ?? '').toLowerCase().replace(MARKS, '')).filter(Boolean).map((d) => `${d}/`));
+  const contains = (text, name, after) => new RegExp(`(?<![a-z0-9_.-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${after ? String.raw`(?!\.?[a-z0-9_-])` : ''}`).test(text);
   for (const it of items) {
+    if (it.absolute) held.push(`${it.section} ${it.n} names an absolute path`);
+    for (const [key, name] of guarded) if (contains(it.text || '', key, true)) held.push(`${it.section} ${it.n} names a protected file without its folder: ${name}`);
+    for (const dir of dirs) if (contains(it.text || '', dir, false)) held.push(`${it.section} ${it.n} names a protected path: ${dir}`);
     const label = `${it.section} ${it.n}`;
     if (it.recommendation == null) held.push(`${label} has no recommended answer`);
     if (it.needsHuman !== true && it.needsHuman !== false) held.push(`${label} has no readable "Needs a human:" marker`);

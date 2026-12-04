@@ -381,7 +381,7 @@ function writeProbes(job, { anchors, problems }) {
   return file;
 }
 
-const PLAN_REASON ='Plan review: read spec.md and approve it, or give feedback, before any code is written.';
+const PLAN_REASON = 'Plan review: read spec.md and approve it, or give feedback, before any code is written.';
 
 function specAccepted(job, headline) {
   if (job.planReview && !job.planApproved) {
@@ -405,7 +405,9 @@ commands.grill = ({ _, flags }) => {
   if (beyond.length) fail(beyond.map((p) => p.message).join('\n'));
   // Backstop: spec.md edited after spec-done no longer passes its Boundary probes.
   const probes = missingBoundaryProbes(spec, cfg);
-  const next = afterGrill(job, flags.result, cfg, parseGrill(text), probes.problems);
+  // Committed paths, so a recommendation naming a protected file without its folder still holds.
+  const files = job.worktree && existsSync(job.worktree) ? git(['ls-files', '-z'], job.worktree).split('\0').filter(Boolean) : null;
+  const next = afterGrill(job, flags.result, cfg, parseGrill(text), probes.problems, files);
   const probeFile = flags.result === 'clear' && probes.problems.length ? writeProbes(job, probes) : null;
   if (flags.result !== 'clear') recordMistake(job, 'spec', flags.result === 'ask' ? 'spec-open-question' : 'spec-gap', flags.summary === true ? file : flags.summary || file);
   if (next.autoAnswered) {

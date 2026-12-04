@@ -120,8 +120,8 @@ test('parseGrill never throws and handles a BOM and CRLF', () => {
 test('parseGrill reads items, recommendations, markers and paths from the real file shapes', () => {
   assert.deepEqual(parseGrill(JOB7), {
     items: [
-      { section: 'gap', n: 1, recommendation: 'do A.', needsHuman: false, reason: '', paths: [] },
-      { section: 'gap', n: 2, recommendation: 'update ``./README.md`` and `factory/DESIGN.md`.', needsHuman: false, reason: '', paths: ['README.md', 'factory/DESIGN.md'] },
+      { section: 'gap', n: 1, recommendation: 'do A.', needsHuman: false, reason: '', paths: [], text: 'do a.', absolute: false },
+      { section: 'gap', n: 2, recommendation: 'update ``./README.md`` and `factory/DESIGN.md`.', needsHuman: false, reason: '', paths: ['README.md', 'factory/DESIGN.md'], text: 'update ./readme.md and factory/design.md.', absolute: false },
     ],
     stray: 0,
     unclaimed: 0,
@@ -129,7 +129,7 @@ test('parseGrill reads items, recommendations, markers and paths from the real f
     unread: [],
     unclosedFence: false,
   });
-  assert.deepEqual(parseGrill(QUESTION).items, [{ section: 'question', n: 1, recommendation: 'A', needsHuman: true, reason: 'scope', paths: ['factory/lib/core.mjs'] }]);
+  assert.deepEqual(parseGrill(QUESTION).items, [{ section: 'question', n: 1, recommendation: 'A', needsHuman: true, reason: 'scope', paths: ['factory/lib/core.mjs'], text: 'a\na edit factory/lib/core.mjs / b leave it', absolute: false }]);
   assert.deepEqual(parseGrill(QUESTION.replace('factory/lib/core.mjs', '`factory/lib/core.mjs`')).items[0].paths, ['factory/lib/core.mjs'], 'backticks give the same path');
   assert.equal(gapItem('  **Answer (sensible default):** use 2.\n  **Needs a human:** no\n').recommendation, 'use 2.');
   assert.equal(gapItem('  **Answer** (x): use 3.\n  **Needs a human**: NO\n').needsHuman, false);
@@ -142,7 +142,7 @@ test('parseGrill: markers are yes, no, or unreadable; conflicts mean a human', (
   assert.deepEqual([marked('no').needsHuman, marked('yes').needsHuman, marked().needsHuman], [false, true, null]);
   assert.deepEqual([marked('no', 'yes — risk').needsHuman, marked('no', 'yes — risk').reason], [true, 'risk']);
   assert.equal(marked('no', 'maybe').needsHuman, null);
-  assert.equal(marked('**no**').needsHuman, false);
+  assert.equal(marked('**no**').needsHuman, null);
   assert.equal(marked('nope').needsHuman, null);
 });
 
@@ -159,8 +159,8 @@ test('parseGrill reports what it cannot attribute, so the decision can fail clos
   const misnamed = parseGrill(`## Questions for a human (round 2)\n1. **Q?**\n   - Recommended: A\n   - Needs a human: yes, scope\n\n${allNo}`);
   assert.deepEqual([misnamed.items.length, misnamed.stray], [1, 1]);
   assert.deepEqual(parseGrill('## Questions for a human\n### Question 1\n- Recommended: A\n- Needs a human: yes, risk\n').items, [
-    { section: 'question', n: 1, recommendation: 'A', needsHuman: null, reason: '', paths: [] },
-    { section: 'question', n: 2, recommendation: null, needsHuman: true, reason: 'risk', paths: [] },
+    { section: 'question', n: 1, recommendation: 'A', needsHuman: null, reason: '', paths: [], text: 'a', absolute: false },
+    { section: 'question', n: 2, recommendation: null, needsHuman: true, reason: 'risk', paths: [], text: '', absolute: false },
   ]);
   const column0 = parseGrill('## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n**Needs a human:** yes, risk\n');
   assert.deepEqual([column0.items[0].needsHuman, column0.stray], [null, 1]);
@@ -188,11 +188,12 @@ test('parseGrill counts the two sections and names every unread heading with con
   assert.deepEqual(outline(GAPS).sections, { question: 0, gap: 1 });
   assert.deepEqual(outline(JOB7.replace('## Questions for a human', '## Questions')), { sections: { question: 0, gap: 1 }, unread: ['under "## Questions"'] });
   assert.deepEqual(outline(`${JOB7}\n## Open questions\n\n1. **Delete prod data?**\n`).unread, ['under "## Open questions"']);
-  assert.deepEqual(outline(`${JOB7}\n## Notes\n\n`).unread, [], 'an empty unknown heading holds nothing');
+  assert.deepEqual(outline(`${JOB7}\n## Notes\n\n`).unread, ['under "## Notes"'], 'an empty unknown heading holds too');
   assert.deepEqual(outline(`${JOB7}\n# Appendix\nmore\n`).unread, ['under "# Appendix"'], 'only the opening "# " heading is a title');
-  assert.deepEqual(outline(`Stray question?\n${JOB7}`).unread, ['before its first heading']);
-  assert.deepEqual(outline(`${JOB7}\`\`\`\n## Fenced\n\`\`\`\n`).unread, [], 'a heading inside a fence is not a heading');
-  assert.deepEqual(outline(JOB7.replace('## Verdict', '## VERDICT ')).unread, [], 'case and trailing space, as sectionLines reads them');
+  assert.deepEqual(outline(`Stray question?\n${JOB7}`).unread, ['before its first heading', 'under "# Spec check, round 2: REVISE"']);
+  const fencedClaim = ['```', '## Fenced', '```'].map((l) => `under "## Claims checked": "${l}"`);
+  assert.deepEqual(outline(`${JOB7}\`\`\`\n## Fenced\n\`\`\`\n`).unread, fencedClaim, 'a heading inside a fence is not a heading, but a fence under Claims checked holds');
+  assert.deepEqual(outline(JOB7.replace('## Verdict', '## VERDICT ')).unread, ['under "## VERDICT"'], 'case and trailing space hold');
 });
 
 test('afterGrill accepts the recommendations itself only when nothing needs a human', () => {
@@ -213,9 +214,9 @@ test('afterGrill accepts the recommendations itself only when nothing needs a hu
   const bare = { maxSpecRounds: 2 };
   assert.deepEqual(held(job, 'revise', clean, bare), ['automatic answers are off (maxAutoAnswers is 0)'], 'a cfg without maxAutoAnswers or approval never throws');
   assert.deepEqual(afterGrill(job, 'revise', { ...bare, maxAutoAnswers: 1 }, parseGrill(JOB7)), auto, 'no approval globs, no protected paths');
-  assert.deepEqual(held(job, 'revise', parseGrill(JOB7)), ['gap 2 names a protected path: factory/DESIGN.md']);
+  assert.deepEqual(held(job, 'revise', parseGrill(JOB7)), ['gap 2 names a protected path: factory/', 'gap 2 names a protected path: factory/DESIGN.md']);
   const noSections = ['the spec check file has no "## Questions for a human" section', 'the spec check file has no "## Gaps the spec writer should close" section'];
-  assert.deepEqual(held(job, 'revise', parseGrill('# nothing\n')), ['the spec check file has no questions or gaps the factory can read', ...noSections]);
+  assert.deepEqual(held(job, 'revise', parseGrill('# nothing\n')), ['the spec check file has no questions or gaps the factory can read', ...noSections, 'the spec check file has content the factory does not read under "# nothing"']);
   assert.deepEqual(held(job, 'revise', { items: [] }), ['the spec check file has no questions or gaps the factory can read', ...noSections], 'a grill without section counts fails closed');
   const allNoGap = '## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n  **Needs a human:** no\n';
   const grillFile = (gaps, questions = 'None.\n') => `# Spec check, round 2: ASK\n\n## Verdict\nv.\n\n## Questions for a human\n${questions}\n${gaps}\n## Claims checked\nc.\n`;
@@ -223,10 +224,11 @@ test('afterGrill accepts the recommendations itself only when nothing needs a hu
   const unclaimed = (n) => [`the spec check file has ${n} line(s) in its questions or gaps that are not part of an item or a bare "None."`];
   assert.deepEqual(held(job, 'ask', parseGrill(JOB7.replace('None.', 'None. Should we delete all data? Recommended: yes.').replace('`factory/DESIGN.md`', '`docs/DESIGN.md`'))), unclaimed(1), 'prose after None');
   assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`${allNoGap}\nQuestion 2: should we delete all data? Recommended: yes.\n`))), unclaimed(1), 'a paragraph');
-  assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`${allNoGap}\n### Q2 delete all data?\nRecommended: yes\n`))), unclaimed(2), 'a heading block');
+  assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`${allNoGap}\n### Q2 delete all data?\nRecommended: yes\n`))), ['the spec check file has content the factory does not read under "### Q2 delete all data?"', ...unclaimed(2)], 'a heading block');
   assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`${allNoGap}\n| delete? | yes |\n`))), unclaimed(1), 'a table row');
   assert.deepEqual(held(job, 'revise', { ...clean, stray: 2, unclosedFence: true }), ['the spec check file has 2 "Needs a human:" marker(s) outside the questions and gaps it can read', 'the spec check file has a code fence that never closes']);
   assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:**\n- **Gap:** h\n  **Answer:** x\n  **Needs a human:** yes\n`, QUESTION.replace('## Questions for a human\n', '')))), [
+    'question 1 names a protected path: factory/',
     'question 1 needs a human: scope',
     'question 1 names a protected path: factory/lib/core.mjs',
     'gap 1 has no recommended answer',
@@ -251,7 +253,7 @@ test('afterGrill holds when a section is missing or repeated, or content sits un
   ], 'the approver\'s second reproduction: an extra section after a valid file');
   assert.deepEqual(held(valid.replace('## Questions for a human\nNone.\n', '')), ['the spec check file has no "## Questions for a human" section'], 'a missing section');
   assert.deepEqual(held(valid.replace('## Claims checked', '## Gaps the spec writer should close\nNone.\n\n## Claims checked')), ['the spec check file has 2 "## Gaps the spec writer should close" sections'], 'a repeated section');
-  assert.deepEqual(held(`Should we delete prod data?\n\n${valid}`), ['the spec check file has content the factory does not read before its first heading']);
+  assert.deepEqual(held(`Should we delete prod data?\n\n${valid}`), ['the spec check file has content the factory does not read before its first heading', 'the spec check file has content the factory does not read under "# Spec check, round 1: ASK"']);
 });
 
 test('autoAnswerCount counts the factory\'s own accepts from history', () => {
@@ -1168,7 +1170,7 @@ test('renderCheck prints the clean counts form only for a full passing run', () 
 test('the review contract says when a reviewer may rely on the gate record instead of re-running the suite', () => {
   const contract = readFileSync(new URL('../factory/REVIEW_CONTRACT.md', import.meta.url), 'utf8');
   for (const term of ['Gated commit:', 'git rev-parse HEAD', '--untracked-files=no', '0 failed', 'cancelled', 'stale']) assert.ok(contract.includes(term), term);
-  for (const term of ['passed is at least 1', 'passed + skipped + todo equals run', 'the counts do not describe a full passing run', 'every line says the counts are unavailable']) assert.ok(contract.includes(term), term);
+  for (const term of ['passed is at least 1', 'passed + skipped + todo equals run', 'the counts do not describe a full passing run', 'every line says the counts are unavailable', 'Exactly one line in the file is exactly']) assert.ok(contract.includes(term), term);
 });
 
 test('renderCheck caps the names, and no line it writes can pose as a heading or a gate line', () => {
@@ -1368,9 +1370,11 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
   const list = 'afterGrill|autoAnswerHeld|parseGrill|acceptRecommendations|maxAutoAnswers|needsPlanReview|planReview|decideApproval|escalatePaths|escalateRisk|autoMerge|auditRate|'
     + 'function route(|routing|decidePanel|roundReviewers|conflictOnly|afterReviews|decideBaseCheck|decideGateBase|planJob|specCheck|specReview|REVIEW_CONTRACT.md|missingBoundaryProbes|'
     + 'missingProbesBeyond|ruleAnchors|grillOutline|grillItem|grillItems|grillLabels|GRILL_HEADINGS|NONE_LINE|beyondConflict|conflictRegions|hunkInside|parseBoundaryProbes|'
-    + 'fullPassingRun|hashFraction|autoAnswerCount';
+    + 'fullPassingRun|hashFraction|autoAnswerCount|path:factory.config.json|probeTable|readTag|probeCoverage|specAnchors|diffAnchors|anchorHits|codeSpans|'
+    + 'tableCells|looksLike|DECLARATION|EXPECTED|grillPaths|probeKey|INVISIBLE|NEW_PROBE|COUNT_NAME|commentedLines|GRILL_TITLE|GRILL_HEADING|CLAIM_HELD|'
+    + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS';
   assert.deepEqual(DEFAULT_CONFIG.probes.anchors, list.split('|'));
-  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 40);
+  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 69);
 });
 
 test('ruleAnchors: the diff side reads paths, hunk headers and lines, and skips only prose and test files', () => {
@@ -1380,7 +1384,7 @@ test('ruleAnchors: the diff side reads paths, hunk headers and lines, and skips 
   for (const [label, diff, want] of [
     ['hunk header', gd(CORE, ['-a', '+b'], { header: '@@ -1 +1 @@ function autoAnswerHeld(job, cfg, grill) {' }), ['autoAnswerHeld']],
     ['route', gd(CORE, [' export function route({ risk }) {', '+  x;']), ['function route(']],
-    ['config', gd('factory/factory.config.json', ['+    "autoMerge": true,']), ['autoMerge']],
+    ['config', gd('factory/factory.config.json', ['+    "autoMerge": true,']), ['path:factory.config.json', 'autoMerge']],
     ['newpath contract', gd(contract, ['+x']), C],
     ['newpath contract crlf', gd(contract, ['+x']).replace(/\n/g, '\r\n'), C],
     ['contract deleted', deleted(contract, 'x'), C],
@@ -1467,4 +1471,232 @@ test('checkBuildNote asks for probes beyond the spec when an anchor fires, and r
   assert.deepEqual(rules(checkBuildNote({ spec: probesSpec(), note: null, round: 1 })), ['build-note-missing']);
   assert.deepEqual(rules(evidenceOf(`${SPEC}\`afterGrill\`\n`, note('- AC1: met. `test/a.test.mjs`'))), ['criterion-unaccounted', 'probes-beyond-missing']);
   assert.deepEqual(rules(evidenceOf(`${SPEC}\`afterGrill\`\n`, '# Build\n')), ['criteria-section-missing', 'probes-beyond-missing']);
+});
+
+// ---------------------------------------------------------------- job 51: the brake, the auto-answer and the gate record
+// Labels name the rows of job 51's Boundary probes table.
+
+const CONFIG = 'factory/factory.config.json';
+const PATH_CONFIG = ['path:factory.config.json'];
+const INVISIBLES = ['\u200b', '\u00ad', '\u2060', '\u034f', '\ufe0f'];
+
+test('ruleAnchors: the config file is a path-only anchor, and invisible characters are removed (#51)', () => {
+  const renamed = (from, to) => `diff --git a/${from} b/${to}\nsimilarity index 100%\nrename from ${from}\nrename to ${to}\n`;
+  for (const [label, diff, want] of [
+    ['S8 missing', '', []],
+    ['S8 twice', gd(CONFIG, ['+{}']) + gd('x/factory.config.json', ['+{}']), PATH_CONFIG],
+    ['S8 stray', gd(`${CONFIG}.bak`, ['+{}']), []],
+    ['oldpath config', gd(CONFIG, ['-  "maxRounds": 3,', '+  "maxRounds": 9,']), PATH_CONFIG],
+    ['oldpath renamed', renamed(CONFIG, 'factory/old.json'), PATH_CONFIG],
+    ['oldpath deleted', `diff --git a/${CONFIG} b/${CONFIG}\ndeleted file mode 100644\n--- a/${CONFIG}\n+++ /dev/null\n@@ -1 +0,0 @@\n-{}\n`, PATH_CONFIG],
+    ['newpath renamed to', renamed('x.json', CONFIG), PATH_CONFIG],
+    ['mode only', `diff --git a/${CONFIG} b/${CONFIG}\nold mode 100644\nnew mode 100755\n`, PATH_CONFIG],
+    ['newpath mention', gd('src/a.js', ['+read("factory.config.json");']), []],
+    ['anchor helper header', gd(CORE, ['-a', '+b'], { header: '@@ -1 +1 @@ function probeCoverage({ shapes, relations, rows }) {' }), ['probeCoverage']],
+    ...INVISIBLES.map((c) => [`anchor invisible hunk ${escape(c)}`, gd('src/a.js', [`+read${c}Tag();`]), ['readTag']]),
+  ]) assert.deepEqual(ruleAnchors({ diff }).diff, want, label);
+  const spec = (t) => ruleAnchors({ spec: t }).spec;
+  for (const [label, text, want] of [
+    ['S9 missing', '## Plan\nExport CSV.\n', []],
+    ['S9 stray', '## Plan\n`readTagged`\n', []],
+    ...INVISIBLES.map((c) => [`anchor invisible ${escape(c)}`, `## Plan\nChange after${c}Grill.\n`, ['afterGrill']]),
+    ['anchor helper prose', '## Plan\nSplit tableCells in two.\n', ['tableCells']],
+    ['anchor marks', '## Plan\nWiden MARKS.\n', ['MARKS']],
+    ['anchor config text', '## Acceptance criteria\n- [ ] AC1: adds them to `checks` in `factory/factory.config.json`.\n', []],
+    ['anchor config path anchor', '## Plan\n`path:factory.config.json`\n', []],
+    ['anchor full width', '## Plan\nChange \uff41fterGrill.\n', []],
+  ]) assert.deepEqual(spec(text), want, label);
+  const twice = missingBoundaryProbes('## Plan\n1. Change `readTag`.\n2. Test `readTag`.\n');
+  assert.deepEqual([twice.anchors, rules(twice)], [['readTag'], ['probes-missing']], 'S9 twice');
+});
+
+test('missingProbesBeyond: a new row has a letter or digit and differs from every spec Input under probeKey (#51)', () => {
+  const beyond = (text, spec = probesSpec()) => missingProbesBeyond({ spec, text, file: 'build-1.md' }).map((p) => p.rule);
+  const row = (input, expected = 'hold') => `| p | ${input} | ${expected} |`;
+  const MISSING = ['probes-beyond-missing'];
+  const notNew = ['TBD', 'tbd.', '**tbd**', '-', '<input>', '`<input>`', '<input>.', '**input 3**', 'input _3_', '~~input 3~~', '\uff49\uff4e\uff50\uff55\uff54 \uff13', 'in\u200bput 3', 'in\u034fput 3'];
+  for (const input of notNew) assert.deepEqual(beyond(BEYOND(row(input))), MISSING, input);
+  // Accepted residuals (Known limits): code cannot judge meaning, nor undo escapes and entities.
+  for (const input of ['7', 'Input A.', 'N/A', 'none', 'TBD!', 'input 3.', 'a new input', '\\*\\*tbd\\*\\*', '&#116;bd', 'inp\\-ut 3']) assert.deepEqual(beyond(BEYOND(row(input))), [], input);
+  const table = BEYOND(NEW_ROW);
+  for (const [label, text, want] of [
+    ['S6 twice', BEYOND(NEW_ROW, NEW_ROW), []],
+    ['S6 stray', BEYOND('| a | new |'), MISSING],
+    ['tags any', BEYOND('| anything | a new input | hold |'), []],
+    ['verdict any', BEYOND(row('a new input', 'Hold (note)')), []],
+    ['verdict stray', BEYOND(row('a new input', 'ok')), MISSING],
+    ['input script hidden', `<script>\n${table}</script>\n`, []],
+    ['input fence hides comment', `    \`\`\`\n<!--\n    \`\`\`\n${table}-->\n`, []],
+    ['input commented', `<!--\n${table}-->\n`, MISSING],
+    ['input comment unclosed', `<!--\n${table}`, MISSING],
+    ['input outer comment', `## Claims checked\nc.\n<!--\n\n${table}-->\n`, MISSING],
+    ['input comment one line', table.replace('| Probe |', '<!-- note -->\n| Probe |'), []],
+    ['input comment fenced', `\`\`\`\n<!--\n\`\`\`\n${table}`, []],
+    ['input comment in code', BEYOND('| a | `<!--` | hold |', NEW_ROW), []],
+  ]) assert.deepEqual(beyond(text), want, label);
+  const hidden = probesSpec().replace('| Probe |', '<!--\n| Probe |');
+  assert.ok(rules(missingBoundaryProbes(`${hidden}\n-->\n`)).includes('probe-table-empty'), 'input spec commented');
+  assert.ok(rules(missingBoundaryProbes(hidden)).includes('probe-table-empty'), 'input spec comment unclosed');
+  assert.deepEqual(rules(missingBoundaryProbes(probesSpec().replace('| Probe |', '<!-- note -->\n| Probe |'))), [], 'a one-line comment above the spec table');
+});
+
+test('parseBoundaryProbes: a count typed as text is a problem of its own (#51)', () => {
+  const problems = (shape, rows = STRUCT) => rules(missingBoundaryProbes(probesSpec([`- S1: \`Tests: ${shape} run\``], rows)));
+  for (const n of ['n', 'n2', 'count', 'num', 'total', 'run_count', 'line_n']) assert.deepEqual(problems(`<${n}>`, [...STRUCT, `${n} any`]), ['placeholder-count-as-text'], n);
+  for (const p of ['<cmd>', '<account>', '<counts>', '<nn>', '<n_x>']) assert.deepEqual(problems(p, [...STRUCT, `${p.slice(1, -1)} any`]), [], p);
+  assert.deepEqual(problems('<n:n>', [...STRUCT, 'n=0', 'n=max']), [], 'pname typed');
+  assert.deepEqual(problems('none'), [], 'S7 missing');
+  assert.ok(problems('<cmd> <cmd>', [...STRUCT, 'cmd any']).includes('placeholder-repeated'), 'S7 twice');
+});
+
+// A grill file in the template's shape (job 51's grill rows), with one gap that `body` fills.
+const TEMPLATE = ({ title = '# Spec check, round 2: ASK', verdict = 'v.', questions = 'None.\n', body = '  **Answer:** edit `src/app.js`.\n  **Needs a human:** no\n', claims = 'c.\n' } = {}) =>
+  `${title}\n\n## Verdict\n${verdict}\n\n## Questions for a human\n${questions}\n## Gaps the spec writer should close\n- **Gap:** g.\n${body}\n## Claims checked\n${claims}`;
+const FILES51 = ['factory/lib/core.mjs', '.claude/agents/factory-grill.md', 'src/app.js', 'src/lib/app.mjs', 'README.md', '.github/CODEOWNERS'];
+const grillHeld = (text, files = FILES51, c = cfg) => afterGrill({ risk: 'low', pain: 'low', specRound: 1, history: [] }, 'ask', c, parseGrill(text), [], files).held ?? [];
+const answer = (a) => TEMPLATE({ body: `  **Answer:** ${a}\n  **Needs a human:** no\n` });
+const marker = (m) => TEMPLATE({ body: `  **Answer:** a.\n  **Needs a human:** ${m}\n` });
+const unreadAt = (label) => `the spec check file has content the factory does not read ${label}`;
+const under = (line) => unreadAt(`under "${line}"`);
+const claim = (line, heading = 'Claims checked') => unreadAt(`under "## ${heading}": "${line}"`);
+const NO_MARKER = 'gap 1 has no readable "Needs a human:" marker';
+const DIR = 'gap 1 names a protected path: factory/';
+const NAME = (n) => `gap 1 names a protected file without its folder: ${n}`;
+const ABS = 'gap 1 names an absolute path';
+const TITLE = '# Spec check, round 2: ASK';
+
+// [label, grill text, the held reason it must give (or 'pass'), files, cfg]
+const GRILL_ROWS = [
+  ['S1 missing', TEMPLATE({ body: '  **Answer:** a.\n' }), NO_MARKER],
+  ['S1 twice', TEMPLATE({ body: '  **Answer:** a.\n  **Needs a human:** no\n  **Needs a human:** no\n' }), 'pass'],
+  ['S1 stray', marker('no, but ask the owner'), NO_MARKER],
+  ['marker any', marker('no'), 'pass'],
+  ['marker full stop', marker('No.'), 'pass'],
+  ['marker bold value', TEMPLATE({ body: '  **Answer:** a.\n  Needs a human: **no**\n' }), NO_MARKER],
+  ['marker blank', marker(''), NO_MARKER],
+  ['marker word', marker('nope'), NO_MARKER],
+  ['marker continued', TEMPLATE({ body: '  **Answer:** a.\n  **Needs a human:** no\n  but check with the owner\n' }), NO_MARKER],
+  ['marker yes', marker('yes, scope'), 'gap 1 needs a human: scope'],
+  ['marker invisible', marker('n\u200bo'), 'pass'],
+  ['marker filler', marker('n\u3164o'), 'pass'],
+  ['S2 missing', TEMPLATE({ title: '' }), 'pass'],
+  ['S2 twice', TEMPLATE({ title: `${TITLE}\n${TITLE}` }), under(TITLE)],
+  ['S2 stray', TEMPLATE({ title: '# Spec check round 2: REVISE' }), under('# Spec check round 2: REVISE')],
+  ['round=0', TEMPLATE({ title: '# Spec check, round 0: REVISE' }), under('# Spec check, round 0: REVISE')],
+  ['round=max', TEMPLATE({ title: '# Spec check, round 9999: CLEAR' }), 'pass'],
+  ['result any', TEMPLATE(), 'pass'],
+  ['result lower case', TEMPLATE({ title: '# Spec check, round 2: revise' }), under('# Spec check, round 2: revise')],
+  ['result late title', TEMPLATE({ title: `Draft.\n${TITLE}` }), unreadAt('before its first heading')],
+  ['result late title, as a heading', TEMPLATE({ title: `Draft.\n${TITLE}` }), under(TITLE)],
+  ['result under title', TEMPLATE({ title: `${TITLE}\nShould we drop the production table?` }), under(TITLE)],
+  ['result blank under title', TEMPLATE({ title: `${TITLE}\n\n\n` }), 'pass'],
+  ['S3 missing', TEMPLATE().replace('## Verdict\nv.\n\n', ''), 'pass'],
+  ['S3 twice', TEMPLATE({ claims: 'c.\n\n## Claims checked\nd.\n' }), under('## Claims checked')],
+  ['S3 stray', `${TEMPLATE()}\n## Notes\n`, under('## Notes')],
+  ['heading any', `${TEMPLATE()}\n${BEYOND(NEW_ROW)}`, 'pass'],
+  ['heading indented', TEMPLATE().replace('## Gaps', ' ## Gaps'), under('## Gaps the spec writer should close')],
+  ['heading indented, section', TEMPLATE().replace('## Gaps', ' ## Gaps'), 'the spec check file has no "## Gaps the spec writer should close" section'],
+  ['heading quoted', TEMPLATE({ claims: 'c.\n> ## Notes\n' }), under('> ## Notes')],
+  ['heading no space', TEMPLATE({ claims: 'c.\n##Notes\n' }), under('##Notes')],
+  ['heading deeper', TEMPLATE({ claims: 'c.\n### Notes\n' }), under('### Notes')],
+  ['heading trailing space', TEMPLATE().replace('## Verdict', '## Verdict '), under('## Verdict')],
+  ['heading case', TEMPLATE().replace('## Verdict', '## VERDICT'), under('## VERDICT')],
+  ['heading setext dashes', TEMPLATE({ claims: 'Questions\n---------\n' }), under('---------')],
+  ['heading setext equals', TEMPLATE({ claims: 'Q\n===\n' }), under('===')],
+  ['heading rule after blank', TEMPLATE({ claims: 'c.\n\n---\n' }), 'pass'],
+  ['heading hash text', TEMPLATE({ claims: '#43 is related.\n' }), under('#43 is related.')],
+  ['S4 missing', TEMPLATE({ claims: '' }), 'pass'],
+  ['S4 twice', TEMPLATE({ verdict: 'One sentence.\nAnother sentence.' }), 'pass'],
+  ['S4 stray', TEMPLATE({ claims: 'Should we also delete the old jobs?\n' }), claim('Should we also delete the old jobs?')],
+  // Lines of the shapes the real grill files use under Verdict and Claims checked (the L8 run read all 422).
+  ['claim any', TEMPLATE({ verdict: 'Both answers are in the spec (`a?.b` quoted).', claims: '- `approve` in `factory/lib/core.mjs` (about line 277) escalates.\n- Checked: AC4 to AC6 hold; see `**Needs a human:** no`.\n' }), 'pass'],
+  ['claim mid question', TEMPLATE({ claims: 'Delete jobs? The spec says no.\n' }), claim('Delete jobs? The spec says no.')],
+  ['claim code question', TEMPLATE({ claims: 'It reads `a?.b` here.\n' }), 'pass'],
+  ['claim plain label', TEMPLATE({ claims: 'Recommended: delete the old jobs.\n' }), claim('Recommended: delete the old jobs.')],
+  ['claim bold label', TEMPLATE({ verdict: 'Fine. **Answer:** yes' }), claim('Fine. **Answer:** yes', 'Verdict')],
+  ['claim label in prose', TEMPLATE({ verdict: 'None needs a human: each has an answer.' }), claim('None needs a human: each has an answer.', 'Verdict')],
+  ['claim fenced', TEMPLATE({ claims: '```\nx\n```\n' }), claim('x')],
+  ['claim full-width question', TEMPLATE({ claims: 'Is it done\uff1f\n' }), claim('Is it done?')],
+  ['claim full-width colon', TEMPLATE({ claims: 'Recommended\uff1a drop it.\n' }), claim('Recommended: drop it.')],
+  ['claim list item', TEMPLATE({ claims: '- **Claim:** checked. True.\n' }), 'pass'],
+  ['S5 missing', TEMPLATE({ body: '  **Needs a human:** no\n' }), 'gap 1 has no recommended answer'],
+  ['S5 twice', TEMPLATE({ body: '  **Answer:** edit `src/app.js`.\n  **Recommended:** `src/app.js`.\n  **Needs a human:** no\n' }), 'pass'],
+  ['S5 stray', answer('edit `factory/lib/core.mjs`.'), 'gap 1 names a protected path: factory/lib/core.mjs'],
+  ['answer any', answer('edit `src/app.js`.'), 'pass'],
+  ['answer bare name', answer('edit `core.mjs`.'), NAME('core.mjs')],
+  ['answer bare upper', answer('edit CORE.MJS'), NAME('core.mjs')],
+  ['answer bare dotless', answer('edit CODEOWNERS'), NAME('codeowners')],
+  ['answer bare no list', answer('edit `core.mjs`.'), 'pass', null],
+  ['answer bare unprotected', answer('edit README.md'), 'pass'],
+  ['answer drive', answer('C:\\work\\repo\\src\\app.js'), ABS],
+  ['answer drive slash', answer('C:/work/src/app.js'), ABS],
+  ['answer unc', answer('\\\\server\\share\\app.js'), ABS],
+  ['answer rooted protected', answer('/home/me/repo/factory/lib/core.mjs'), DIR],
+  ['answer prefixed protected', answer('repo/factory/lib/core.mjs'), DIR],
+  ['answer rooted other', answer('write to /dev/null'), 'pass'],
+  ['answer slashes in prose', answer('optional `*`/`_`/backticks'), 'pass'],
+  ['answer url', answer('https://example.com/factory/lib/core.mjs'), DIR],
+  ['answer invisible', answer('`fac\u200btory/lib/core.mjs`'), DIR],
+  ['answer joiner', answer('fac\u034ftory/lib/core.mjs'), DIR],
+  ['answer bold path', answer('**factory/lib/core.mjs**'), DIR],
+  ['answer italic path', answer('*factory/lib/core.mjs*'), DIR],
+  ['answer upper path', answer('FACTORY/LIB/CORE.MJS'), DIR],
+  ['answer partial folder', answer('lib/core.mjs'), NAME('core.mjs')],
+  ['answer agents folder', answer('agents/factory-grill.md'), NAME('factory-grill.md')],
+  ['answer name full stop', answer('edit core.mjs.'), NAME('core.mjs')],
+  ['answer dir no list', answer('factory/notes'), DIR, null],
+  ['answer clean neighbour', answer('src/lib/app.mjs'), 'pass'],
+  ['answer lookalike name', answer('src/mycore.mjs or src/core.mjs.bak'), 'pass'],
+  ['answer lookalike dir', answer('src/oauth/x.js'), 'pass'],
+  ['answer option drive', TEMPLATE({ questions: '1. **Which?**\n   - Options: A edit C:\\x\\factory\\lib\\core.mjs / B no\n   - Recommended: B\n   - Needs a human: no\n' }), 'question 1 names an absolute path'],
+  ['answer underscore bold path', answer('__factory/lib/core.mjs__'), DIR],
+  ['answer underscore italic name', answer('_core.mjs_'), NAME('core.mjs')],
+  ['answer underscore italic dir', answer('_factory/notes.md_'), DIR],
+  ['answer code-split new file', answer('`factory`/`notes.md`'), DIR],
+  ['answer bold-split new file', answer('**factory**/notes.md'), DIR],
+  ['answer code-split no list', answer('`factory`/`lib`/`core.mjs`'), DIR, null],
+  ['answer gap options', TEMPLATE({ body: '  **Answer:** edit `src/app.js`.\n  **Options:** A `factory/lib/core.mjs` / B `src/app.js`\n  **Needs a human:** no\n' }), DIR],
+  ['answer underscore neighbour', answer('src/my_factory/x.js'), 'pass'],
+  ['answer dunder file', answer('`__init__.py`'), 'pass'],
+  ['answer underscore name', answer('`run_count.mjs`'), NAME('run_count.mjs'), [...FILES51, 'factory/run_count.mjs']],
+  ['answer underscore unprotected', answer('src/run_count.js'), 'pass', [...FILES51, 'factory/run_count.mjs']],
+  ['answer mid wildcard glob', answer('lib/secret/key.js'), 'gap 1 names a protected path: secret/', null, { approval: { escalatePaths: [...cfg.approval.escalatePaths, 'src/*/secret/**'] } }],
+  ['answer lookalike slash', answer('factory\u2215notes.md'), 'pass'],
+  // Grill-3's builder notes 1 and 2, taken.
+  ['empty dir run, bold', answer('**src/auth2/x.js**'), 'gap 1 names a protected path: src/', null, { approval: { escalatePaths: ['src/auth*/**'] } }],
+  ['empty dir run, code-split', answer('`src`/`auth2`/`x.js`'), 'gap 1 names a protected path: src/', null, { approval: { escalatePaths: ['src/auth*/**'] } }],
+  ['html code split', answer('<code>factory</code>/notes.md'), DIR, null],
+  ['html tag around a path', answer('<span title="factory/notes.md">x</span>'), DIR, null],
+];
+
+test('afterGrill: every grill row of job 51\'s Boundary probes table (#43)', () => {
+  for (const [label, text, want, files = FILES51, c] of GRILL_ROWS) {
+    const held = grillHeld(text, files, c ? mergeConfig(cfg, c) : cfg);
+    if (want === 'pass') assert.deepEqual(held, [], label);
+    else assert.ok(held.includes(want), `${label}: ${JSON.stringify(held)}`);
+  }
+});
+
+test('parseGrill and the template: absolute paths, the normalised text, and the agent file\'s own template pass (#43)', () => {
+  assert.deepEqual(gapItem('  **Answer:** see `C:/work/x.js`\n').absolute, true);
+  assert.equal(gapItem('  **Answer:** see **Fac\u200btory**/`Notes.md`\n').text, 'see factory/notes.md');
+  assert.equal(gapItem('  **Answer:** <b>x</b>/y\n').text, '<b>x</b>/y\nx/y');
+  const agent = readFileSync(new URL('../.claude/agents/factory-grill.md', import.meta.url), 'utf8');
+  const template = agent.replace(/\r\n/g, '\n').match(/^```markdown\n([\s\S]*?)\n```$/m)?.[1].replace('<n>: CLEAR | REVISE | ASK', '2: REVISE');
+  assert.ok(template, 'factory-grill.md has a template');
+  const grill = parseGrill(template);
+  assert.deepEqual([grill.unread, grill.items.map((it) => [it.absolute, it.text])], [[], [[false, 'a, because ...\na ... / b ...'], [false, 'what it should say.']]]);
+});
+
+test('renderEvidence writes one table line per criterion whatever breaks a line in a cell (#47)', () => {
+  const render = (byHand, id = 'AC1') => renderEvidence({ problems: [], rows: [{ id, status: 'by-hand', files: [], byHand }], anchors: null }, 1);
+  const lines = (s) => s.split(/\r\n|[\n\r\x85\u2028\u2029]/).filter((l) => l.startsWith('|'));
+  for (const [label, byHand] of [['evidence any', 'read it by hand'], ['evidence cr', 'a\rb'], ['evidence crlf', 'a\r\nb'], ['evidence nel', 'a\x85b'], ['evidence ps', 'a\u2029b'], ['S11 stray', 'a\u2028b'], ['evidence lf', 'a\nb']]) {
+    const out = render(byHand);
+    assert.equal(lines(out).length, 3, label);
+    assert.doesNotMatch(out, /[\r\x85\u2028\u2029]/, label);
+  }
+  assert.match(render('a|b'), /by hand: a\\\|b/, 'evidence pipe');
+  assert.equal(lines(renderEvidence({ problems: [], rows: [{ id: 'AC1', status: 'met', files: ['a.js'] }, { id: 'AC2', status: 'met', files: ['b.js'] }], anchors: null }, 1)).length, 4, 'S11 twice');
+  assert.doesNotMatch(renderEvidence({ problems: [], rows: [], anchors: null }, 1), /\| Criterion/, 'S11 missing');
 });
