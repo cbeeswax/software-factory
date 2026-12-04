@@ -1476,9 +1476,9 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
     + 'missingProbesBeyond|ruleAnchors|grillOutline|grillItem|grillItems|grillLabels|GRILL_HEADINGS|NONE_LINE|beyondConflict|conflictRegions|hunkInside|parseBoundaryProbes|'
     + 'fullPassingRun|hashFraction|autoAnswerCount|path:factory.config.json|probeTable|readTag|probeCoverage|specAnchors|diffAnchors|anchorHits|codeSpans|'
     + 'tableCells|looksLike|DECLARATION|EXPECTED|grillPaths|probeKey|INVISIBLE|NEW_PROBE|COUNT_NAME|commentedLines|GRILL_TITLE|GRILL_HEADING|CLAIM_HELD|'
-    + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS';
+    + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS|charterFiles|touchedPaths';
   assert.deepEqual(DEFAULT_CONFIG.probes.anchors, list.split('|'));
-  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 73);
+  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 75);
 });
 
 test('ruleAnchors: the diff side reads paths, hunk headers and lines, and skips only prose and test files', () => {
