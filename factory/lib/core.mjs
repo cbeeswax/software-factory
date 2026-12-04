@@ -91,6 +91,9 @@ export const DEFAULT_CONFIG = {
     escalateRisk: ['high'],
     escalatePaths: ['**/migrations/**', '**/billing/**', '**/auth/**', '.github/**', 'factory/**', '.claude/**'],
   },
+  // The product charter: durable intent files at the repository root, matched case-insensitively. The brief
+  // lists the ones on the base branch, and any change to one needs a human (decideApproval). [] turns it off.
+  charter: ['PRODUCT.md', 'DESIGN.md', 'CONSTRAINTS.md', 'GLOSSARY.md', 'CONTEXT.md', 'docs/adr/**'],
   slop: {
     mode: 'fail',
     maxDiffLines: 800,
@@ -177,6 +180,21 @@ export function globToRegExp(glob) {
 export function matchesAny(path, globs = []) {
   const p = path.replace(/\\/g, '/');
   return globs.some((g) => globToRegExp(g).test(p));
+}
+
+/** The effective charter globs: cfg.charter when it is a list of non-empty strings ([] turns the charter off), else the default. */
+export function charterGlobs(cfg = DEFAULT_CONFIG) {
+  const c = cfg?.charter;
+  return Array.isArray(c) && c.every((g) => typeof g === 'string' && g) ? c : DEFAULT_CONFIG.charter;
+}
+
+/** The paths that are product charter files, case-insensitively, in input order without duplicates and in their original spelling. */
+export function charterFiles(paths, cfg = DEFAULT_CONFIG) {
+  if (!Array.isArray(paths)) return [];
+  const res = charterGlobs(cfg).map((g) => new RegExp(globToRegExp(g).source, 'i'));
+  const found = new Set();
+  for (const p of paths) if (typeof p === 'string' && res.some((re) => re.test(p.replace(/\\/g, '/')))) found.add(p);
+  return [...found];
 }
 
 const isPlain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);

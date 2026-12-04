@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import {
   AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkSpecCriteria, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, decideHeadPin, decideHostMerge, jobRules, combineRuleSets, globToRegExp, mergeConfig, needsPlanReview,
   parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
-  ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, renderBrief,
+  ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, renderBrief, charterFiles, charterGlobs,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -1824,4 +1824,29 @@ test('charter: the brief does not change when there is no charter', () => {
     '**Builder**', '- Read the base first. (this has gone wrong 2 times) [L1]', '',
   ].join('\n');
   assert.equal(renderBrief(briefJob, [briefLesson], cfg), expected);
+});
+
+test('charter: the default list and which root paths it matches', () => {
+  const defaults = ['PRODUCT.md', 'DESIGN.md', 'CONSTRAINTS.md', 'GLOSSARY.md', 'CONTEXT.md', 'docs/adr/**'];
+  assert.deepEqual(DEFAULT_CONFIG.charter, defaults);
+  const yes = ['PRODUCT.md', 'DESIGN.md', 'CONSTRAINTS.md', 'GLOSSARY.md', 'CONTEXT.md', 'docs/adr/0001-x.md', 'docs/adr/old/x.md'];
+  const no = ['factory/DESIGN.md', 'src/widgets/DESIGN.md', 'src/docs/adr/x.md', 'PRODUCT.md.bak', 'MY-PRODUCT.md', 'README.md', 'src/a.js'];
+  assert.deepEqual(charterFiles([...no, ...yes]), yes);
+  assert.deepEqual(charterFiles(['product.md', 'Design.md', 'DOCS/ADR/x.md']), ['product.md', 'Design.md', 'DOCS/ADR/x.md'], 'case-insensitive, original spelling');
+  assert.deepEqual(charterFiles(['docs\\adr\\x.md']), ['docs\\adr\\x.md'], 'backslashes read as /');
+  assert.deepEqual(charterFiles(['PRODUCT.md', 'a.js', 'PRODUCT.md']), ['PRODUCT.md']);
+  assert.deepEqual(charterFiles([7, null, 'PRODUCT.md']), ['PRODUCT.md']);
+  for (const p of ['PRODUCT.md', null, undefined, {}]) assert.deepEqual(charterFiles(p), [], String(p));
+});
+
+test('charter: an invalid list falls back to the default, [] turns it off, a project list replaces it', () => {
+  for (const charter of [undefined, null, 'PRODUCT.md', ['VISION.md', 7], [''], ['VISION.md', null]]) {
+    assert.deepEqual(charterGlobs({ charter }), DEFAULT_CONFIG.charter, JSON.stringify(charter));
+    assert.deepEqual(charterFiles(['PRODUCT.md'], { charter }), ['PRODUCT.md'], JSON.stringify(charter));
+  }
+  assert.deepEqual(charterFiles(['PRODUCT.md'], { charter: [] }), []);
+  const vision = mergeConfig(DEFAULT_CONFIG, { charter: ['VISION.md'] });
+  assert.deepEqual(charterFiles(['VISION.md', 'PRODUCT.md'], vision), ['VISION.md']);
+  assert.equal(globToRegExp('PRODUCT.md').flags, '', 'the shared matcher stays case-sensitive');
+  assert.deepEqual(decideApproval({ job: { id: 'j1', risk: 'low', lastGate: { none: false } }, recommendation: 'merge', files: ['FACTORY/x.js'] }, noAudit), { merge: true, reasons: [] });
 });
