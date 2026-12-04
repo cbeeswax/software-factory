@@ -247,5 +247,93 @@
     "seen": 1,
     "createdAt": "2026-12-04T15:46:38.373Z",
     "updatedAt": "2026-12-04T15:46:38.373Z"
+  },
+  {
+    "id": "L16",
+    "text": "When a spec changes text or a record that factory/bin/job.mjs writes (gate-N.md sections, NEXT: lines, panels/verdicts in job state), grep test/job.test.mjs for every assertion on it, above all end-anchored regexes ($) and whole-object deepEqual, and list each one by line in the plan with its new expected value.",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "data"
+    ],
+    "jobs": [
+      "10-give-reviewers-in-later-rounds-only-the"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-04T19:08:57.710Z",
+    "updatedAt": "2026-12-04T19:08:57.710Z"
+  },
+  {
+    "id": "L17",
+    "text": "Tests import assert from node:assert/strict, so assert.deepEqual also compares prototypes. To compare an Object.create(null) map returned by core.mjs, compare { ...result } with the expected object and assert Object.getPrototypeOf(result) === null once. State this in the spec's test plan.",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "10-give-reviewers-in-later-rounds-only-the"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-04T19:08:58.696Z",
+    "updatedAt": "2026-12-04T19:08:58.696Z"
+  },
+  {
+    "id": "L18",
+    "text": "When you copy rows from the spec check's 'Probes beyond the spec' table into the spec's '## Boundary probes' table, rename each row's tag so it starts with a declared shape, relation or placeholder (e.g. 'commit ...', 'reviewer ...'); the spec check's free-text tags fail spec-done's missingBoundaryProbes. Run missingBoundaryProbes on spec.md before ending. (Refused spec-done in jobs 30 and 10.)",
+    "agents": [
+      "spec"
+    ],
+    "types": [],
+    "surfaces": [],
+    "jobs": [
+      "10-give-reviewers-in-later-rounds-only-the"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-04T19:09:13.709Z",
+    "updatedAt": "2026-12-04T19:09:13.709Z"
+  },
+  {
+    "id": "L19",
+    "text": "To list the files a job changed for any decision, use touchedPaths(job) in factory/bin/job.mjs: it diffs baseRef...lastGate.head (the pinned head doMerge merges) from ROOT via gitRaw and returns null on failure, which must hold. changedFiles(job) reads the worktree's HEAD and returns [] on failure, so a broken worktree passes everything.",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "infra"
+    ],
+    "jobs": [
+      "57-list-the-product-charter-in-the-brief-an"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-04T20:01:45.425Z",
+    "updatedAt": "2026-12-04T20:01:45.425Z"
+  },
+  {
+    "id": "L20",
+    "text": "Criteria that assert decideApproval's reasons must state the setup once: config merged with {approval:{autoMerge:true,auditRate:0}} (as BENCH_CONFIG in bench/adapter.mjs), recommendation merge, lastGate set. Under DEFAULT_CONFIG, 'Auto-merge is turned off' is always among the reasons, so an exact-reasons criterion is false.",
+    "agents": [
+      "spec"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "57-list-the-product-charter-in-the-brief-an"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-04T20:01:46.169Z",
+    "updatedAt": "2026-12-04T20:01:46.169Z"
   }
 ]
