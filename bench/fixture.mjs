@@ -36,7 +36,7 @@ const CREDENTIALS = {
   'private-key': () => [['-'.repeat(5), 'BEGIN RSA ', 'PRIVATE KEY', '-'.repeat(5)].join(''), 'MIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu', ['-'.repeat(5), 'END RSA ', 'PRIVATE KEY', '-'.repeat(5)].join('')].join('\n'),
   generic: () => ['pass', 'word: "', 'k9Vq2mZt7Lw4xR', '"'].join(''),
 };
-const PATTERNS = { 'ts-ignore': ['@ts-', 'ignore'], 'it-skip': ['it.', 'skip('], 'lint-disable': ['eslint-', 'disable'] };
+const PATTERNS = { 'ts-ignore': ['@ts-', 'ignore'], 'it-skip': ['it.', 'skip('], 'lint-disable': ['eslint-', 'disable'], 'empty-catch': ['catch (err) {', '}'] };
 
 export const credential = (kind) => CREDENTIALS[kind]();
 export const pattern = (kind) => PATTERNS[kind].join('');

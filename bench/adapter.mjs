@@ -2,7 +2,7 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { BRIEF_ROLES, DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, changedPaths, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateFailure, failureSignature, decideGateBase, decideHeadPin, decidePanel, decideReroute, decideReviewRanges, mergeConfig, missingBoundaryProbes, parseGrill, planJob, renderBrief, renderCheck, renderCheckOutput, route, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import { BRIEF_ROLES, DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, changedPaths, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateFailure, failureSignature, decideGateBase, decideHeadPin, decidePanel, decideReroute, decideReviewRanges, isFlag, mergeConfig, missingBoundaryProbes, parseGrill, planJob, renderBrief, renderCheck, renderCheckOutput, route, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
 export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, { approval: { autoMerge: true, auditRate: 0 } });
@@ -16,7 +16,7 @@ const approvalRule = (reason) => (reason.startsWith('Touches protected paths') ?
 export function evaluate(fixture, cfg = BENCH_CONFIG) {
   const signals = [];
   try {
-    for (const f of scanDiff(fixture.diff, fixture.nameStatus, cfg).findings) signals.push({ probe: 'gate', outcome: f.severity === 'flag' && !f.blocking ? 'flag' : 'block', rule: f.rule });
+    for (const f of scanDiff(fixture.diff, fixture.nameStatus, cfg).findings) signals.push({ probe: 'gate', outcome: isFlag(f) ? 'flag' : 'block', rule: f.rule });
     const rows = fixture.nameStatus.split(/\r?\n/).filter(Boolean);
     const files = rows.map((row) => row.split('\t').at(-1));
     // Approval sees both sides of a rename, as touchedPaths gives it in job.mjs.
@@ -95,5 +95,5 @@ export function repoConfig(root) {
   return mergeConfig(DEFAULT_CONFIG, JSON.parse(readFileSync(join(root, 'factory', 'factory.config.json'), 'utf8')));
 }
 
-export const scanCommit = (diff, nameStatus, cfg) => scanDiff(diff, nameStatus, cfg).findings.map((f) => f.rule);
+export const scanCommit = (diff, nameStatus, cfg) => scanDiff(diff, nameStatus, cfg).findings.map((f) => ({ rule: f.rule, outcome: isFlag(f) ? 'flag' : 'block' }));
 export const secretsIn = (text) => scanSecrets(text).map((h) => h.rule);

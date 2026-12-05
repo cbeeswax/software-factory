@@ -7,7 +7,7 @@ import {
   parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
   ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
-  CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings,
+  CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings, isBlocking, isFlag,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -952,6 +952,163 @@ test('a scan of flags only never blocks, never renders as blocking and never fee
 test('the flags section starts with the heading the review contract names', () => {
   const [section] = renderFindings({ main: [slopFinding({ rule: 'r', severity: 'flag' }, 'fail')] });
   assert.ok(section.startsWith('## Flags for reviewers\n'));
+});
+
+test('isBlocking reads blocking by truthiness, and isFlag is a flag that does not block', () => {
+  for (const blocking of [true, 1, 'x', {}]) assert.equal(isBlocking({ blocking }), true, String(blocking));
+  for (const blocking of [false, 0, '', null, undefined, NaN]) assert.equal(isBlocking({ blocking }), false, String(blocking));
+  for (const f of [undefined, null]) assert.equal(isBlocking(f), false);
+  const cases = [
+    [{ severity: 'flag' }, true], [{ severity: 'flag', blocking: 0 }, true], [{ severity: 'flag', blocking: 1 }, false],
+    [{ severity: 'flag', blocking: true }, false], [{ severity: 'Flag' }, false], [{ severity: 'block', blocking: false }, false], [null, false],
+  ];
+  for (const [f, expected] of cases) assert.equal(isFlag(f), expected, JSON.stringify(f));
+});
+
+test('failureSignature keeps a finding whose blocking is truthy', () => {
+  assert.deepEqual(failureSignature({ findings: [{ set: 'main', rule: 'r', blocking: 1 }] }).parts, ['scan main r']);
+  assert.deepEqual(failureSignature({ findings: [{ set: 'main', rule: 'r', blocking: 0 }] }).parts, []);
+});
+
+// A diff that changes an existing file: `removed` lines out, `added` lines in, one hunk.
+const changeOf = (path, removed, added = []) => [
+  `diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, `@@ -1,${removed.length} +1,${added.length} @@`,
+  ...removed.map((l) => `-${l}`), ...added.map((l) => `+${l}`),
+].join('\n');
+const flagsOf = (diff, nameStatus = '', c = cfg) => scanDiff(diff, nameStatus, c).findings.filter(isFlag).map((f) => [f.rule, f.detail]);
+const WEAKENING = ['test-cases-removed', 'assertions-removed'];
+const weakening = (diff, nameStatus = '', c = cfg) => flagsOf(diff, nameStatus, c).filter(([rule]) => WEAKENING.includes(rule));
+// Catch lines are written with @C and assembled here, so no scanner flags this file.
+const withCatch = (line) => line.replace('@C', ['cat', 'ch'].join(''));
+const ignoring = mergeConfig(cfg, { slop: { ignorePaths: [...cfg.slop.ignorePaths, 'test/vendored/**', 'src/vendored/**'] } });
+
+test('test weakening: a test file that loses a case or assertions gets one flag with the counts', () => {
+  const T = 'test/parse.test.js';
+  assert.deepEqual(flagsOf(changeOf(T, ["test('a', () => {", '  assert.equal(f(1), 1);', '});'])), [['test-cases-removed', '1 test cases removed, 0 added; 1 assertions removed, 0 added']]);
+  assert.deepEqual(flagsOf(changeOf(T, ['assert.equal(a, 1);', 'assert.equal(b, 2);', 'assert.equal(c, 3);'])), [['assertions-removed', '3 assertions removed, 0 added']]);
+  assert.deepEqual(flagsOf(changeOf(T, ['  assert.equal(a, 1);'], ['  // assert.equal(a, 1);'])), [['assertions-removed', '1 assertions removed, 0 added']]);
+  assert.deepEqual(flagsOf(changeOf(T, ['  assert.equal(a, 1); // why', 'assert x  # note'])), [['assertions-removed', '2 assertions removed, 0 added']]);
+  assert.equal(scanDiff(changeOf(T, ['assert.equal(a, 1);']), '', cfg).findings[0].line, undefined);
+});
+
+test('test weakening: every opener and assertion family counts', () => {
+  for (const line of ["it('x', () => {", 'def test_parse():', 'async def test_load(client):', 'func TestParse(t *testing.T) {', '#[test]', '#[tokio::test]']) {
+    assert.deepEqual(weakening(changeOf('tests/a_test.py', [line])).map(([r]) => r), ['test-cases-removed'], line);
+  }
+  for (const line of ['assert.ok(x);', 'assert(x);', 'assert x == 1', 'assert_eq!(a, b);', 'assert!(ok);', 'expect(x).toBe(1);', 'self.assertEqual(a, b)', 'assertEquals(a, b);']) {
+    assert.deepEqual(weakening(changeOf('tests/a_test.py', [line])).map(([r]) => r), ['assertions-removed'], line);
+  }
+});
+
+test('test weakening: near misses give no flag', () => {
+  const T = 'test/parse.test.js';
+  assert.deepEqual(weakening(changeOf(T, ["test('a', () => {"], ["test('b', () => {"])), []);
+  assert.deepEqual(weakening(changeOf(T, ['assert.equal(a, 1)'], ['assert.deepEqual(a, 1)'])), []);
+  assert.deepEqual(weakening(diffOf(T, ['assert.equal(a, 1);'], { isNew: true })), []);
+  const deleted = [`diff --git a/${T} b/${T}`, 'deleted file mode 100644', `--- a/${T}`, '+++ /dev/null', '@@ -1,1 +0,0 @@', '-assert.equal(a, 1);'].join('\n');
+  assert.deepEqual(scanDiff(deleted, `D\t${T}`, cfg).findings.map((f) => f.rule), ['deleted-test-file']);
+  assert.deepEqual(weakening(changeOf('src/a.js', ['assert.equal(a, 1);'])), []);
+  assert.deepEqual(weakening(changeOf('test/notes.md', ["test('a', () => {", 'assert.equal(a, 1);'])), []);
+  assert.deepEqual(weakening(changeOf('test/vendored/a.test.js', ['assert.equal(a, 1);']), '', ignoring), []);
+  const others = [['it', '.skip('].join(''), 'describe(', '  await t.test(', "// test('x')", "const x = test('y');",
+    'r.expect("msg")', '// we assert that', 'customAssert(x)', 'assertion(x)', '  // assert.equal(a, 1);', '# assert(x)', ' * expect(x).toBe(1)', '/* assert(x) */'];
+  for (const line of others) {
+    assert.deepEqual(weakening(changeOf(T, [line])), [], `removed: ${line}`);
+    assert.deepEqual(weakening(changeOf(T, [], [line])), [], `added: ${line}`);
+  }
+});
+
+test('test weakening: a file that loses a case and its assertions gets test-cases-removed only', () => {
+  assert.deepEqual(weakening(changeOf('test/a.test.js', ["it('a', () => {", 'expect(a).toBe(1);', 'expect(b).toBe(2);'])).map(([r]) => r), ['test-cases-removed']);
+});
+
+test('swallowed error: an empty catch or a pass-only except is flagged at its line', () => {
+  const at = (path, lines) => scanDiff(diffOf(path, lines), '', cfg).findings.filter((f) => f.rule === 'swallowed-error').map((f) => [f.line, f.detail]);
+  for (const line of ['} @C (e) {}', '@C {}', '  } @C (err) { }', '@C (IOException e) {}', '} @C (e) {} finally {']) {
+    assert.deepEqual(at('src/a.js', ['try {', withCatch(line)]), [[2, 'empty catch block']], line);
+  }
+  assert.deepEqual(at('src/a.js', ['try {', withCatch('} @C (e) {'), '}']), [[2, 'empty catch block']]);
+  for (const lines of [['except:', '    pass'], ['except Exception as e:', 'pass'], ['except: pass'], ['except BaseException: pass']]) {
+    assert.deepEqual(at('src/a.py', ['try:', '    run()', ...lines]), [[3, 'except clause whose body is only pass']], lines.join(' / '));
+  }
+});
+
+test('swallowed error: near misses give no flag', () => {
+  const swallowed = (diff, c = cfg) => scanDiff(diff, '', c).findings.filter((f) => f.rule === 'swallowed-error');
+  const cases = [
+    ['p.@C(() => {})'], ['.@C((e) => {})'], ['} @C { /* why */ }'], ['} @C (e) { log(e); }'], ['} @C (e) { // ignore', '}'], ['} @C (e) {', '  log(e);'],
+    ['except ValueError:', 'pass'], ['except (A, B): pass'], ['except Exception: pass  # why'], ['except:  # why', 'pass  # why'],
+  ];
+  for (const lines of cases) assert.deepEqual(swallowed(diffOf('src/a.js', lines.map(withCatch))), [], lines.join(' / '));
+  const split = ['diff --git a/src/a.js b/src/a.js', '--- a/src/a.js', '+++ b/src/a.js', '@@ -1,1 +1,2 @@', ' try {', withCatch('+} @C (e) {'), '@@ -9,1 +10,2 @@', ' x();', '+}'].join('\n');
+  assert.deepEqual(swallowed(split), []);
+  assert.deepEqual(swallowed(diffOf('docs/x.md', [withCatch('} @C (e) {}')])), []);
+  assert.deepEqual(swallowed(diffOf('src/vendored/a.js', [withCatch('} @C (e) {}')]), ignoring), []);
+});
+
+test('swallowed error: a catch followed by a long run of spaces scans in linear time', () => {
+  const started = performance.now();
+  scanDiff(diffOf('src/a.js', [withCatch(`@C${' '.repeat(100_000)}x`)]), '', cfg);
+  assert.ok(performance.now() - started < 500, 'scan took too long');
+});
+
+const SNAP = 'src/__tests__/__snapshots__/a.test.js.snap';
+const snapshotFlags = (diff, nameStatus = '', c = cfg) => flagsOf(diff, nameStatus, c).filter(([rule]) => rule === 'snapshot-without-test');
+
+test('snapshot without test: a snapshot change with no test change gets one flag naming the snapshots', () => {
+  const flag = (...paths) => [['snapshot-without-test', `snapshot files changed with no test file changed: ${paths.join(', ')}`]];
+  assert.deepEqual(snapshotFlags(changeOf(SNAP, ['a'], ['b'])), flag(SNAP));
+  assert.deepEqual(snapshotFlags(changeOf('a.snap', ['a'], ['b'])), flag('a.snap'));
+  assert.deepEqual(snapshotFlags('', 'D\tsrc/__snapshots__/x.snap'), flag('src/__snapshots__/x.snap'));
+  assert.deepEqual(snapshotFlags('', 'R100\told/a.snap\tnew/a.snap'), flag('new/a.snap', 'old/a.snap'));
+  const seven = Array.from({ length: 7 }, (_, i) => `s/${i}.snap`);
+  const [[, detail]] = snapshotFlags(seven.map((p) => changeOf(p, ['a'], ['b'])).join('\n'));
+  assert.equal(detail, `snapshot files changed with no test file changed: ${seven.slice(0, 5).join(', ')}, and 2 more`);
+  const [finding] = scanDiff(changeOf('a.snap', ['a'], ['b']), '', cfg).findings;
+  assert.deepEqual([finding.file, finding.line], [undefined, undefined]);
+});
+
+test('snapshot without test: near misses give no flag', () => {
+  assert.deepEqual(snapshotFlags([changeOf(SNAP, ['a'], ['b']), changeOf('src/__tests__/a.test.js', ['x'], ['y'])].join('\n')), []);
+  assert.deepEqual(snapshotFlags(changeOf(SNAP, ['a'], ['b']), 'M\tsrc/__tests__/a.test.js'), []);
+  assert.deepEqual(snapshotFlags(changeOf('src/vendored/a.snap', ['a'], ['b']), '', ignoring), []);
+  assert.deepEqual(snapshotFlags(changeOf('src/a.js', ['a'], ['b'])), []);
+});
+
+// One positive fixture per flag rule.
+const FLAG_FIXTURES = {
+  'test-cases-removed': changeOf('test/a.test.js', ["it('a', () => {"]),
+  'assertions-removed': changeOf('test/a.test.js', ['assert.ok(x);']),
+  'swallowed-error': diffOf('src/a.js', [withCatch('} @C (e) {}')]),
+  'snapshot-without-test': changeOf('a.snap', ['a'], ['b']),
+};
+
+test('every flag rule flags without blocking, in any mode, and keeps its flag beside a block', () => {
+  const warn = mergeConfig(cfg, { slop: { mode: 'warn' } });
+  const block = diffOf('src/b.js', [suppressionLines['lint-suppression']]);
+  for (const [rule, diff] of Object.entries(FLAG_FIXTURES)) {
+    for (const c of [cfg, warn]) {
+      const r = scanDiff(diff, '', c);
+      assert.deepEqual(r.findings.map((f) => [f.rule, f.severity, f.blocking]), [[rule, 'flag', false]], `${c.slop.mode}: ${rule}`);
+      assert.equal(r.blocking, false);
+      assert.ok(renderFindings({ main: r.findings })[0].startsWith('## Flags for reviewers\n'), rule);
+    }
+    const mixed = scanDiff([diff, block].join('\n'), '', cfg);
+    assert.equal(mixed.blocking, true, rule);
+    assert.ok(mixed.findings.some((f) => f.rule === rule && isFlag(f)), rule);
+  }
+});
+
+test('scanDiff orders findings: per file the blocks, then test weakening, then swallowed errors; then the whole-diff rules', () => {
+  const huge = diffOf('src/huge.js', Array.from({ length: cfg.slop.maxDiffLines }, (_, i) => `line ${i}`));
+  const added = [withCatch('@C {}'), suppressionLines['skipped-test'], withCatch('} @C (e) {}'), `const k = "${fakeAws}";`];
+  const rulesOf = (diff, nameStatus) => scanDiff(diff, nameStatus, cfg).findings.map((f) => [f.rule, f.line]);
+  assert.deepEqual(rulesOf([changeOf('test/a.test.js', ["it('a', () => {"], added), huge].join('\n'), 'D\tsrc/b.test.js'), [
+    ['aws-access-key', 4], ['skipped-test', 2], ['test-cases-removed', undefined], ['swallowed-error', 1], ['swallowed-error', 3],
+    ['deleted-test-file', undefined], ['diff-too-large', undefined],
+  ]);
+  // A deleted test file is a test change, so it never comes with snapshot-without-test. A .snap is generated: it adds no lines.
+  assert.deepEqual(rulesOf([changeOf('a.snap', ['a'], ['b']), huge, diffOf('src/one.js', ['x'])].join('\n'), ''),[['snapshot-without-test', undefined], ['diff-too-large', undefined]]);
 });
 
 test('computeStats summarises jobs for a retro', () => {

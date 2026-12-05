@@ -99,12 +99,17 @@ export function replayHistory({ root = ROOT, through, cfg = repoConfig(root) }) 
   } catch (err) {
     return { skipped: `git log failed (git 2.31 or later is needed): ${String(err.message).split('\n')[0]}` };
   }
+  // Blocks and flags are counted apart, so replayFindingsMax keeps meaning blocks only.
   const byRule = {};
+  const flagsByRule = {};
   let findings = 0;
+  let flags = 0;
   for (const [sha, diff] of diffs) {
-    for (const rule of scanCommit(diff, names.get(sha) || '', cfg)) { byRule[rule] = (byRule[rule] || 0) + 1; findings++; }
+    for (const { rule, outcome } of scanCommit(diff, names.get(sha) || '', cfg)) {
+      if (outcome === 'flag') { flagsByRule[rule] = (flagsByRule[rule] || 0) + 1; flags++; } else { byRule[rule] = (byRule[rule] || 0) + 1; findings++; }
+    }
   }
-  return { through, commits: diffs.size, findings, byRule: sortKeys(byRule) };
+  return { through, commits: diffs.size, findings, byRule: sortKeys(byRule), flags, flagsByRule: sortKeys(flagsByRule) };
 }
 
 /** `git merge-base HEAD <base>` for the first base that resolves, or null. */
@@ -132,7 +137,8 @@ export function buildScorecard(cases, evaluated, costs, replay) {
     unsupportedProbes: [...new Set(evaluated.flatMap((e) => e.unsupported))].sort(),
     byClass: Object.fromEntries(CLASSES.map((k) => [k, count(cases.filter((c) => c.class === k))])),
     costs,
-    replay: { through: replay.through, commits: replay.commits, findings: replay.findings, byRule: sortKeys(replay.byRule) },
+    // A committed replay from before flags were counted reads as no flags.
+    replay: { through: replay.through, commits: replay.commits, findings: replay.findings, byRule: sortKeys(replay.byRule), flags: replay.flags ?? 0, flagsByRule: sortKeys(replay.flagsByRule ?? {}) },
     results: sortKeys(score),
   };
 }
@@ -156,6 +162,7 @@ export function renderMarkdown(s) {
     `| Planted problems detected | ${s.detection.detected} of ${s.detection.planted} (${pct(s.detection.detected, s.detection.planted)}%) |`,
     `| Clean cases that fired (false positives) | ${s.falsePositives.fired} of ${s.falsePositives.clean} (${pct(s.falsePositives.fired, s.falsePositives.clean)}%) |`,
     `| Replay findings on accepted commits | ${s.replay.findings} in ${s.replay.commits} commits through ${s.replay.through.slice(0, 7)} |`,
+    `| Replay flags on accepted commits | ${s.replay.flags} in ${s.replay.commits} commits through ${s.replay.through.slice(0, 7)} |`,
     `| Probes not wired yet | ${s.unsupportedProbes.join(', ') || 'none'} |`, '',
     '## By class', '',
     '| Class | Detected | Planted | False positives | Clean |', '|---|---|---|---|---|',
@@ -221,7 +228,7 @@ export async function runBench({ root = ROOT, through, committedReplay } = {}) {
     return { id: c.id, ...result, score: scoreCase(c, result) };
   });
   const replay = replayHistory({ root, through });
-  const kept = committedReplay || { through, commits: 0, findings: 0, byRule: {} };
+  const kept = committedReplay || { through, commits: 0, findings: 0, byRule: {}, flags: 0, flagsByRule: {} };
   const scorecard = buildScorecard(cases, evaluated, measureCosts(), replay.skipped ? kept : replay);
   return { problems, evaluated, skipped: replay.skipped, scorecard, markdown: renderMarkdown(scorecard), json: renderJson(scorecard) };
 }

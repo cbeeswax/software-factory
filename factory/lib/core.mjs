@@ -718,6 +718,21 @@ const SUPPRESSION_RULES = [
   ['focused-test', /\b(?:it|test|describe)\.only\(|\bf(?:it|describe)\(/, 'code'],
 ];
 
+// Flags: ways of lowering the bar too noisy to fail a build on. Each pattern tests one line's text.
+// A test case opens (JS, Python, Go, Rust); an assertion is made; a line is a comment (`#[` is a Rust attribute).
+const TEST_CASE_OPENER = /^\s*(?:(?:it|test)\(|(?:async\s+)?def\s+test_\w*\s*\(|func\s+Test\w*\s*\(|#\[(?:tokio::)?test\b)/;
+const ASSERTION = /^\s*assert\s|(?<![\w$])assert(?:[._]\w+|[A-Z]\w*)?!?\(|(?<![\w.$])expect\(/;
+const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*|#(?!\[))/;
+// An error swallowed: an empty catch on one line or over two adjacent added lines, or a Python except whose body is
+// only pass. A catch method (`.catch(`) and a body holding a comment are left alone on purpose.
+const EMPTY_CATCH = /(?<![\w.$])catch\s*(?:\([^()]*\)\s*)?\{\s*\}/;
+const CATCH_OPENER = /(?<![\w.$])catch\s*(?:\([^()]*\)\s*)?\{\s*$/;
+const CLOSING_BRACE = /^\s*\}/;
+const BARE_EXCEPT = /^\s*except(?:\s+(?:Exception|BaseException)(?:\s+as\s+\w+)?)?\s*:\s*(pass\s*)?$/;
+const PASS_ONLY = /^\s*pass\s*$/;
+// Snapshot files. A constant, not a config key: adding a key later is additive, removing one breaks configs.
+const SNAPSHOT_PATHS = ['**/*.snap', '**/__snapshots__/**'];
+
 // Prose by extension only, never by directory: a .js file under docs/ is code. A constant, not a config key, so no
 // config can widen it. .mdx (JSX) and .txt (CMakeLists.txt) stay code. Git-quoted paths are decoded first.
 const PROSE_PATH = /\.(?:md|markdown|rst|adoc)$/i;
@@ -773,9 +788,59 @@ export function slopFinding({ rule, file, line, detail, severity = 'block' }, mo
   return { kind: 'slop', rule, ...Object.fromEntries(optional), severity, blocking: severity === 'block' && mode === 'fail' };
 }
 
+/** Whether a finding fails the gate. The only reader of a finding's `blocking`. */
+export const isBlocking = (f) => Boolean(f?.blocking);
+
+/** Whether a finding goes to the reviewers under `## Flags for reviewers` instead of failing or warning. */
+export const isFlag = (f) => f?.severity === 'flag' && !isBlocking(f);
+
+/**
+ * At most one flag for a test file that still exists and loses more test cases than it gains, or else more assertions.
+ * Lines are counted, not occurrences; a comment line counts as neither, so commenting one out removes it.
+ */
+function testWeakening(f, s) {
+  if (f.isNew || isProse(f.path) || !matchesAny(f.path, s.testPaths)) return [];
+  const count = (lines, re) => lines.filter((l) => re.test(l.text) && !COMMENT_LINE.test(l.text)).length;
+  const [cr, ca] = [count(f.removed, TEST_CASE_OPENER), count(f.added, TEST_CASE_OPENER)];
+  const [ar, aa] = [count(f.removed, ASSERTION), count(f.added, ASSERTION)];
+  const assertions = `${ar} assertions removed, ${aa} added`;
+  if (cr > ca) return [slopFinding({ rule: 'test-cases-removed', file: f.path, detail: `${cr} test cases removed, ${ca} added; ${assertions}`, severity: 'flag' }, s.mode)];
+  if (ar > aa) return [slopFinding({ rule: 'assertions-removed', file: f.path, detail: assertions, severity: 'flag' }, s.mode)];
+  return [];
+}
+
+/** One flag per added line that swallows an error. A two-line body must be the very next added line. */
+function swallowedErrors(f, s) {
+  if (isProse(f.path)) return [];
+  return f.added.flatMap((l, i) => {
+    const nx = f.added[i + 1];
+    const next = (re) => nx !== undefined && nx.n === l.n + 1 && re.test(nx.text);
+    const except = l.text.match(BARE_EXCEPT);
+    let detail;
+    if (EMPTY_CATCH.test(l.text) || (CATCH_OPENER.test(l.text) && next(CLOSING_BRACE))) detail = 'empty catch block';
+    else if (except && (except[1] !== undefined || next(PASS_ONLY))) detail = 'except clause whose body is only pass';
+    return detail ? [slopFinding({ rule: 'swallowed-error', file: f.path, line: l.n, detail, severity: 'flag' }, s.mode)] : [];
+  });
+}
+
+/**
+ * One flag when snapshot files change and no test file does. Reads the parsed paths and `nameStatus`, so a deleted or
+ * renamed snapshot counts. A snapshot path is never a test change, though Jest keeps snapshots under `__tests__`.
+ */
+function orphanSnapshots(files, nameStatus, s) {
+  const parsed = files.map((f) => (f.path.startsWith('"') ? unquoteGitPath(f.path).replace(/^b\//, '') : f.path));
+  const paths = [...new Set([...parsed, ...changedPaths(nameStatus)])];
+  const snapshots = paths.filter((p) => matchesAny(p, SNAPSHOT_PATHS) && !matchesAny(p, s.ignorePaths)).sort();
+  const tests = paths.filter((p) => matchesAny(p, s.testPaths) && !matchesAny(p, SNAPSHOT_PATHS));
+  if (!snapshots.length || tests.length) return [];
+  const more = snapshots.length > 5 ? `, and ${snapshots.length - 5} more` : '';
+  const detail = `snapshot files changed with no test file changed: ${snapshots.slice(0, 5).join(', ')}${more}`;
+  return [slopFinding({ rule: 'snapshot-without-test', detail, severity: 'flag' }, s.mode)];
+}
+
 /**
  * The deterministic slop and secrets gate. `nameStatus` is `git diff --name-status` output.
- * Every finding has `severity` 'block' or 'flag' (no rule flags yet). Secrets are always blocks that block; slop is
+ * Every finding has `severity` 'block' or 'flag'. Secrets are always blocks that block; slop is
  * built by slopFinding. `blocking` is true when the gate must fail, so a scan of flags only is never blocking.
  */
 export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG) {
@@ -801,6 +866,7 @@ export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG) {
     if (f.isNew && f.added.length > s.maxNewFileLines && !matchesAny(f.path, s.testPaths)) {
       findings.push(slopFinding({ rule: 'oversized-new-file', file: f.path, detail: `${f.added.length} lines (limit ${s.maxNewFileLines})` }, s.mode));
     }
+    findings.push(...testWeakening(f, s), ...swallowedErrors(f, s));
   }
   for (const row of String(nameStatus || '').split(/\r?\n/)) {
     const [status, path] = row.split('\t');
@@ -808,10 +874,11 @@ export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG) {
       findings.push(slopFinding({ rule: 'deleted-test-file', file: path }, s.mode));
     }
   }
+  findings.push(...orphanSnapshots(files, nameStatus, s));
   if (added + removed > s.maxDiffLines) {
     findings.push(slopFinding({ rule: 'diff-too-large', detail: `${added + removed} changed lines (limit ${s.maxDiffLines}). Split the work or cut scope.` }, s.mode));
   }
-  return { findings, blocking: findings.some((f) => f.blocking), stats: { files: files.length, added, removed } };
+  return { findings, blocking: findings.some(isBlocking), stats: { files: files.length, added, removed } };
 }
 
 export function formatDuration(ms) {
@@ -935,10 +1002,9 @@ function fullPassingRun(s) {
  * blocking; any other finding is a `BLOCKING` or `warning` row under its set's heading. Every row is one line.
  */
 export function renderFindings({ main = [], job = [] } = {}) {
-  const isFlag = (f) => f.severity === 'flag' && !f.blocking;
   const row = (f, label, suffix = '') => `- ${label}\`${f.rule}\`${f.file ? ` in ${f.file}${f.line ? `:${f.line}` : ''}` : ''}${f.detail ? `: ${f.detail}` : ''}${suffix}`.replace(LINE_BREAKERS, ' ');
   const scan = (heading, findings) => {
-    const rows = findings.filter((f) => !isFlag(f)).map((f) => row(f, f.blocking ? 'BLOCKING ' : 'warning '));
+    const rows = findings.filter((f) => !isFlag(f)).map((f) => row(f, isBlocking(f) ? 'BLOCKING ' : 'warning '));
     return rows.length ? [`${heading}\n\n${rows.join('\n')}`] : [];
   };
   const flags = [...main.filter(isFlag).map((f) => row(f, '')), ...job.filter(isFlag).map((f) => row(f, '', " (this job's config)"))];
@@ -1063,7 +1129,7 @@ export function failureSignature(facts) {
     }
     for (const p of strings(f.prProblems)) raw.push(`pr: ${p}`);
     for (const e of objects(f.evidence)) raw.push(`evidence ${e.rule}: ${e.message}`);
-    for (const x of objects(f.findings)) if (x.blocking === true) raw.push(`scan ${x.set} ${x.rule}${x.file ? ` ${x.file}` : ''}`);
+    for (const x of objects(f.findings)) if (isBlocking(x)) raw.push(`scan ${x.set} ${x.rule}${x.file ? ` ${x.file}` : ''}`);
     if (typeof f.jobConfigError === 'string' && f.jobConfigError) raw.push(`job-config: ${f.jobConfigError}`);
     for (const c of objects(f.checks)) if (c.pass !== true && typeof c.cmd === 'string') raw.push(checkPart(c, f.roots));
     const parts = raw.map((p) => blankRoots(p, f.roots)).sort();

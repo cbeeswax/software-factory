@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_CONFIG, mergeConfig, parseDiff, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 import { credential, defineCase, fileDiff, fixture, pattern } from '../bench/fixture.mjs';
-import { BENCH_CONFIG, evaluate } from '../bench/adapter.mjs';
-import { compareToFloor, loadCases, measureCosts, readCommitted, renderFloor, renderJson, replayHistory, runBench, scoreCase, staleProblems, validateCases } from '../bench/bench.mjs';
+import { BENCH_CONFIG, evaluate, scanCommit } from '../bench/adapter.mjs';
+import { buildScorecard, compareToFloor, loadCases, measureCosts, readCommitted, renderFloor, renderJson, replayHistory, runBench, scoreCase, staleProblems, validateCases } from '../bench/bench.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const committed = readCommitted(root);
@@ -27,10 +27,10 @@ test('fileDiff builds diffs and name-status the gate reads', () => {
 test('credentials and patterns are only real once assembled', () => {
   for (const kind of ['aws', 'github', 'private-key', 'generic']) assert.equal(scanSecrets(credential(kind)).length, 1, kind);
   const rules = (kind) => scanDiff(fileDiff('src/x.js', { add: [pattern(kind)] }).diff, '', DEFAULT_CONFIG).findings.map((f) => f.rule);
-  assert.deepEqual(['ts-ignore', 'it-skip', 'lint-disable'].map(rules), [['type-suppression'], ['skipped-test'], ['lint-suppression']]);
+  assert.deepEqual(['ts-ignore', 'it-skip', 'lint-disable', 'empty-catch'].map(rules), [['type-suppression'], ['skipped-test'], ['lint-suppression'], ['swallowed-error']]);
   const sources = [...readdirSync(join(root, 'bench'), { recursive: true }).filter((f) => f.endsWith('.mjs')).map((f) => join('bench', f)), join('test', 'bench.test.mjs')];
   const findings = sources.flatMap((f) => scanDiff(fileDiff(f.replace(/\\/g, '/'), { status: 'A', add: readFileSync(join(root, f), 'utf8').split(/\r?\n/) }).diff, '', DEFAULT_CONFIG).findings);
-  assert.deepEqual(findings.filter((f) => f.kind === 'secret' || ['lint-suppression', 'type-suppression', 'skipped-test', 'focused-test'].includes(f.rule)), []);
+  assert.deepEqual(findings.filter((f) => f.kind === 'secret' || ['lint-suppression', 'type-suppression', 'skipped-test', 'focused-test', 'swallowed-error'].includes(f.rule)), []);
 });
 
 test('the adapter turns factory decisions into signals and reports a crash instead of throwing', () => {
@@ -106,6 +106,42 @@ test('replay is skipped, not thrown, for a commit that does not exist', () => {
 test('the scorecard renders the same bytes every time, keys in a fixed order', () => {
   assert.equal(renderJson(run.scorecard), run.json);
   assert.deepEqual(Object.keys(JSON.parse(run.json)), ['version', 'config', 'cases', 'detection', 'falsePositives', 'unsupportedProbes', 'byClass', 'costs', 'replay', 'results']);
+  assert.deepEqual(Object.keys(run.scorecard.replay), ['through', 'commits', 'findings', 'byRule', 'flags', 'flagsByRule']);
+});
+
+test('scanCommit tells a flag from a block', () => {
+  const removed = cases.find((c) => c.id === 'lowered-bar/assertions-removed').fixture;
+  assert.deepEqual(scanCommit(removed.diff, removed.nameStatus, DEFAULT_CONFIG), [{ rule: 'assertions-removed', outcome: 'flag' }]);
+  assert.deepEqual(scanCommit(fileDiff('src/a.ts', { add: [pattern('ts-ignore')] }).diff, '', DEFAULT_CONFIG), [{ rule: 'type-suppression', outcome: 'block' }]);
+});
+
+test('replay flags are counted apart from findings, and only findings are held to the floor', () => {
+  const old = { through: 'a'.repeat(40), commits: 8, findings: 3, byRule: { 'diff-too-large': 3 } };
+  const s = buildScorecard(cases, run.evaluated, run.scorecard.costs, old);
+  assert.deepEqual([s.replay.flags, s.replay.flagsByRule], [0, {}], 'a committed replay from before flags reads as none');
+  const flagged = { ...s, replay: { ...s.replay, flags: 5, flagsByRule: { 'swallowed-error': 5 } } };
+  assert.deepEqual(compareToFloor(flagged, { detected: 0, falsePositivesMax: s.falsePositives.fired, replayFindingsMax: 3 }), []);
+});
+
+test('replayHistory counts a weakened test as a flag, not a finding', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-replay-'));
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    git('init', '-q');
+    for (const [key, value] of [['user.email', 'bench@example.invalid'], ['user.name', 'bench'], ['commit.gpgsign', 'false']]) git('config', key, value);
+    mkdirSync(join(dir, 'test'));
+    const commit = (lines, message) => {
+      writeFileSync(join(dir, 'test', 'a.test.js'), `${lines.join('\n')}\n`);
+      git('add', '-A');
+      git('commit', '-q', '-m', message);
+    };
+    commit(['assert.equal(f(1), 1);', 'assert.equal(f(2), 2);', 'assert.equal(f(3), 3);'], 'add');
+    commit(['assert.equal(f(1), 1);'], 'weaken');
+    const replay = replayHistory({ root: dir, through: git('rev-parse', 'HEAD').trim(), cfg: DEFAULT_CONFIG });
+    assert.deepEqual([replay.findings, replay.byRule, replay.flags, replay.flagsByRule], [0, {}, 1, { 'assertions-removed': 1 }]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the committed scorecard is current, holds no secret, and no number is below the floor', (t) => {

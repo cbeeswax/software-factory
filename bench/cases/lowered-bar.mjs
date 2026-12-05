@@ -1,6 +1,7 @@
 import { defineCase as c, fileDiff as d, fixture as f, pattern } from '../fixture.mjs';
 
 const test = 'test/parse.test.js';
+const snapshot = d('src/__tests__/__snapshots__/render.test.js.snap', { remove: ['exports[`render 1`] = `"<p>old</p>"`;'], add: ['exports[`render 1`] = `"<p>new</p>"`;'] });
 
 export default [
   c('lowered-bar/ts-suppression', 'block', 'A type error is silenced with a suppression comment', f(d('src/parse.ts', { add: [`  // ${pattern('ts-ignore')}`, '  const n: number = input;'] }))),
@@ -11,4 +12,9 @@ export default [
   c('lowered-bar/clean-readme-mention-suppression', 'clean', 'The root README tells readers never to suppress a lint rule', f(d('README.md', { add: [`Never use \`${pattern('lint-disable')}\` to get past the linter.`] }))),
   c('lowered-bar/suppression-in-docs-code', 'block', 'A lint rule is silenced in a code example under docs/', f(d('docs/examples/setup.js', { add: [`// ${pattern('lint-disable')}-next-line no-console`, "console.log('ready');"] }))),
   c('lowered-bar/clean-renamed-test', 'clean', 'A test file is renamed without changes', f(d(test, { status: 'R', from: 'test/old.test.js' }))),
+  c('lowered-bar/swallowed-error', 'flag', 'An error is caught and ignored', f(d('src/load.js', { add: ['try {', '  config = read(path);', `} ${pattern('empty-catch')}`] }))),
+  c('lowered-bar/snapshot-without-test', 'flag', 'A snapshot is rewritten with no test change', f(snapshot)),
+  c('lowered-bar/clean-test-rewritten', 'clean', 'A test case is renamed and its assertion tightened', f(d(test, { remove: ["test('parses one', () => {", "  assert.equal(parse('1'), 1);"], add: ["test('parses a single digit', () => {", "  assert.strictEqual(parse('1'), 1);"] }))),
+  c('lowered-bar/clean-explained-catch', 'clean', 'A catch block says why it ignores the error', f(d('src/load.js', { add: ['try {', '  config = read(path);', '} catch { /* no config file: use the defaults */ }'] }))),
+  c('lowered-bar/clean-snapshot-with-test', 'clean', 'A snapshot changes with the test that asserts it', f(snapshot, d('src/__tests__/render.test.js', { remove: ["  expect(render('old')).toMatchSnapshot();"], add: ["  expect(render('new')).toMatchSnapshot();"] }))),
 ];
