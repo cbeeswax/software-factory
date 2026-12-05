@@ -8,6 +8,7 @@ import {
   ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
   CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings, isBlocking, isFlag,
+  checkSlopScopes, SCAN_PATTERNS,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -886,6 +887,163 @@ test('slop gate: removed lines of a generated file are not counted', () => {
   const removedFrom = (path) => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, '@@ -1,2 +1,1 @@', '-a', '-b', '+c'].join('\n');
   assert.deepEqual(scanDiff(removedFrom('src/a.js'), '', cfg).stats, { files: 1, added: 1, removed: 2 });
   assert.deepEqual(scanDiff(removedFrom('package-lock.json'), '', cfg).stats, { files: 1, added: 0, removed: 0 });
+});
+
+test('checkSlopScopes throws on a scope outside the closed table, and accepts the three it holds', () => {
+  for (const scope of ['code-outside-test', 'constructor', 'toString', undefined]) {
+    assert.throws(() => checkSlopScopes([['r', /x/, scope]]), { name: 'Error', message: `unknown scope ${JSON.stringify(scope)} in slop rule r` });
+  }
+  assert.equal(checkSlopScopes([]), undefined);
+  for (const scope of ['code', 'code-outside-tests', 'code-statements']) assert.equal(checkSlopScopes([['r', /x/, scope]]), undefined);
+});
+
+// Markers for the newer rows, each built from pieces so the gate's scan of this file stays clean.
+const j = (...pieces) => pieces.join('');
+const DEBUGGER = j('debug', 'ger');
+const DBG = j('db', 'g!(');
+const EXPECT_ERROR = j('// @ts-expect', '-error wrong type');
+const RUST_IGNORE = j('#[ig', 'nore');
+const RUBOCOP = j('rubo', 'cop:');
+const NO_COVER = j('pragma: no', ' cover');
+// Each [path, line] gives exactly one finding of `rule`, or none.
+const fires = (rule, cases) => { for (const [path, line] of cases) assert.deepEqual(slopRules(diffOf(path, [line])), [rule], `${path}: ${line}`); };
+const passes = (cases) => { for (const [path, line] of cases) assert.deepEqual(slopRules(diffOf(path, [line])), [], `${path}: ${line}`); };
+const on = (paths, lines) => paths.flatMap((path) => lines.map((line) => [path, line]));
+
+test('lint-suppression: Java SuppressWarnings and rubocop disable comments block, in test files too', () => {
+  fires('lint-suppression', [
+    ['src/A.java', j('@Suppress', 'Warnings("unchecked")')],
+    ...on(['lib/a.rb', 'test/a_test.rb'], [`x = 1 # ${RUBOCOP}disable Style/Foo`, `# ${RUBOCOP}todo Metrics`]),
+  ]);
+  passes([
+    ['src/A.java', j('// Suppress', 'Warnings is discouraged')], ['src/A.java', j('@Suppress', 'WarningsX')],
+    ['lib/a.rb', `# ${RUBOCOP}enable Style/Foo`], ['README.md', `x = 1 # ${RUBOCOP}disable Style/Foo`],
+  ]);
+});
+
+test('type-suppression: the expect-error directive blocks outside test paths only; ts-ignore still blocks in tests', () => {
+  fires('type-suppression', on(['src/a.ts', 'src/types.d.ts'], [EXPECT_ERROR]));
+  passes(on(['src/a.test.ts', 'src/__tests__/a.ts', 'test/a.ts', 'src/a.test-d.ts', 'src/a.spec-d.ts', 'README.md'], [EXPECT_ERROR]));
+  fires('type-suppression', [['src/a.test.ts', suppressionLines['type-suppression']]]);
+});
+
+test('skipped-test: a Rust ignore attribute at the start of a line blocks', () => {
+  fires('skipped-test', on(['src/a.rs', 'tests/a.rs'], [`${RUST_IGNORE}]`, `    ${RUST_IGNORE} = "slow"]`]));
+  passes(on(['src/a.rs'], [`// ${RUST_IGNORE}]`, `${RUST_IGNORE}d_attr]`, `let s = "${RUST_IGNORE}]";`, `#[test] ${RUST_IGNORE}]`]));
+});
+
+test('coverage-exclusion: istanbul, c8 and Python no-cover markers block, comment lines included', () => {
+  fires('coverage-exclusion', [
+    ...on(['src/a.js', 'src/a.test.js'], [j('/* istanbul', ' ignore next */'), j('/* c8', ' ignore start */')]),
+    ...on(['a.py'], [`x = 1  # ${NO_COVER}`, j('# PRAGMA NO', ' COVER'), j('#pragma:no', ' cover')]),
+  ]);
+  passes([
+    ['src/a.js', "import istanbul from 'istanbul';"], ['src/a.js', j('const abc8 = 1; // abc8', ' ignore')],
+    ['a.py', 'x = 1  # pragma: no branch'], ['docs/a.md', `x = 1  # ${NO_COVER}`],
+  ]);
+});
+
+test('debugger-statement: a line that is only the JS statement blocks; comments, words and prose pass', () => {
+  fires('debugger-statement', on(['src/a.js', 'src/a.test.js'], [`  ${DEBUGGER};`, DEBUGGER, `  ${DEBUGGER}; // remove me`]));
+  passes([
+    ...on(['src/a.js'], [`  // ${DEBUGGER};`, `  * ${DEBUGGER}`, `const ${DEBUGGER}Enabled = true;`, `log('${DEBUGGER}');`, `f(); // attach the ${DEBUGGER}`, `if (x) ${DEBUGGER};`]),
+    ['docs/debugging.md', `To step through, attach a ${DEBUGGER}.`],
+  ]);
+});
+
+test('debugger-statement: the Rust dbg macro blocks on a code line, not in a comment or another name', () => {
+  fires('debugger-statement', on(['src/a.rs'], [`let y = ${DBG}x);`, `std::${DBG}x);`, `f(); // ${DBG}x)`, `(${DBG}a))`]));
+  passes([
+    ...on(['src/a.rs'], [`my${DBG}x);`, `my_${DBG}x);`, `$${DBG}1)`, `// ${DBG}x)`, `/// ${DBG}x)`, `//! ${DBG}x)`]),
+    ['src/a.ts', `this.${DBG}msg);`],
+  ]);
+});
+
+test('newer rows: one finding per line, the first matching row wins', () => {
+  fires('lint-suppression', [['src/a.js', `${DEBUGGER}; // ${suppressionLines['lint-suppression'].slice(3)}`]]);
+});
+
+test('newer rows: a finding is a block with the usual shape, and the ignored and generated paths skip it', () => {
+  const finding = { kind: 'slop', rule: 'debugger-statement', file: 'src/a.js', line: 1, severity: 'block', blocking: true };
+  assert.deepEqual(scanDiff(diffOf('src/a.js', [`  ${DEBUGGER};`]), '', cfg).findings, [finding]);
+  const warn = mergeConfig(cfg, { slop: { mode: 'warn' } });
+  assert.deepEqual(scanDiff(diffOf('src/a.js', [`  ${DEBUGGER};`]), '', warn).findings, [{ ...finding, blocking: false }]);
+  const vendored = mergeConfig(cfg, { slop: { ignorePaths: ['vendor/**'] } });
+  const lines = [`  ${DEBUGGER};`, `let y = ${DBG}x);`, EXPECT_ERROR, j('/* istanbul', ' ignore next */'), `${RUST_IGNORE}]`, j('@Suppress', 'Warnings')];
+  for (const path of ['vendor/a.js', 'dist/a.js']) assert.deepEqual(slopRules(diffOf(path, lines), vendored), [], path);
+});
+
+test('merge-leftover-file: an added or renamed-in .orig, .rej or .bak file blocks, read from name-status only', () => {
+  const [orig, rej, bak] = [j('.or', 'ig'), j('.r', 'ej'), j('.b', 'ak')];
+  const leftover = (file) => [{ kind: 'slop', rule: 'merge-leftover-file', file, severity: 'block', blocking: true }];
+  const blocked = [
+    [`A\tsrc/app.js${orig}`, `src/app.js${orig}`], [`A\tx${rej.toUpperCase()}`, `x${rej.toUpperCase()}`], [`A\ta${bak}`, `a${bak}`],
+    [`A\ttest/fixtures/a${rej}`, `test/fixtures/a${rej}`], [`R100\tsrc/a.js\tsrc/a.js${orig}`, `src/a.js${orig}`],
+    [`C075\ta.js\tb${bak}`, `b${bak}`], [`A\t"src/\\303\\251${orig}"`, `src/é${orig}`],
+  ];
+  for (const [row, file] of blocked) assert.deepEqual(scanDiff('', row, cfg).findings, leftover(file), row);
+  const clean = [`M\ta${bak}`, `D\ta${orig}`, `T\ta${bak}`, `R100\ta${orig}\ta.js`, `A\tsrc/a${orig}/x.js`, `A\tx${orig}in`, 'A\ttmpl.js', 'A\tscratchpad/a.js', 'A', ''];
+  for (const row of clean) assert.deepEqual(scanDiff('', row, cfg).findings, [], row);
+  const vendored = mergeConfig(cfg, { slop: { ignorePaths: ['vendor/**'] } });
+  assert.deepEqual(scanDiff('', `A\tvendor/a${orig}`, vendored).findings, []);
+  assert.deepEqual(scanDiff(diffOf(`src/a.js${orig}`, ['x'], { isNew: true }), '', cfg).findings, [], 'diff text alone is not read');
+});
+
+// The literal runs of a pattern's source, plus ''. A letter escape (\s, \b) becomes a gap; any other escaped character
+// stands for itself, so `#\[` gives `#[`. Every hostile input below starts with one of these.
+const keywordsOf = (re) => {
+  const source = re.source.replace(/\\(.)/gs, (_, c) => (/[A-Za-z]/.test(c) ? ' ' : c));
+  return ['', ...new Set(source.match(/[A-Za-z0-9@#!_.:\[\]-]+/g) ?? [])];
+};
+const elapsed = (fn) => { const started = performance.now(); fn(); return performance.now() - started; };
+
+test('SCAN_PATTERNS lists every scan regex, frozen, none global or sticky, one per suppression row', () => {
+  assert.ok(Object.isFrozen(SCAN_PATTERNS));
+  for (const { name, re } of SCAN_PATTERNS) {
+    assert.ok(re instanceof RegExp, name);
+    assert.ok(!re.global && !re.sticky, name);
+  }
+  assert.deepEqual(SCAN_PATTERNS.map((p) => p.name).filter((n) => n.includes('#')), [
+    'lint-suppression#0', 'type-suppression#1', 'skipped-test#2', 'focused-test#3', 'lint-suppression#4',
+    'type-suppression#5', 'skipped-test#6', 'coverage-exclusion#7', 'debugger-statement#8', 'debugger-statement#9',
+  ]);
+  for (const name of ['aws-access-key', 'generic-credential', 'PLACEHOLDER', 'COMMENT_LINE', 'EMPTY_CATCH', 'LEFTOVER_FILE', 'PROSE_PATH']) {
+    assert.ok(SCAN_PATTERNS.some((p) => p.name === name), name);
+  }
+});
+
+test('keywordsOf feeds one-character prefixes and the Rust attribute opener their tails', () => {
+  assert.ok(keywordsOf(/#\s*\s*rubocop/).includes('#'));
+  assert.ok(keywordsOf(/^\s*#\[\s*\s*ignore/).includes('#['));
+});
+
+test('every scan regex runs in linear time on hostile input (lesson L28)', () => {
+  const tails = [`${' '.repeat(100_000)}x`, '('.repeat(100_000), 'a'.repeat(100_000)];
+  for (const { name, re } of SCAN_PATTERNS) {
+    for (const keyword of keywordsOf(re)) {
+      for (const tail of tails) assert.ok(elapsed(() => re.test(keyword + tail)) < 500, `${name} on ${JSON.stringify(keyword)}`);
+    }
+  }
+  for (const { name, re } of SCAN_PATTERNS.filter((p) => p.name.includes('#'))) {
+    for (const keyword of keywordsOf(re)) {
+      const diff = diffOf('src/h.js', [`${keyword}${' '.repeat(100_000)}x`]);
+      assert.ok(elapsed(() => scanDiff(diff, '', cfg)) < 500, `scanDiff: ${name} on ${JSON.stringify(keyword)}`);
+    }
+  }
+  assert.ok(elapsed(() => scanDiff('', `A\t${'a'.repeat(100_000)}.ori`, cfg)) < 500, 'leftover path');
+});
+
+test('the README gate paragraph and the DESIGN brake name the newer slop rules', () => {
+  const docs = [['README.md', '**A gate agents cannot talk their way past.**'], ['factory/DESIGN.md', '- **Automated checks:**']];
+  for (const [path, start] of docs) {
+    const line = readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').split(/\r?\n/).find((l) => l.startsWith(start));
+    assert.ok(line, path);
+    for (const rule of ['coverage-exclusion', 'debugger-statement', 'merge-leftover-file']) assert.ok(line.includes(`\`${rule}\``), `${path}: ${rule}`);
+  }
+});
+
+test('default slop.testPaths include Vitest and tsd type-test files', () => {
+  assert.deepEqual(cfg.slop.testPaths, ['**/*.test.*', '**/*.spec.*', '**/test/**', '**/tests/**', '**/__tests__/**', '**/test_*.py', '**/*_test.go', '**/*.test-d.*', '**/*.spec-d.*']);
 });
 
 test('slopFinding decides blocking: a flag never blocks, a block blocks only in fail mode', () => {

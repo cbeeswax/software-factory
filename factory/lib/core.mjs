@@ -121,7 +121,7 @@ export const DEFAULT_CONFIG = {
     maxNewFileLines: 500,
     ignorePaths: [],
     generated: ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', '**/*.lock', '**/*.snap', '**/dist/**', '**/*.min.*'],
-    testPaths: ['**/*.test.*', '**/*.spec.*', '**/test/**', '**/tests/**', '**/__tests__/**', '**/test_*.py', '**/*_test.go'],
+    testPaths: ['**/*.test.*', '**/*.spec.*', '**/test/**', '**/tests/**', '**/__tests__/**', '**/test_*.py', '**/*_test.go', '**/*.test-d.*', '**/*.spec-d.*'],
   },
   // Names that decide whether a job skips a human, a reviewer or a stage (lesson L10). A spec or diff naming one
   // needs Boundary probes. Hand-maintained: a new function or config key that decides a skip must be added here.
@@ -708,15 +708,38 @@ export function scanSecrets(text) {
   return hits;
 }
 
-// Ways an agent gets to green by lowering the bar instead of meeting it: [rule, pattern, scope].
-// The rules match code syntax, so their scope is 'code' and prose files (PROSE_PATH) skip them: in prose they match
-// documentation of a marker, not a lowered bar. Any other scope runs on every file, so a mistyped scope is stricter.
+// What a SUPPRESSION_RULES row may look at. Every scope skips prose files (PROSE_PATH): the rows match code syntax, and
+// in prose they match documentation of a marker, not a lowered bar. `tests: false` skips paths on slop.testPaths;
+// `comments: false` skips lines matching COMMENT_LINE. A row naming any other scope throws when core.mjs loads.
+const SCOPES = Object.freeze({
+  code: { tests: true, comments: true },
+  'code-outside-tests': { tests: false, comments: true },
+  'code-statements': { tests: true, comments: false },
+});
+
+/** Throws on a [rule, pattern, scope] row whose scope is not one of SCOPES, so a typo fails at import, not silently. */
+export function checkSlopScopes(rows) {
+  for (const [rule, , scope] of rows) {
+    if (!Object.hasOwn(SCOPES, scope)) throw new Error(`unknown scope ${JSON.stringify(scope)} in slop rule ${rule}`);
+  }
+}
+
+// Ways an agent gets to green by lowering the bar instead of meeting it: [rule, pattern, scope]. The first row that is
+// not skipped by its scope and matches a line gives that line's one finding. A rule may span rows with other scopes.
 const SUPPRESSION_RULES = [
   ['lint-suppression', /eslint-disable|biome-ignore|#\s*noqa|#\s*pylint:\s*disable|\/\/\s*nolint/, 'code'],
   ['type-suppression', /@ts-ignore|@ts-nocheck|#\s*type:\s*ignore/, 'code'],
   ['skipped-test', /\b(?:it|test|describe)\.skip\(|\bx(?:it|describe)\(|@pytest\.mark\.skip|@unittest\.skip|\bt\.Skip\(|@Disabled\b|@Ignore\b/, 'code'],
   ['focused-test', /\b(?:it|test|describe)\.only\(|\bf(?:it|describe)\(/, 'code'],
+  ['lint-suppression', /@SuppressWarnings\b|#\s*rubocop:\s*(?:disable|todo)\b/, 'code'],
+  ['type-suppression', /@ts-expect-error/, 'code-outside-tests'],
+  ['skipped-test', /^\s*#\[ignore\b/, 'code'],
+  ['coverage-exclusion', /\bistanbul\s+ignore\b|\bc8\s+ignore\b|#\s*pragma:?\s*no\s*cover\b/i, 'code'],
+  // The JS statement only when it is the whole line (`if (x) debugger;` is missed on purpose); Rust's dbg macro anywhere.
+  ['debugger-statement', /^\s*debugger\s*(?:;\s*)?(?:\/\/.*)?$/, 'code-statements'],
+  ['debugger-statement', /(?<![\w.$])dbg!\(/, 'code-statements'],
 ];
+checkSlopScopes(SUPPRESSION_RULES);
 
 // Flags: ways of lowering the bar too noisy to fail a build on. Each pattern tests one line's text.
 // A test case opens (JS, Python, Go, Rust); an assertion is made; a line is a comment (`#[` is a Rust attribute).
@@ -730,6 +753,8 @@ const CATCH_OPENER = /(?<![\w.$])catch\s*(?:\([^()]*\)\s*)?\{\s*$/;
 const CLOSING_BRACE = /^\s*\}/;
 const BARE_EXCEPT = /^\s*except(?:\s+(?:Exception|BaseException)(?:\s+as\s+\w+)?)?\s*:\s*(pass\s*)?$/;
 const PASS_ONLY = /^\s*pass\s*$/;
+// Merge and editor leftovers: a file the diff adds under one of these names is debris.
+const LEFTOVER_FILE = /\.(?:orig|rej|bak)$/i;
 // Snapshot files. A constant, not a config key: adding a key later is additive, removing one breaks configs.
 const SNAPSHOT_PATHS = ['**/*.snap', '**/__snapshots__/**'];
 
@@ -737,6 +762,18 @@ const SNAPSHOT_PATHS = ['**/*.snap', '**/__snapshots__/**'];
 // config can widen it. .mdx (JSX) and .txt (CMakeLists.txt) stay code. Git-quoted paths are decoded first.
 const PROSE_PATH = /\.(?:md|markdown|rst|adoc)$/i;
 const isProse = (path) => PROSE_PATH.test(unquoteGitPath(path));
+
+/**
+ * Every regex scanDiff runs on diff text or paths, for the hostile-input test (lesson L28). Table rows are included by
+ * construction; a new standalone pattern constant must be named here.
+ */
+export const SCAN_PATTERNS = Object.freeze([
+  ...SECRET_RULES.map(([name, re]) => ({ name, re })),
+  { name: 'PLACEHOLDER', re: PLACEHOLDER },
+  ...SUPPRESSION_RULES.map(([name, re], i) => ({ name: `${name}#${i}`, re })),
+  ...Object.entries({ TEST_CASE_OPENER, ASSERTION, COMMENT_LINE, EMPTY_CATCH, CATCH_OPENER, CLOSING_BRACE, BARE_EXCEPT, PASS_ONLY, LEFTOVER_FILE, PROSE_PATH })
+    .map(([name, re]) => ({ name, re })),
+]);
 
 /**
  * Splits a unified diff into per-file added and removed lines and hunk positions (a count left out of a hunk header
@@ -856,10 +893,11 @@ export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG) {
       findings.push({ kind: 'secret', rule: hit.rule, file: f.path, line: f.added[hit.line - 1].n, severity: 'block', blocking: true });
     }
     if (generated || matchesAny(f.path, s.ignorePaths)) continue;
-    const prose = isProse(f.path);
-    for (const l of f.added) {
+    const test = matchesAny(f.path, s.testPaths);
+    for (const l of isProse(f.path) ? [] : f.added) {
+      const comment = COMMENT_LINE.test(l.text);
       for (const [rule, re, scope] of SUPPRESSION_RULES) {
-        if (scope === 'code' && prose) continue;
+        if ((test && !SCOPES[scope].tests) || (comment && !SCOPES[scope].comments)) continue;
         if (re.test(l.text)) { findings.push(slopFinding({ rule, file: f.path, line: l.n }, s.mode)); break; }
       }
     }
@@ -869,9 +907,15 @@ export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG) {
     findings.push(...testWeakening(f, s), ...swallowedErrors(f, s));
   }
   for (const row of String(nameStatus || '').split(/\r?\n/)) {
-    const [status, path] = row.split('\t');
+    const [status, path, to] = row.split('\t');
     if (status === 'D' && path && matchesAny(path, s.testPaths) && !matchesAny(path, s.ignorePaths)) {
       findings.push(slopFinding({ rule: 'deleted-test-file', file: path }, s.mode));
+    }
+    // The path a row adds: an A row's, or the destination of a rename or copy. Empty and binary files count too.
+    const addedPath = status === 'A' ? path : /^[RC]\d{0,3}$/.test(status) ? to : undefined;
+    const file = addedPath && unquoteGitPath(addedPath);
+    if (file && LEFTOVER_FILE.test(file) && !matchesAny(file, s.ignorePaths)) {
+      findings.push(slopFinding({ rule: 'merge-leftover-file', file }, s.mode));
     }
   }
   findings.push(...orphanSnapshots(files, nameStatus, s));
