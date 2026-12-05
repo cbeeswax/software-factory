@@ -121,7 +121,7 @@ export const DEFAULT_CONFIG = {
     maxNewFileLines: 500,
     ignorePaths: [],
     generated: ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', '**/*.lock', '**/*.snap', '**/dist/**', '**/*.min.*'],
-    testPaths: ['**/*.test.*', '**/*.spec.*', '**/test/**', '**/tests/**', '**/__tests__/**', '**/test_*.py', '**/*_test.go'],
+    testPaths: ['**/*.test.*', '**/*.spec.*', '**/test/**', '**/tests/**', '**/__tests__/**', '**/test_*.py', '**/*_test.go', '**/*.test-d.*', '**/*.spec-d.*'],
   },
   // Names that decide whether a job skips a human, a reviewer or a stage (lesson L10). A spec or diff naming one
   // needs Boundary probes. Hand-maintained: a new function or config key that decides a skip must be added here.
@@ -731,6 +731,13 @@ const SUPPRESSION_RULES = [
   ['type-suppression', /@ts-ignore|@ts-nocheck|#\s*type:\s*ignore/, 'code'],
   ['skipped-test', /\b(?:it|test|describe)\.skip\(|\bx(?:it|describe)\(|@pytest\.mark\.skip|@unittest\.skip|\bt\.Skip\(|@Disabled\b|@Ignore\b/, 'code'],
   ['focused-test', /\b(?:it|test|describe)\.only\(|\bf(?:it|describe)\(/, 'code'],
+  ['lint-suppression', /@SuppressWarnings\b|#\s*rubocop:\s*(?:disable|todo)\b/, 'code'],
+  ['type-suppression', /@ts-expect-error/, 'code-outside-tests'],
+  ['skipped-test', /^\s*#\[ignore\b/, 'code'],
+  ['coverage-exclusion', /\bistanbul\s+ignore\b|\bc8\s+ignore\b|#\s*pragma:?\s*no\s*cover\b/i, 'code'],
+  // The JS statement only when it is the whole line (`if (x) debugger;` is missed on purpose); Rust's dbg macro anywhere.
+  ['debugger-statement', /^\s*debugger\s*(?:;\s*)?(?:\/\/.*)?$/, 'code-statements'],
+  ['debugger-statement', /(?<![\w.$])dbg!\(/, 'code-statements'],
 ];
 checkSlopScopes(SUPPRESSION_RULES);
 
