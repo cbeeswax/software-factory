@@ -210,11 +210,12 @@
     ],
     "jobs": [
       "30-merge-exactly-the-commit-that-was-review",
-      "11-give-each-agent-a-brief-with-only-its-ow"
+      "11-give-each-agent-a-brief-with-only-its-ow",
+      "12-keep-head-and-tail-of-failed-check-outpu"
     ],
-    "seen": 2,
+    "seen": 3,
     "createdAt": "2026-12-04T15:46:37.563Z",
-    "updatedAt": "2026-12-04T22:43:29.658Z"
+    "updatedAt": "2026-12-05T07:33:02.935Z"
   },
   {
     "id": "L15",
@@ -404,5 +405,25 @@
     "seen": 1,
     "createdAt": "2026-12-05T04:34:02.147Z",
     "updatedAt": "2026-12-05T04:34:02.147Z"
+  },
+  {
+    "id": "L26",
+    "text": "blockJob and comment() in factory/bin/job.mjs post text verbatim on the public GitHub issue. When a spec puts data into a block reason, comment or PR body, list every field shown with its source in one table and blank every local root in every field: job.worktree, ROOT (holds jobDir), os.tmpdir(), os.homedir(). Grill: check the whole table at once (#14 found leaks over 3 rounds).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "pii"
+    ],
+    "jobs": [
+      "14-stop-a-job-whose-gate-fails-the-same-way",
+      "12-keep-head-and-tail-of-failed-check-outpu"
+    ],
+    "seen": 2,
+    "createdAt": "2026-12-05T06:14:50.092Z",
+    "updatedAt": "2026-12-05T07:33:02.175Z"
   }
 ]
