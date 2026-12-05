@@ -87,24 +87,6 @@
     "updatedAt": "2026-12-03T05:22:30.621Z"
   },
   {
-    "id": "L6",
-    "text": "The slop scan reads Markdown too. README.md's gate paragraph ('A gate agents cannot talk their way past', ~line 206) names the suppression markers, so editing that line flags it as added. Leave any line that names a SUPPRESSION_RULES marker (core.mjs) byte for byte and put new text on its own line.",
-    "agents": [
-      "builder",
-      "spec"
-    ],
-    "types": [],
-    "surfaces": [
-      "docs"
-    ],
-    "jobs": [
-      "24-check-a-job-against-the-base-branch-it-w"
-    ],
-    "seen": 1,
-    "createdAt": "2026-12-03T07:01:05.384Z",
-    "updatedAt": "2026-12-03T07:01:05.384Z"
-  },
-  {
     "id": "L7",
     "text": "When code builds an object keyed by free-text input (CLI flags such as --stage, --model, labels, titles), create each entry only when !Object.hasOwn(obj, key); a key like 'constructor' or 'toString' otherwise hits the inherited member and is lost. Write this into the spec's plan, not just the code.",
     "agents": [
@@ -227,11 +209,12 @@
       "infra"
     ],
     "jobs": [
-      "30-merge-exactly-the-commit-that-was-review"
+      "30-merge-exactly-the-commit-that-was-review",
+      "11-give-each-agent-a-brief-with-only-its-ow"
     ],
-    "seen": 1,
+    "seen": 2,
     "createdAt": "2026-12-04T15:46:37.563Z",
-    "updatedAt": "2026-12-04T15:46:37.563Z"
+    "updatedAt": "2026-12-04T22:43:29.658Z"
   },
   {
     "id": "L15",
@@ -404,5 +387,22 @@
     "seen": 1,
     "createdAt": "2026-12-04T21:35:33.666Z",
     "updatedAt": "2026-12-04T21:35:33.666Z"
+  },
+  {
+    "id": "L25",
+    "text": "When a spec changes the slop or secrets rules in core.mjs, settle the bench replay in the spec, not 'if it drops': take replay.byRule in bench/scorecard.json, find each commit behind a finding the change affects (git show <sha> on the commits replayHistory in bench/bench.mjs scans), and write the new findings, byRule, replayFindingsMax and exact README headline.",
+    "agents": [
+      "spec"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "35-do-not-run-code-suppression-rules-on-mar"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-05T04:34:02.147Z",
+    "updatedAt": "2026-12-05T04:34:02.147Z"
   }
 ]
