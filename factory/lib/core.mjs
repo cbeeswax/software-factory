@@ -723,17 +723,22 @@ const SUPPRESSION_RULES = [
 const PROSE_PATH = /\.(?:md|markdown|rst|adoc)$/i;
 const isProse = (path) => PROSE_PATH.test(unquoteGitPath(path));
 
-/** Splits a unified diff into per-file added lines and hunk positions (a count left out of a hunk header means 1). */
+/**
+ * Splits a unified diff into per-file added and removed lines and hunk positions (a count left out of a hunk header
+ * means 1). An added line's `n` is its new-file line, a removed line's `n` its old-file line; an `@@` line that does
+ * not match the header pattern starts both at 1. A file deleted outright (`+++ /dev/null`) is left out.
+ */
 export function parseDiff(diff) {
   const files = [];
   let cur = null;
   let newLine = 0;
+  let oldLine = 0;
   let inHeader = false;
   for (const line of String(diff || '').split(/\r?\n/)) {
     if (line.startsWith('diff --git ')) { cur = null; inHeader = true; continue; }
     if (inHeader && line.startsWith('+++ ')) {
       const p = line.slice(4).trim();
-      cur = p === '/dev/null' ? null : { path: p.replace(/^b\//, ''), added: [], removed: 0, isNew: false, hunks: [] };
+      cur = p === '/dev/null' ? null : { path: p.replace(/^b\//, ''), added: [], removed: [], isNew: false, hunks: [] };
       if (cur) files.push(cur);
       continue;
     }
@@ -745,19 +750,33 @@ export function parseDiff(diff) {
       if (h) cur.hunks.push({ oldStart: Number(h[1]), oldLines: Number(h[2] ?? 1), newStart: Number(h[3]), newLines: Number(h[4] ?? 1) });
       const m = line.match(/\+(\d+)/);
       newLine = m ? Number(m[1]) : 1;
+      oldLine = h ? Number(h[1]) : 1;
       if (/^@@ -0,0 /.test(line)) cur.isNew = true;
       continue;
     }
     if (line.startsWith('+')) { cur.added.push({ n: newLine, text: line.slice(1) }); newLine++; }
-    else if (line.startsWith('-')) cur.removed++;
-    else if (!line.startsWith('\\')) newLine++;
+    else if (line.startsWith('-')) { cur.removed.push({ n: oldLine, text: line.slice(1) }); oldLine++; }
+    else if (!line.startsWith('\\')) { newLine++; oldLine++; }
   }
   return files;
 }
 
+const SEVERITIES = ['block', 'flag'];
+
+/**
+ * Builds a slop finding; every slop rule goes through here. `blocking` is decided here and nowhere else: a flag never
+ * blocks, in any mode; a block blocks only when `mode` (`slop.mode`) is 'fail'. An unknown severity is a bug in a rule.
+ */
+export function slopFinding({ rule, file, line, detail, severity = 'block' }, mode) {
+  if (!SEVERITIES.includes(severity)) throw new Error(`unknown severity ${JSON.stringify(severity)} in slop rule ${rule}`);
+  const optional = Object.entries({ file, line, detail }).filter(([, v]) => v !== undefined);
+  return { kind: 'slop', rule, ...Object.fromEntries(optional), severity, blocking: severity === 'block' && mode === 'fail' };
+}
+
 /**
  * The deterministic slop and secrets gate. `nameStatus` is `git diff --name-status` output.
- * Returns findings; `blocking` is true when the gate must fail.
+ * Every finding has `severity` 'block' or 'flag' (no rule flags yet). Secrets are always blocks that block; slop is
+ * built by slopFinding. `blocking` is true when the gate must fail, so a scan of flags only is never blocking.
  */
 export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG) {
   const s = cfg.slop;
@@ -767,30 +786,30 @@ export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG) {
   let removed = 0;
   for (const f of files) {
     const generated = matchesAny(f.path, s.generated);
-    if (!generated) { added += f.added.length; removed += f.removed; }
+    if (!generated) { added += f.added.length; removed += f.removed.length; }
     for (const hit of scanSecrets(f.added.map((l) => l.text).join('\n'))) {
-      findings.push({ kind: 'secret', rule: hit.rule, file: f.path, line: f.added[hit.line - 1].n, blocking: true });
+      findings.push({ kind: 'secret', rule: hit.rule, file: f.path, line: f.added[hit.line - 1].n, severity: 'block', blocking: true });
     }
     if (generated || matchesAny(f.path, s.ignorePaths)) continue;
     const prose = isProse(f.path);
     for (const l of f.added) {
       for (const [rule, re, scope] of SUPPRESSION_RULES) {
         if (scope === 'code' && prose) continue;
-        if (re.test(l.text)) { findings.push({ kind: 'slop', rule, file: f.path, line: l.n, blocking: s.mode === 'fail' }); break; }
+        if (re.test(l.text)) { findings.push(slopFinding({ rule, file: f.path, line: l.n }, s.mode)); break; }
       }
     }
     if (f.isNew && f.added.length > s.maxNewFileLines && !matchesAny(f.path, s.testPaths)) {
-      findings.push({ kind: 'slop', rule: 'oversized-new-file', file: f.path, detail: `${f.added.length} lines (limit ${s.maxNewFileLines})`, blocking: s.mode === 'fail' });
+      findings.push(slopFinding({ rule: 'oversized-new-file', file: f.path, detail: `${f.added.length} lines (limit ${s.maxNewFileLines})` }, s.mode));
     }
   }
   for (const row of String(nameStatus || '').split(/\r?\n/)) {
     const [status, path] = row.split('\t');
     if (status === 'D' && path && matchesAny(path, s.testPaths) && !matchesAny(path, s.ignorePaths)) {
-      findings.push({ kind: 'slop', rule: 'deleted-test-file', file: path, blocking: s.mode === 'fail' });
+      findings.push(slopFinding({ rule: 'deleted-test-file', file: path }, s.mode));
     }
   }
   if (added + removed > s.maxDiffLines) {
-    findings.push({ kind: 'slop', rule: 'diff-too-large', detail: `${added + removed} changed lines (limit ${s.maxDiffLines}). Split the work or cut scope.`, blocking: s.mode === 'fail' });
+    findings.push(slopFinding({ rule: 'diff-too-large', detail: `${added + removed} changed lines (limit ${s.maxDiffLines}). Split the work or cut scope.` }, s.mode));
   }
   return { findings, blocking: findings.some((f) => f.blocking), stats: { files: files.length, added, removed } };
 }
@@ -908,6 +927,27 @@ function fullPassingRun(s) {
   const counts = [s.tests, s.pass, s.fail, ...OPTIONAL_COUNTS.map((k) => s[k] || 0)];
   return counts.every(Number.isSafeInteger) && s.fail === 0 && !s.cancelled && s.pass >= 1
     && s.pass + (s.skipped || 0) + (s.todo || 0) === s.tests;
+}
+
+/**
+ * The gate file's scan sections, each present only when it has rows: the main scan, the job's own scan (`job`), then
+ * one `## Flags for reviewers` section for both. A finding goes there only when the gate does not count it as
+ * blocking; any other finding is a `BLOCKING` or `warning` row under its set's heading. Every row is one line.
+ */
+export function renderFindings({ main = [], job = [] } = {}) {
+  const isFlag = (f) => f.severity === 'flag' && !f.blocking;
+  const row = (f, label, suffix = '') => `- ${label}\`${f.rule}\`${f.file ? ` in ${f.file}${f.line ? `:${f.line}` : ''}` : ''}${f.detail ? `: ${f.detail}` : ''}${suffix}`.replace(LINE_BREAKERS, ' ');
+  const scan = (heading, findings) => {
+    const rows = findings.filter((f) => !isFlag(f)).map((f) => row(f, f.blocking ? 'BLOCKING ' : 'warning '));
+    return rows.length ? [`${heading}\n\n${rows.join('\n')}`] : [];
+  };
+  const flags = [...main.filter(isFlag).map((f) => row(f, '')), ...job.filter(isFlag).map((f) => row(f, '', " (this job's config)"))];
+  const intro = 'Not blocking. Confirm each one as a finding in your review, or explain why it is harmless.';
+  return [
+    ...scan('## Slop and secrets scan', main),
+    ...scan("## Slop and secrets scan (this job's config)", job),
+    ...(flags.length ? [`## Flags for reviewers\n\n${intro}\n\n${flags.join('\n')}`] : []),
+  ];
 }
 
 /** One check's lines in the gate file. The first starts with `- `, every other with two spaces. */
