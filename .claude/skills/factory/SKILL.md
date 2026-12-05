@@ -115,7 +115,7 @@ When the factory goes quiet, give the user a short report: what merged (with lin
 
 - `factory/DESIGN.md`: the factory's design: every service slot, every task and what triggers it, the brakes, and the known gaps.
 - `factory/factory.config.json`: concurrency, checks, models, playbooks per kind of job, routing, approval rules, slop limits, skills, collector sources.
-- `factory/jobs/<id>/`: one job's whole history: `brief.md`, `brief-<role>.md`, `issue.md`, `intake.md`, `design.md`, `spec.md`, `grill-N.md`, `build-N.md`, `pr.md`, `gate-N.md`, `base-N.md`, `review-N-<reviewer>.md`, `decision.md`, `feedback-N.md`, `job.json`. Not committed.
+- `factory/jobs/<id>/`: one job's whole history: `brief.md`, `brief-<role>.md`, `issue.md`, `intake.md`, `design.md`, `spec.md`, `grill-N.md`, `build-N.md`, `pr.md`, `gate-N.md`, `base-N.md`, `gate-N-<set>-<check>.log`, `review-N-<reviewer>.md`, `decision.md`, `feedback-N.md`, `job.json`. Not committed.
 - `factory/memory/lessons.json`: the factory's memory, changed only through `job.mjs lesson`. `factory/LESSONS.md` is the readable view of it. Both are committed.
 - `factory/REVIEW_CONTRACT.md`: the rules every reviewer follows.
 - `.factory/worktrees/<id>/`: each job's isolated checkout. Removed when the job ends.

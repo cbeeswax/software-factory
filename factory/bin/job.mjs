@@ -9,7 +9,7 @@ import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
-  changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall,
+  changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobs, loadConfig, readConfigAt, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
@@ -530,15 +530,19 @@ function runGate(job, file, title, { intro = '', base } = {}) {
     checks = runChecks(wt, cfg);
     if (checks.none) sections.push('## Checks\n\nWARNING: no checks are configured and none were detected. Add `checks` to factory/factory.config.json.');
     else sections.push(`## Checks\n\n${checks.results.map(renderCheck).join('\n')}`);
-    for (const r of checks.results.filter((x) => !x.pass)) {
-      problems.push(`Check \`${r.cmd}\` failed with exit code ${r.code}.`);
-      sections.push(`### Output of \`${r.cmd}\`\n\n\`\`\`\n${tail(r.out)}\n\`\`\``);
-    }
-    if (own.checks.length) {
-      ownChecks = runChecks(wt, cfg, { set: 'job', checks: own.checks });
-      sections.push(`## Checks (this job's config)\n\n${ownChecks.results.map(renderCheck).join('\n')}`);
-      for (const r of ownChecks.results.filter((x) => !x.pass)) sections.push(`### Output of \`${r.cmd}\`\n\n\`\`\`\n${tail(r.out)}\n\`\`\``);
-    }
+    const mainFailed = checks.results.filter((x) => !x.pass);
+    for (const r of mainFailed) problems.push(`Check \`${r.cmd}\` failed with exit code ${r.code}.`);
+    if (own.checks.length) ownChecks = runChecks(wt, cfg, { set: 'job', checks: own.checks });
+    // Every failed check's full output goes to a log in the job folder before the gate file names it.
+    const failed = [...mainFailed, ...ownChecks.results.filter((x) => !x.pass)];
+    const names = checkLogNames(file.replace(/\.md$/, ''), failed);
+    const output = failed.map((r, i) => {
+      try { writeJobFile(job, names[i], String(r.out ?? '')); }
+      catch (e) { throw new Error(`Could not write ${names[i]} in the job folder (${e.code || 'error'}).`); }
+      return renderCheckOutput(r, join(dir, names[i]));
+    });
+    sections.push(...output.slice(0, mainFailed.length));
+    if (own.checks.length) sections.push(`## Checks (this job's config)\n\n${ownChecks.results.map(renderCheck).join('\n')}`, ...output.slice(mainFailed.length));
   }
   const ownScanBlocking = ownFindings.some((f) => f.blocking);
   const sets = combineRuleSets({ main: { scanBlocking: scan.blocking, checksPass: checks.pass }, job: { scanBlocking: ownScanBlocking, checksPass: ownChecks.pass, error: ownError } });

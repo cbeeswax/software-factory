@@ -31,8 +31,8 @@
       "spec": { "bytes": 1569, "lines": 31 }
     },
     "round2Review": { "toldToRead": 148, "round2Delta": 148, "wholeDiff": 2585 },
-    "failureLine": { "outputLines": 1000, "kept": false, "gateBytes": 3961 },
-    "failingTest": { "outputLines": 1000, "kept": true, "gateBytes": 3798 }
+    "failureLine": { "outputLines": 1000, "kept": true, "gateBytes": 4132 },
+    "failingTest": { "outputLines": 1000, "kept": true, "gateBytes": 3921 }
   },
   "replay": { "through": "cc6580fe29cd301f541d474703213f0a3e4b9fdd", "commits": 8, "findings": 3, "byRule": { "diff-too-large": 3 } },
   "results": {
