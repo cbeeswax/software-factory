@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import {
   AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkSpecCriteria, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, decideHeadPin, decideHostMerge, jobRules, combineRuleSets, globToRegExp, mergeConfig, needsPlanReview,
   parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
   ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
-  matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute,
+  matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -2417,4 +2418,119 @@ test('panel: a reopened round whose reviewer was added at the gate gets the full
   const d = decidePanel({ reopened, previous: passed, resolution: resolved() }, job, cfg);
   assert.deepEqual([d.rule, d.reviewers], ['full', ['code', 'qa', 'security']]);
   assert.match(d.reason, /security/);
+});
+
+const check = (out, over = {}) => ({ set: 'main', cmd: 'npm test', code: 1, pass: false, out, ...over });
+const sig = (facts) => failureSignature(facts).signature;
+const emptyFp = createHash('sha256').update('').digest('hex').slice(0, 12);
+
+test('failureSignature never throws and gives no signature without a part', () => {
+  const none = { signature: '', parts: [] };
+  for (const facts of [undefined, null, {}, { dirty: ' M a.txt' }, { checks: 5 }, { findings: 'x', evidence: {}, prProblems: 'p' }, { checks: [null, 1, 'x'], evidence: [null], findings: [7] }]) {
+    assert.deepEqual(failureSignature(facts), none, JSON.stringify(facts));
+  }
+  const nullOut = failureSignature({ checks: [{ set: 'main', cmd: 'x', code: 1, pass: false, out: null }] });
+  assert.deepEqual(nullOut.parts, [`check main \`x\` exit 1: output ${emptyFp}`]);
+  assert.match(nullOut.signature, /^[0-9a-f]{16}$/);
+  assert.equal(nullOut.signature, createHash('sha256').update(nullOut.parts.join('\n')).digest('hex').slice(0, 16));
+  assert.deepEqual(failureSignature({ checks: [{ set: 'main', cmd: 5, code: 1, pass: false, out: null }] }), none);
+  assert.match(failureSignature({ checks: [{ set: 'main', cmd: 'x', code: null, pass: false, out: 'boom' }] }).parts[0], /exit \?/);
+  const posix = failureSignature({ roots: ['/home/u/repo'], evidence: [{ rule: 'cited-file-missing', message: 'AC2 cites `/home/u/repo/jobs/x/a.md`, which is not a committed file' }] });
+  assert.match(posix.parts[0], /<root>\/jobs\/x\/a\.md/);
+  assert.ok(!posix.parts[0].includes('/home/u/repo'));
+});
+
+test('failureSignature gives one part per fact that made the gate fail', () => {
+  const parts = (facts) => failureSignature(facts).parts;
+  assert.deepEqual(parts({ dirty: [' M a.txt', '', '?? b.txt'] }), ['dirty:  M a.txt', 'dirty: ?? b.txt']);
+  assert.deepEqual(parts({ noCommits: true }), ['no-commits']);
+  assert.deepEqual(parts({ conflict: { base: 'abc', files: ['a.txt', 'b.txt'] } }), ['conflict abc: a.txt', 'conflict abc: b.txt']);
+  assert.deepEqual(parts({ conflict: { base: 'abc', files: [] } }), ['conflict abc']);
+  assert.deepEqual(parts({ prProblems: ['pr.md is missing'] }), ['pr: pr.md is missing']);
+  assert.deepEqual(parts({ evidence: [{ rule: 'no-evidence', message: 'AC1 has none' }] }), ['evidence no-evidence: AC1 has none']);
+  const findings = [{ set: 'main', rule: 'debug', file: 'a.js', line: 3, blocking: true }, { set: 'job', rule: 'secret', blocking: true }, { set: 'main', rule: 'todo', file: 'b.js', blocking: false }];
+  assert.deepEqual(parts({ findings }), ['scan job secret', 'scan main debug a.js']);
+  assert.deepEqual(parts({ jobConfigError: 'bad json' }), ['job-config: bad json']);
+  assert.deepEqual(parts({ jobConfigError: '' }), []);
+  assert.deepEqual(parts({ checks: [check('x', { pass: true }), check('', { cmd: 'lint', ms: 9, name: 'lint' })] }), [`check main \`lint\` exit 1: output ${emptyFp}`]);
+});
+
+test('failureSignature names the failing node tests, without durations, stacks or temp paths', () => {
+  const noisy = RUN1.replace(/\(\d+(?:\.\d+)?ms\)/g, '(9.9ms)').replace(/\.mjs:(\d+):(\d+)/g, '.mjs:1$1:2$2').replaceAll('file:///x/', 'file:///tmp/abc123/');
+  assert.notEqual(noisy, RUN1);
+  assert.equal(sig({ checks: [check(noisy)] }), sig({ checks: [check(RUN1)] }));
+  assert.deepEqual(failureSignature({ checks: [check(RUN1)] }).parts, ['check main `npm test` exit 1: tests fails plainly | inner bad | name with - dash # hash | t\\c.test.mjs']);
+  assert.notEqual(sig({ checks: [check(RUN1.replaceAll('inner bad', 'inner worse'))] }), sig({ checks: [check(RUN1)] }));
+  const twoWorks = (failing) => [
+    '▶ a', '  ✖ works (1ms)', '✖ a (2ms)', '▶ b', `  ${failing === 2 ? '✖' : '✔'} works (1ms)`, `${failing === 2 ? '✖' : '✔'} b (2ms)`,
+    'ℹ tests 2', 'ℹ suites 2', `ℹ pass ${2 - failing}`, `ℹ fail ${failing}`, 'ℹ cancelled 0', 'ℹ skipped 0', 'ℹ todo 0', 'ℹ duration_ms 5', '',
+    '✖ failing tests:', '', 'test at t\\a.test.mjs:2:3', '✖ works (1ms)', '  Error: x',
+    ...(failing === 2 ? ['', 'test at t\\a.test.mjs:5:3', '✖ works (1ms)', '  Error: y'] : []),
+  ].join('\n');
+  assert.deepEqual(summarizeTestOutput(twoWorks(2)).failing, ['works', 'works']);
+  assert.deepEqual(summarizeTestOutput(twoWorks(1)).failing, ['works']);
+  assert.notEqual(sig({ checks: [check(twoWorks(2))] }), sig({ checks: [check(twoWorks(1))] }));
+  const rooted = failureSignature({ roots: ['C:\\work\\a'], checks: [check(RUN1.replaceAll('✖ t\\c.test.mjs', '✖ C:\\work\\a\\t\\c.test.mjs'))] }).parts[0];
+  assert.match(rooted, /<root>\\t\\c\.test\.mjs/);
+  assert.ok(!rooted.includes('C:\\work\\a'));
+});
+
+test('failureSignature fingerprints other output without positions, roots, timings, ids, colour or order', () => {
+  const lint = (root, [p1, p2, p3], { time = '2026-01-02T03:04:05Z', took = '12ms', id = 'a1b2c3d4e5', eol = '\n', drop = false } = {}) => [
+    `${root}/src/x.js:${p1}`, '  3:5  error  Unexpected var  no-var', `${root}/src/y.js:${p2}`, '  10:1  error  Missing semicolon  semi',
+    ...(drop ? [] : [`${root}/src/z.js:${p3}`, '  1:1  error  Unused x  no-unused-vars']), `finished at ${time} in ${took} (commit ${id})`,
+  ].join(eol);
+  const run1 = { roots: ['C:\\work\\a'], checks: [check(lint('C:/work/a', ['3:5', '10:1', '1:1']), { cmd: 'npx eslint .' })] };
+  const reordered = lint('c:/WORK/b', ['4:6', '11:2', '2:2'], { time: '2026-02-03 04:05:06', took: '1.5 s', id: 'ffee0011aa', eol: '\r\n' })
+    .split('\r\n').map((l) => l.replace(/^ {2}\d+:\d+/, '  7:9')).reverse().map((l, i) => (i === 0 ? `\x1b[31m${l}\x1b[0m` : l)).join('\r\n');
+  const run2 = { roots: ['C:/work/b'], checks: [check(reordered, { cmd: 'npx eslint .' })] };
+  assert.equal(sig(run1), sig(run2), 'same lint errors');
+  assert.notEqual(sig(run1), sig({ ...run1, checks: [check(lint('C:/work/a', ['3:5', '10:1', '1:1'], { drop: true }), { cmd: 'npx eslint .' })] }), 'one error fixed');
+  assert.notEqual(sig({ checks: [check('3 problems')] }), sig({ checks: [check('2 problems')] }), 'count changed');
+  const base = sig({ checks: [check('boom')] });
+  for (const over of [{ cmd: 'npm run lint' }, { code: 2 }, { set: 'job' }]) assert.notEqual(sig({ checks: [check('boom', over)] }), base, JSON.stringify(over));
+  const e302 = ['x.py:3:1: E302 expected 2 blank lines', 'x.py:9:1: E302 expected 2 blank lines'];
+  assert.notEqual(sig({ checks: [check(e302.join('\n'))] }), sig({ checks: [check(e302[0])] }), 'two identical messages differ from one');
+  assert.equal(sig({ checks: [check(e302.join('\n'))] }), sig({ checks: [check([...e302].reverse().join('\n'))] }), 'order');
+  assert.notEqual(sig({ checks: [check('expected 1048576 bytes, got 1048577')] }), sig({ checks: [check('expected 1048576 bytes, got 1048578')] }), 'other numbers kept');
+});
+
+test('failureSignature reads findings by rule and file, and a conflict by base and files', () => {
+  const finding = (over = {}) => ({ set: 'main', rule: 'debug', file: 'a.js', line: 3, blocking: true, ...over });
+  const one = sig({ findings: [finding()] });
+  assert.equal(sig({ findings: [finding({ line: 40 })] }), one);
+  assert.notEqual(sig({ findings: [finding({ file: 'b.js' })] }), one);
+  assert.notEqual(sig({ findings: [finding({ rule: 'todo' })] }), one);
+  assert.equal(sig({ findings: [finding(), finding({ rule: 'todo', blocking: false })] }), one);
+  assert.notEqual(sig({ findings: [finding(), finding({ line: 9 })] }), one);
+  const conflict = (base) => sig({ conflict: { base, files: ['a.txt'] } });
+  assert.equal(conflict('abc'), conflict('abc'));
+  assert.notEqual(conflict('abc'), conflict('def'));
+});
+
+test('decideGateFailure stops a repeat of the last failure, then the cap, else retries', () => {
+  const d = (failures, previous, signature) => decideGateFailure({ failures, previous, signature }, DEFAULT_CONFIG);
+  const retry = { next: 'build', rule: 'retry' };
+  const stall = { next: 'human', rule: 'stall' };
+  assert.deepEqual(d(1, [], 'a'), retry);
+  assert.deepEqual(d(2, ['a', 'b'], 'b'), stall);
+  assert.deepEqual(d(2, ['b', 'a'], 'b'), retry);
+  assert.deepEqual(d(2, [''], ''), retry);
+  assert.deepEqual(d(1, undefined, 'b'), retry);
+  assert.deepEqual(d(1, 'b', 'b'), retry);
+  assert.deepEqual(d(5, ['a'], 'b'), retry);
+  assert.deepEqual(d(6, ['a'], 'b'), { next: 'human', rule: 'cap' });
+  assert.deepEqual(d(6, ['b'], 'b'), stall);
+});
+
+test('renderStall names the first three parts of the failure', () => {
+  const fp = `check main \`node check.js\` exit 1: output ${'a'.repeat(12)}`;
+  assert.equal(renderStall([fp], 'gate-1.md'), 'The gate failed the same way twice in a row, so the build is not converging: check main `node check.js` exit 1, same output. See gate-1.md.');
+  assert.equal(renderStall(['a', 'b', 'c', 'd', 'e'], 'gate-2.md'), 'The gate failed the same way twice in a row, so the build is not converging: a; b; c; and 2 more. See gate-2.md.');
+  const cmd = 'x'.repeat(250);
+  const long = `check main \`${cmd}\` exit 1, same output`;
+  const reason = renderStall([`check main \`${cmd}\` exit 1: output ${'b'.repeat(12)}`], 'gate-1.md');
+  const summary = reason.slice('The gate failed the same way twice in a row, so the build is not converging: '.length, -'. See gate-1.md.'.length);
+  assert.equal(summary, `${long.slice(0, 199)}…`);
+  assert.equal(summary.length, 200);
 });
