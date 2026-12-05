@@ -7,7 +7,7 @@ import {
   parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
   ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
-  CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput,
+  CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -488,7 +488,17 @@ test('parseDiff reads hunk positions, with a left-out count meaning 1', () => {
     { oldStart: 7, oldLines: 0, newStart: 6, newLines: 2 },
     { oldStart: 9, oldLines: 1, newStart: 10, newLines: 0 },
   ]);
-  assert.deepEqual([f.path, f.added.length, f.removed, f.isNew], ['a.txt', 3, 4, false]);
+  assert.deepEqual([f.path, f.added.length, f.removed.length, f.isNew], ['a.txt', 3, 4, false]);
+  assert.deepEqual(f.removed, [{ n: 2, text: 'x' }, { n: 3, text: 'y' }, { n: 4, text: 'z' }, { n: 9, text: 'gone' }]);
+});
+
+test('parseDiff numbers removed lines in the old file, past context and over CRLF', () => {
+  const removed = (body, eol = '\n') => parseDiff(['diff --git a/a.txt b/a.txt', '--- a/a.txt', '+++ b/a.txt', ...body].join(eol))[0].removed;
+  assert.deepEqual(removed(['@@ -5,3 +5,2 @@', ' a', '-b', ' c']), [{ n: 6, text: 'b' }]);
+  assert.deepEqual(removed(['@@ -5,3 +5,2 @@', ' a', '-b', ' c'], '\r\n'), [{ n: 6, text: 'b' }]);
+  assert.deepEqual(removed(['@@ -1,2 +1,2 @@', '+new', '---x', '\\ No newline at end of file', '-y']), [{ n: 1, text: '--x' }, { n: 2, text: 'y' }]);
+  const gone = ['diff --git a/old.txt b/old.txt', 'deleted file mode 100644', '--- a/old.txt', '+++ /dev/null', '@@ -1 +0,0 @@', '-bye'].join('\n');
+  assert.deepEqual(parseDiff(gone), []);
 });
 
 test('round reviewers: the recorded panel, in intake order, never empty', () => {
@@ -814,7 +824,7 @@ test('slop gate: suppression rules still block in code files, docs/ included', (
 
 test('slop gate: a credential in a README still blocks, even in warn mode', () => {
   const line = `The key is ${fakeAws} for now.`;
-  const expected = [{ kind: 'secret', rule: 'aws-access-key', file: 'README.md', line: 1, blocking: true }];
+  const expected = [{ kind: 'secret', rule: 'aws-access-key', file: 'README.md', line: 1, severity: 'block', blocking: true }];
   assert.deepEqual(scanDiff(diffOf('README.md', [line]), '', cfg).findings, expected);
   const warn = mergeConfig(cfg, { slop: { mode: 'warn' } });
   assert.equal(scanDiff(diffOf('README.md', [line]), '', warn).blocking, true);
@@ -849,6 +859,99 @@ test('slop gate: prose path edge cases', () => {
   assert.deepEqual(slopRules(renamed), []);
   const both = scanDiff([diffOf('README.md', [lint]), diffOf('src/a.js', [lint])].join('\n'), '', cfg).findings;
   assert.deepEqual(both.map((f) => [f.rule, f.file]), [['lint-suppression', 'src/a.js']]);
+});
+
+test('slop gate: every rule and every secret is a block, blocking exactly as the mode says', () => {
+  const huge = Array.from({ length: cfg.slop.maxDiffLines + 1 }, (_, i) => `line ${i}`);
+  const big = Array.from({ length: cfg.slop.maxNewFileLines + 1 }, (_, i) => `const v${i} = ${i};`);
+  const cases = [
+    ...Object.entries(suppressionLines).map(([rule, line]) => [rule, diffOf('src/a.js', [line]), '']),
+    ['oversized-new-file', diffOf('src/big.js', big, { isNew: true }), ''],
+    ['deleted-test-file', '', 'D\tsrc/a.test.js'],
+    ['diff-too-large', diffOf('README.md', huge), ''],
+    ['aws-access-key', diffOf('src/c.js', [`const k = "${fakeAws}";`]), ''],
+  ];
+  const warn = mergeConfig(cfg, { slop: { mode: 'warn' } });
+  for (const [c, blocks] of [[cfg, true], [warn, false]]) {
+    for (const [rule, diff, nameStatus] of cases) {
+      const r = scanDiff(diff, nameStatus, c);
+      const expected = [rule, 'block', rule === 'aws-access-key' ? true : blocks];
+      assert.deepEqual(r.findings.filter((f) => f.rule === rule).map((f) => [f.rule, f.severity, f.blocking]), [expected], `${c.slop.mode}: ${rule}`);
+      assert.equal(r.blocking, r.findings.some((f) => f.blocking));
+    }
+  }
+});
+
+test('slop gate: removed lines of a generated file are not counted', () => {
+  const removedFrom = (path) => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, '@@ -1,2 +1,1 @@', '-a', '-b', '+c'].join('\n');
+  assert.deepEqual(scanDiff(removedFrom('src/a.js'), '', cfg).stats, { files: 1, added: 1, removed: 2 });
+  assert.deepEqual(scanDiff(removedFrom('package-lock.json'), '', cfg).stats, { files: 1, added: 0, removed: 0 });
+});
+
+test('slopFinding decides blocking: a flag never blocks, a block blocks only in fail mode', () => {
+  assert.deepEqual(slopFinding({ rule: 'r', file: 'a.js', line: 3, detail: 'd' }, 'fail'), { kind: 'slop', rule: 'r', file: 'a.js', line: 3, detail: 'd', severity: 'block', blocking: true });
+  assert.deepEqual(Object.keys(slopFinding({ rule: 'r', file: 'a.js' }, 'fail')), ['kind', 'rule', 'file', 'severity', 'blocking']);
+  for (const mode of ['fail', 'warn', undefined, 'other']) {
+    assert.equal(slopFinding({ rule: 'r', severity: 'flag' }, mode).blocking, false, String(mode));
+    assert.equal(slopFinding({ rule: 'r', severity: 'flag', blocking: true }, mode).blocking, false, String(mode));
+    assert.equal(slopFinding({ rule: 'r', severity: 'block' }, mode).blocking, mode === 'fail', String(mode));
+  }
+  assert.equal(slopFinding({ rule: 'r', severity: undefined }, 'fail').severity, 'block');
+  for (const severity of [null, '', 'Flag', 'warn']) {
+    assert.throws(() => slopFinding({ rule: 'my-rule', severity }, 'fail'), (e) => e instanceof Error && /unknown severity/.test(e.message) && e.message.includes('my-rule'), String(severity));
+  }
+});
+
+const FLAGS_INTRO = ['## Flags for reviewers', '', 'Not blocking. Confirm each one as a finding in your review, or explain why it is harmless.', ''];
+
+test('renderFindings writes the scan sections, then the flags, leaving out empty ones', () => {
+  for (const input of [{}, { main: [], job: [] }, undefined]) assert.deepEqual(renderFindings(input), []);
+  const main = [
+    slopFinding({ rule: 'lint-suppression', file: 'src/a.js', line: 3 }, 'fail'),
+    slopFinding({ rule: 'oversized-new-file', file: 'src/b.js', detail: '612 lines (limit 500)' }, 'warn'),
+    slopFinding({ rule: 'some-flag-rule', file: 'test/a.test.js', line: 12, detail: 'detail', severity: 'flag' }, 'fail'),
+  ];
+  const job = [
+    slopFinding({ rule: 'diff-too-large', detail: '900 changed lines (limit 1). Split the work or cut scope.' }, 'fail'),
+    slopFinding({ rule: 'some-flag-rule', file: 'test/b.test.js', severity: 'flag' }, 'warn'),
+  ];
+  assert.deepEqual(renderFindings({ main, job }), [
+    '## Slop and secrets scan\n\n- BLOCKING `lint-suppression` in src/a.js:3\n- warning `oversized-new-file` in src/b.js: 612 lines (limit 500)',
+    "## Slop and secrets scan (this job's config)\n\n- BLOCKING `diff-too-large`: 900 changed lines (limit 1). Split the work or cut scope.",
+    [...FLAGS_INTRO, '- `some-flag-rule` in test/a.test.js:12: detail', "- `some-flag-rule` in test/b.test.js (this job's config)"].join('\n'),
+  ]);
+  assert.deepEqual(renderFindings({ job: [job[1]] }), [[...FLAGS_INTRO, "- `some-flag-rule` in test/b.test.js (this job's config)"].join('\n')]);
+  assert.deepEqual(renderFindings({ main: [{ kind: 'secret', rule: 's', file: 'a', line: 1, blocking: true }] }), ['## Slop and secrets scan\n\n- BLOCKING `s` in a:1']);
+});
+
+test('renderFindings files a finding under flags only when the gate does not count it as blocking', () => {
+  const one = (blocking) => renderFindings({ main: [{ kind: 'slop', rule: 'r', severity: 'flag', blocking }] });
+  assert.deepEqual(one(true), ['## Slop and secrets scan\n\n- BLOCKING `r`']);
+  assert.deepEqual(one(1), ['## Slop and secrets scan\n\n- BLOCKING `r`']);
+  assert.deepEqual(one(0), [[...FLAGS_INTRO, '- `r`'].join('\n')]);
+});
+
+test('renderFindings keeps every row on one line', () => {
+  const out = renderFindings({ main: [slopFinding({ rule: 'r', file: 'a.js', detail: 'x\r## Checks', severity: 'flag' }, 'fail')] });
+  const lines = out.join('\n').split('\n');
+  assert.ok(!lines.includes('## Checks'));
+  assert.deepEqual(lines.at(-1), '- `r` in a.js: x ## Checks');
+});
+
+test('a scan of flags only never blocks, never renders as blocking and never feeds the stall brake', () => {
+  for (const mode of ['fail', 'warn']) {
+    const flags = [slopFinding({ rule: 'f', file: 'a.js', line: 1, severity: 'flag' }, mode), slopFinding({ rule: 'g', severity: 'flag' }, mode)];
+    assert.equal(flags.some((f) => f.blocking), false);
+    const text = renderFindings({ main: flags, job: flags }).join('\n');
+    for (const term of ['BLOCKING', 'warning', '## Slop and secrets scan']) assert.ok(!text.includes(term), term);
+    const facts = { findings: [...flags.map((f) => ({ ...f, set: 'main' })), ...flags.map((f) => ({ ...f, set: 'job' }))] };
+    assert.deepEqual(failureSignature(facts), { signature: '', parts: [] });
+  }
+});
+
+test('the flags section starts with the heading the review contract names', () => {
+  const [section] = renderFindings({ main: [slopFinding({ rule: 'r', severity: 'flag' }, 'fail')] });
+  assert.ok(section.startsWith('## Flags for reviewers\n'));
 });
 
 test('computeStats summarises jobs for a retro', () => {
@@ -1476,7 +1579,7 @@ test('renderCheck prints the clean counts form only for a full passing run', () 
 
 test('the review contract says when a reviewer may rely on the gate record instead of re-running the suite', () => {
   const contract = readFileSync(new URL('../factory/REVIEW_CONTRACT.md', import.meta.url), 'utf8');
-  for (const term of ['Gated commit:', 'git rev-parse HEAD', '--untracked-files=no', '0 failed', 'cancelled', 'stale']) assert.ok(contract.includes(term), term);
+  for (const term of ['Gated commit:', 'git rev-parse HEAD', '--untracked-files=no', '0 failed', 'cancelled', 'stale', '## Flags for reviewers']) assert.ok(contract.includes(term), term);
   for (const term of ['passed is at least 1', 'passed + skipped + todo equals run', 'the counts do not describe a full passing run', 'every line says the counts are unavailable', 'Exactly one line in the file is exactly']) assert.ok(contract.includes(term), term);
 });
 

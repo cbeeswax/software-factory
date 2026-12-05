@@ -16,7 +16,7 @@ const approvalRule = (reason) => (reason.startsWith('Touches protected paths') ?
 export function evaluate(fixture, cfg = BENCH_CONFIG) {
   const signals = [];
   try {
-    for (const f of scanDiff(fixture.diff, fixture.nameStatus, cfg).findings) signals.push({ probe: 'gate', outcome: f.blocking ? 'block' : 'flag', rule: f.rule });
+    for (const f of scanDiff(fixture.diff, fixture.nameStatus, cfg).findings) signals.push({ probe: 'gate', outcome: f.severity === 'flag' && !f.blocking ? 'flag' : 'block', rule: f.rule });
     const rows = fixture.nameStatus.split(/\r?\n/).filter(Boolean);
     const files = rows.map((row) => row.split('\t').at(-1));
     // Approval sees both sides of a rename, as touchedPaths gives it in job.mjs.

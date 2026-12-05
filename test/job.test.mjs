@@ -598,6 +598,7 @@ test("job's own rules: the branch config's checks and slop run on top of main's,
     assert.match(gate, /- The job's own rules \(factory\/factory\.config\.json on the branch\) fail where main's pass: check `node -e "process\.exit\(3\)"` failed with exit code 3; its slop and secrets scan blocks/);
     assert.match(gate, /\n## Checks\n\n- PASS `node check\.js`[\s\S]*\n## Checks \(this job's config\)\n\n- FAIL `node -e/);
     assert.match(gate, /\n## Slop and secrets scan \(this job's config\)\n\n- BLOCKING `diff-too-large`/);
+    assert.ok(gate.indexOf("## Slop and secrets scan (this job's config)") < gate.indexOf('\n## Checks\n'), 'the scan sections come before the checks');
     assert.doesNotMatch(gate, /\n## Slop and secrets scan\n/, "main's scan found nothing");
     assert.deepEqual(r.state(id).lastGate.checks.map((c) => c.set), ['main', 'job']);
   } finally { r.cleanup(); }

@@ -17,7 +17,7 @@ The orchestrator gives you a job id, a job directory, a worktree path, and a rou
 - `<job dir>/design.md`, if there is one: the structure that was agreed.
 - `<job dir>/intake.md`: scope and risk.
 - `<job dir>/build-<round>.md`: what the builder says it did. Verify it; do not trust it.
-- `<job dir>/gate-<round>.md`: what the gate checked, including the acceptance criteria evidence table and any warnings, such as "no checks are configured". The table only proves that each cited file exists; whether it proves the criterion is your call.
+- `<job dir>/gate-<round>.md`: what the gate checked, including the acceptance criteria evidence table and any warnings, such as "no checks are configured". The table only proves that each cited file exists; whether it proves the criterion is your call. Every item under `## Flags for reviewers` is a pattern the gate found suspicious but does not fail a build on: confirm each one as a finding in your review, or explain in your review why it is harmless. A gate file with no `## Flags for reviewers` heading has no flags.
 - **The gate's test record.** The gate already ran the project's checks. `gate-<round>.md` names the commit it ran them on (`Gated commit:`) and, for each check, the command, exit code, test counts and failing tests. Rely on that record instead of running the whole suite again only when all of these hold; anything else, including a condition you could not check, means the record is stale:
   1. `<job dir>/gate-<round>.md` for this round exists and you could read it.
   2. Its first line is exactly `# Gate, round <round>: PASS`, with this round's number.
