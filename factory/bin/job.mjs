@@ -9,7 +9,7 @@ import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
-  changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput, renderFindings,
+  changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput, renderFindings, isBlocking,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobs, loadConfig, readConfigAt, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
@@ -540,7 +540,7 @@ function runGate(job, file, title, { intro = '', base } = {}) {
     sections.push(...output.slice(0, mainFailed.length));
     if (own.checks.length) sections.push(`## Checks (this job's config)\n\n${ownChecks.results.map(renderCheck).join('\n')}`, ...output.slice(mainFailed.length));
   }
-  const ownScanBlocking = ownFindings.some((f) => f.blocking);
+  const ownScanBlocking = ownFindings.some(isBlocking);
   const sets = combineRuleSets({ main: { scanBlocking: scan.blocking, checksPass: checks.pass }, job: { scanBlocking: ownScanBlocking, checksPass: ownChecks.pass, error: ownError } });
   if (sets.failed.includes('job')) {
     const why = [ownError && `job-config-invalid: ${ownError}`, ...ownChecks.results.filter((r) => !r.pass).map((r) => `check \`${r.cmd}\` failed with exit code ${r.code}`), ownScanBlocking && 'its slop and secrets scan blocks (listed below)'];
