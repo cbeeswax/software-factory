@@ -3,12 +3,13 @@
 // Agents never edit job state. They do their work, then the orchestrator calls a command here,
 // and this script decides what stage the job is in and what happens next.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
-  changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs,
+  changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobs, loadConfig, readConfigAt, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
@@ -300,7 +301,7 @@ commands.create = ({ _, flags }) => {
   const job = {
     id, issue, url, title, source: issue ? 'issue' : 'local', branch, base, baseRef, worktree,
     stage: 'intake', prevStage: null, waitingFor: null, round: 1, specRound: 1, risk: null, pain: null, surfaces: [], reviewers: [],
-    type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, usage: [], pr: null, createdAt: now, updatedAt: now,
+    type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], usage: [], pr: null, createdAt: now, updatedAt: now,
     history: [{ stage: 'intake', at: now }],
   };
   writeJobFile(job, 'issue.md', `# ${title}\n\n${url ? `${url}\n\n` : ''}${body || '(no description)'}`);
@@ -557,7 +558,14 @@ function runGate(job, file, title, { intro = '', base } = {}) {
     return counts;
   };
   const record = { round: job.round, stats: scan.stats, none: checks.none, checks: [...checks.results, ...ownChecks.results].map((r) => ({ name: r.name, cmd: r.cmd, set: r.set, pass: r.pass, code: r.code, ms: r.ms, tests: testCounts(r.out) })), base: baseSha, head: gated };
-  return { pass, problems, record, specProblem, files: changedPaths(nameStatus) };
+  // What made the gate fail, for the stall brake: the full check output, and no local path from the gate file.
+  const failure = {
+    roots: [wt, ROOT, tmpdir()], dirty: dirty ? dirty.split(/\r?\n/) : [], noCommits: !ahead, conflict: mt.code === 1 ? { base: baseSha, files: [] } : null,
+    prProblems: pr === null ? ['pr.md is missing'] : prProblems, evidence: evidence.problems,
+    findings: [...scan.findings.map((f) => ({ ...f, set: 'main' })), ...ownFindings.map((f) => ({ ...f, set: 'job' }))],
+    jobConfigError: ownError || null, checks: [...checks.results, ...ownChecks.results],
+  };
+  return { pass, problems, record, specProblem, files: changedPaths(nameStatus), failure };
 }
 
 /** What the gate needs to know about the base before its checks. An odd git error throws, and the job stays in gate. */
@@ -572,10 +580,18 @@ function gateBaseFacts(job) {
   return { target, facts: { baseInHead: contained.code === 0, dirty, ahead, merge: null } };
 }
 
-/** One more gate failure: back to the builder, or to a human once the brake is reached. */
-function gateFailed(job, file, note = '') {
+/** One more gate failure: back to the builder, or to a human when it repeats the last one or the brake is reached. */
+function gateFailed(job, file, note = '', facts = {}) {
   job.gateFailures += 1;
-  if (job.gateFailures > cfg.maxGateFailures) {
+  const { signature, parts } = failureSignature(facts);
+  const previous = Array.isArray(job.gateSignatures) ? job.gateSignatures : [];
+  const d = decideGateFailure({ failures: job.gateFailures, previous, signature }, cfg);
+  job.gateSignatures = [...previous, signature];
+  if (d.rule === 'stall') {
+    blockJob(job, renderStall(parts, file));
+    return report(job, 'Gate FAILED the same way twice: not converging.');
+  }
+  if (d.rule === 'cap') {
     blockJob(job, `The gate has failed ${job.gateFailures} times. See ${file}.`);
     return report(job, 'Gate FAILED too many times.');
   }
@@ -598,7 +614,7 @@ function gateBaseConflict(job, file, target, m) {
   const files = conflicted.length ? `: ${conflicted.map((p) => `\`${p}\``).join(', ')}` : ' (git named no conflicted file; see its output below)';
   writeJobFile(job, file, `# Gate, round ${job.round}: FAIL\n\nThe base moved: ${job.baseRef} is at ${short}, which the branch did not contain, and merging it into the branch conflicts. No other check ran.\n\nChecked against ${job.baseRef} at ${short}.\n\n## Must fix\n\n- Merge ${job.baseRef} into the branch and resolve the conflicts${files}. Then commit, so the gate checks the merged result.\n\n### Output of \`git merge\`\n\n\`\`\`\n${tail(`${m.out}\n${m.err}`.trim())}\n\`\`\``);
   job.lastGate = { round: job.round, base: target, head: git(['rev-parse', 'HEAD'], wt), stats: { files: 0, added: 0, removed: 0 }, none: false, checks: [], conflict: true };
-  return gateFailed(job, file, ': the base conflicts');
+  return gateFailed(job, file, ': the base conflicts', { conflict: { base: target, files: conflicted } });
 }
 
 /**
@@ -715,12 +731,13 @@ commands.gate = ({ _ }) => {
     if (decideGateBase({ ...facts, merge: m.ok ? 'clean' : 'conflict' }).next === 'build') return gateBaseConflict(job, file, target, m);
   }
   const intro = `The base moved: the factory merged ${job.baseRef} at ${target.slice(0, 7)} into the branch before the gate.\n\n`;
-  const { pass, problems, record, specProblem, files } = runGate(job, file, 'Gate', merged ? { intro, base: target } : {});
+  const { pass, problems, record, specProblem, files, failure } = runGate(job, file, 'Gate', merged ? { intro, base: target } : {});
   job.lastGate = merged ? { ...record, merged: { base: target, commit: record.head } } : record;
   if (pass) {
     const added = applyReroute(job, file, files);
     recordPanel(job, file, target);
     job.verdicts[job.round] = {};
+    job.gateSignatures = [];
     transition(job, 'review');
     const names = added.reviewers.map((r) => r.name).join(', ');
     if (names) comment(job, rerouteComment(job, added));
@@ -733,7 +750,7 @@ commands.gate = ({ _ }) => {
     return report(job, `Gate stopped: ${specProblem.rule}.`);
   }
   recordMistake(job, 'build', 'gate-failure', problems.map((p) => p.split('\n')[0]).join(' | '));
-  gateFailed(job, file);
+  gateFailed(job, file, '', failure);
 };
 
 function prBody(job) {
@@ -1074,6 +1091,7 @@ commands.feedback = ({ _, flags }) => {
   if (!['intake', 'design', 'spec', 'build'].includes(to)) fail(`Cannot resume into "${to}". Use --to intake, design, spec or build.`);
   if (to === 'build' && (prev === 'approve' || prev === 'review')) job.round += 1;
   if (to === 'build') job.gateFailures = 0;
+  job.gateSignatures = [];
   if (to === 'spec' && existsSync(join(jobDir(job.id), 'grill-' + job.specRound + '.md'))) job.specRound += 1;
   job.blockedReason = null;
   job.waitingFor = null;

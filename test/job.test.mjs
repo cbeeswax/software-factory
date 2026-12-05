@@ -703,6 +703,136 @@ test('the gate sends failing builds back, and blocks after too many failures', (
   } finally { r.cleanup(); }
 });
 
+test('stall: a new job starts with no gate signatures, and a failed gate records one', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Sign it');
+    assert.deepEqual(r.state(id).gateSignatures, []);
+    specDone(r, id);
+    r.commit(id, 'BROKEN', 'x\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    const s = r.state(id);
+    assert.equal(s.stage, 'build');
+    assert.equal(s.gateSignatures.length, 1);
+    assert.match(s.gateSignatures[0], /^[0-9a-f]{16}$/);
+  } finally { r.cleanup(); }
+});
+
+test('stall: the same gate failure twice in a row goes to a human, and a resume starts fresh', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Stuck');
+    specDone(r, id);
+    r.commit(id, 'BROKEN', 'x\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    r.commit(id, 'c.txt', 'unrelated\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED the same way twice: not converging\./);
+    let s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.gateFailures], ['needs-human', null, 2]);
+    assert.equal(s.gateSignatures.length, 2);
+    assert.equal(s.gateSignatures[0], s.gateSignatures[1]);
+    assert.deepEqual([s.mistakes.at(-1).stage, s.mistakes.at(-1).kind], ['build', 'gate-failure']);
+    assert.equal(s.blockedReason, 'The gate failed the same way twice in a row, so the build is not converging: check main `node check.js` exit 1, same output. See gate-1.md.');
+
+    assert.equal(r.job('feedback', id, 'try again').code, 0);
+    s = r.state(id);
+    assert.deepEqual([s.stage, s.gateSignatures, s.gateFailures], ['build', [], 0]);
+    assert.match(r.job('gate', id).out, /Gate FAILED\. The builder/);
+    assert.equal(r.state(id).stage, 'build');
+  } finally { r.cleanup(); }
+});
+
+test('stall: two different failures in a row go back to the builder, and a missing pr.md names no local path', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Progress');
+    specDone(r, id);
+    assert.match(r.job('gate', id).out, /Gate FAILED/, 'no commits');
+    r.commit(id, 'BROKEN', 'x\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.gateFailures], ['build', 2]);
+    assert.notEqual(s.gateSignatures[0], s.gateSignatures[1]);
+
+    const other = toBuild(r, 'No pr');
+    specDone(r, other);
+    r.commit(other, 'a.txt', 'a\n');
+    rmSync(join(r.root, 'factory', 'jobs', other, 'pr.md'));
+    r.job('gate', other);
+    r.job('gate', other);
+    const t = r.state(other);
+    assert.equal(t.stage, 'needs-human');
+    assert.equal(t.blockedReason, 'The gate failed the same way twice in a row, so the build is not converging: pr: pr.md is missing. See gate-1.md.');
+    assert.ok(!t.blockedReason.includes(join(r.root, 'factory', 'jobs', other)));
+  } finally { r.cleanup(); }
+});
+
+test('stall: the signature reads the full check output, not the tail in the gate file', () => {
+  const r = makeRepo({ checks: [{ name: 'check', cmd: 'node out.js' }] });
+  try {
+    const id = toBuild(r, 'Long output');
+    specDone(r, id);
+    r.commit(id, 'out.js', 'console.log(require("fs").readFileSync("first.txt", "utf8").trim());\nfor (let i = 0; i < 150; i++) console.log("same line");\nprocess.exit(1);\n');
+    r.commit(id, 'first.txt', 'one\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    r.commit(id, 'first.txt', 'two\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED\. The builder/);
+    assert.equal(r.state(id).stage, 'build');
+  } finally { r.cleanup(); }
+});
+
+test('stall: the same base conflict twice stops the job, and a new base tip does not', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Conflict');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'job\n');
+    const tip = onMain(r, 'a.txt', 'main\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    r.job('gate', id);
+    const s = r.state(id);
+    assert.equal(s.stage, 'needs-human');
+    assert.ok(s.blockedReason.includes(`conflict ${tip}: a.txt`), s.blockedReason);
+    assert.ok(s.blockedReason.endsWith('See gate-1.md.'), s.blockedReason);
+  } finally { r.cleanup(); }
+  const r2 = makeRepo();
+  try {
+    const id = toBuild(r2, 'Conflict again');
+    specDone(r2, id);
+    r2.commit(id, 'a.txt', 'job\n');
+    onMain(r2, 'a.txt', 'main\n');
+    assert.match(r2.job('gate', id).out, /Gate FAILED/);
+    onMain(r2, 'a.txt', 'main again\n');
+    assert.match(r2.job('gate', id).out, /Gate FAILED\. The builder/);
+    assert.equal(r2.state(id).stage, 'build');
+  } finally { r2.cleanup(); }
+});
+
+test('stall: a passing gate starts fresh, so the same failure after review rework is not a stall', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Rework');
+    specDone(r, id);
+    r.commit(id, 'BROKEN', 'x\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    const first = r.state(id).gateSignatures[0];
+    execFileSync('git', ['rm', '-q', 'BROKEN'], { cwd: r.state(id).worktree });
+    execFileSync('git', ['commit', '-q', '-m', 'fix'], { cwd: r.state(id).worktree });
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.deepEqual(r.state(id).gateSignatures, []);
+    r.jobFile(id, 'review-1-code.md', review('fail', 'say more'));
+    r.job('verdict', id, 'code', 'fail', '--summary', 'needs work');
+    r.jobFile(id, 'review-1-qa.md', review('pass', 'ok'));
+    r.job('verdict', id, 'qa', 'pass', '--summary', 'ok');
+    assert.deepEqual([r.state(id).stage, r.state(id).round], ['build', 2]);
+    r.commit(id, 'BROKEN', 'x\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED\. The builder/);
+    const s = r.state(id);
+    assert.equal(s.stage, 'build');
+    assert.deepEqual(s.gateSignatures, [first]);
+  } finally { r.cleanup(); }
+});
+
 test('gate: the file names the commit the checks ran on, even when a check commits', () => {
   const r = makeRepo({ checks: [{ name: 'c', cmd: 'git commit --allow-empty -q -m during-check' }] });
   try {
@@ -864,6 +994,7 @@ test('no spec, or a spec with no criteria, stops the gate for a human and spec-d
       const s = r.state(id);
       assert.match(jobText(r, id, 'gate-1.md'), message);
       assert.deepEqual([s.stage, s.waitingFor, s.gateFailures, s.mistakes.at(-1).stage, s.mistakes.at(-1).kind], ['needs-human', null, 0, 'spec', 'gate-spec']);
+      assert.deepEqual(s.gateSignatures, [], 'a spec problem is not a gate failure');
       assert.ok(s.blockedReason.endsWith(`Send it back: feedback ${id} "<guidance>" --to spec.`), s.blockedReason);
       assert.equal(r.job('feedback', id, 'write the spec', '--to', to).code, 0);
     }
