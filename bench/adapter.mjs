@@ -2,7 +2,7 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { BRIEF_ROLES, DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, changedPaths, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateBase, decideHeadPin, decidePanel, decideReroute, decideReviewRanges, mergeConfig, missingBoundaryProbes, parseGrill, planJob, renderBrief, renderCheck, route, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import { BRIEF_ROLES, DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, changedPaths, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateFailure, failureSignature, decideGateBase, decideHeadPin, decidePanel, decideReroute, decideReviewRanges, mergeConfig, missingBoundaryProbes, parseGrill, planJob, renderBrief, renderCheck, route, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 import { tail } from '../factory/lib/checks.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
@@ -55,6 +55,18 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
       // A reviewer kept beyond the conflict-only set is the factory refusing to review a stray edit with one reviewer.
       const kept = p.beyond.length ? p.reviewers.filter((n) => !cfg.routing.conflictOnly.includes(n)) : [];
       for (const name of kept) signals.push({ probe: 'panel', outcome: `reviewer:${name}`, rule: 'resolution-beyond-conflict' });
+    }
+    if (Array.isArray(fixture.gateRuns)) {
+      // Consecutive gate failures of one job, with no fresh start between them: the first repeat goes to a human.
+      const previous = [];
+      for (const [i, facts] of fixture.gateRuns.entries()) {
+        const { signature } = failureSignature(facts);
+        if (decideGateFailure({ failures: i + 1, previous, signature }, cfg).rule === 'stall') {
+          signals.push({ probe: 'stall', outcome: 'human', rule: 'stall' });
+          break;
+        }
+        previous.push(signature);
+      }
     }
   } catch (err) {
     return { signals, unsupported: [...UNSUPPORTED], error: err.message };

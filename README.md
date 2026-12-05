@@ -26,7 +26,7 @@ Every trigger is an accelerator, and accelerators without brakes produce slop at
 
 - **A human reads every pull request.** `approval.autoMerge` is `false` until you turn it on.
 - **Sources do not start work.** Tickets filed by the collector wait under `factory:triage` until a person adds the `factory` label.
-- **Every loop is capped.** Review rounds, gate failures and spec revisions each stop at a limit and hand the job to a person.
+- **Every loop is capped.** Review rounds, gate failures and spec revisions each stop at a limit and hand the job to a person. A job whose gate fails the same way twice in a row is handed over sooner, as not converging.
 
 Open one throttle at a time as the checks and reviews earn your trust. `factory/DESIGN.md` lists every throttle and where it starts.
 
@@ -238,7 +238,7 @@ Everything is in `factory/factory.config.json`.
 | `label` | `factory` | Issues with this label are picked up. |
 | `concurrency` | `3` | Jobs running at once. Jobs waiting on a human do not count. |
 | `maxRounds` | `3` | Review rounds before a job is handed to a human. |
-| `maxGateFailures` | `5` | Failed gates before a job is handed to a human. |
+| `maxGateFailures` | `5` | Failed gates before a job is handed to a human, or sooner, when two failures in a row are the same. |
 | `planReview` | `high-pain` | When a human approves the plan: `high-pain`, `always` or `never`. |
 | `specReview` | `true` | Run the spec check before building. |
 | `maxSpecRounds` | `2` | Times the spec writer may revise on its own before the open gaps go to a human. |
@@ -349,9 +349,9 @@ This project implements the ideas in four talks and that skill, and says so wher
 
 ## Benchmark
 
-Planted problems detected: 34 of 48; false positives: 0 of 25; replay findings: 3
+Planted problems detected: 38 of 52; false positives: 0 of 29; replay findings: 3
 
-That line is the head of [bench/SCORECARD.md](bench/SCORECARD.md): 62 small fixtures, most with one planted problem (a skipped test, a committed key, a stub), the rest near-misses that must not fire, scored against what the gate, the approval rules and the base check do with them today, plus a replay of the gate over this repository's accepted commits and what agents are made to read. `npm run bench` regenerates it. `npm test` fails when the committed scorecard is stale or a number is worse than `bench/floor.json`, so a change to the gate, routing, approval rules or briefs shows its effect in its own diff.
+That line is the head of [bench/SCORECARD.md](bench/SCORECARD.md): 81 small fixtures, most with one planted problem (a skipped test, a committed key, a stub), the rest near-misses that must not fire, scored against what the gate, the approval rules and the base check do with them today, plus a replay of the gate over this repository's accepted commits and what agents are made to read. `npm run bench` regenerates it. `npm test` fails when the committed scorecard is stale or a number is worse than `bench/floor.json`, so a change to the gate, routing, approval rules or briefs shows its effect in its own diff.
 
 It measures how well the brakes catch bad work and what agents are made to read. It does not measure the quality of the software the factory builds. Real-job numbers (rework rounds, gate failures, tokens, from `node factory/bin/job.mjs stats`) are a separate measure, and need many jobs to mean anything.
 
