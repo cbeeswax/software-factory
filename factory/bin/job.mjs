@@ -9,7 +9,7 @@ import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
-  changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput,
+  changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput, renderFindings,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobs, loadConfig, readConfigAt, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
@@ -494,18 +494,14 @@ function runGate(job, file, title, { intro = '', base } = {}) {
   const diff = gitTry(['diff', ...pinned, '--src-prefix=a/', '--dst-prefix=b/', '--diff-algorithm=myers', `${job.baseRef}...HEAD`], wt).out;
   const nameStatus = gitTry(['diff', ...pinned, '--name-status', `${job.baseRef}...HEAD`], wt).out;
   const scan = scanDiff(diff, nameStatus, cfg);
-  const rows = (findings) => findings.map((f) => `- ${f.blocking ? 'BLOCKING' : 'warning'} \`${f.rule}\`${f.file ? ` in ${f.file}${f.line ? `:${f.line}` : ''}` : ''}${f.detail ? `: ${f.detail}` : ''}`).join('\n');
-  if (scan.findings.length) {
-    sections.push(`## Slop and secrets scan\n\n${rows(scan.findings)}`);
-    if (scan.blocking) problems.push('The slop and secrets scan found blocking problems (listed below). Fix the cause; do not suppress checks, skip tests, or commit credentials.');
-  }
+  if (scan.blocking) problems.push('The slop and secrets scan found blocking problems (listed below). Fix the cause; do not suppress checks, skip tests, or commit credentials.');
   // The job's own rules: `checks` and `slop` from the branch's config, on top of main's (jobRules).
   const branch = readConfigAt(wt);
   const own = jobRules(cfg, branch.cfg, resolveChecks(wt, cfg));
   const ownError = branch.error || own.error;
   const key = (f) => `${f.rule}|${f.file}|${f.line}`;
   const ownFindings = own.slop ? scanDiff(diff, nameStatus, { ...cfg, slop: own.slop }).findings.filter((f) => !scan.findings.some((m) => key(m) === key(f))) : [];
-  if (ownFindings.length) sections.push(`## Slop and secrets scan (this job's config)\n\n${rows(ownFindings)}`);
+  sections.push(...renderFindings({ main: scan.findings, job: ownFindings }));
 
   const dir = jobDir(job.id);
   const read = (f, missing) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8') : missing);

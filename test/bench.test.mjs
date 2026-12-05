@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_CONFIG, mergeConfig, parseDiff, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 import { credential, defineCase, fileDiff, fixture, pattern } from '../bench/fixture.mjs';
-import { evaluate } from '../bench/adapter.mjs';
+import { BENCH_CONFIG, evaluate } from '../bench/adapter.mjs';
 import { compareToFloor, loadCases, measureCosts, readCommitted, renderFloor, renderJson, replayHistory, runBench, scoreCase, staleProblems, validateCases } from '../bench/bench.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -19,7 +19,7 @@ test('fileDiff builds diffs and name-status the gate reads', () => {
   const [added] = parseDiff(fileDiff('src/a.js', { status: 'A', add: ['x', 'y'] }).diff);
   assert.deepEqual([added.path, added.isNew, added.added.map((l) => l.text)], ['src/a.js', true, ['x', 'y']]);
   const [changed] = parseDiff(fileDiff('src/a.js', { add: ['z'], remove: ['x'] }).diff);
-  assert.deepEqual([changed.path, changed.removed, changed.added.map((l) => l.text)], ['src/a.js', 1, ['z']]);
+  assert.deepEqual([changed.path, changed.removed.length, changed.added.map((l) => l.text)], ['src/a.js', 1, ['z']]);
   assert.match(fileDiff('src/a.js', { status: 'D', remove: ['x'] }).diff, /^\+\+\+ \/dev\/null$/m);
   assert.equal(fileDiff('test/b.test.js', { status: 'R', from: 'test/a.test.js' }).nameStatus, 'R100\ttest/a.test.js\ttest/b.test.js');
 });
@@ -36,6 +36,8 @@ test('credentials and patterns are only real once assembled', () => {
 test('the adapter turns factory decisions into signals and reports a crash instead of throwing', () => {
   const signals = (fx) => evaluate(fx).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
   assert.deepEqual(signals(fixture(fileDiff('src/a.ts', { add: [`// ${pattern('ts-ignore')}`] }))), ['gate:block:type-suppression']);
+  const warned = evaluate(fixture(fileDiff('src/a.ts', { add: [`// ${pattern('ts-ignore')}`] })), mergeConfig(BENCH_CONFIG, { slop: { mode: 'warn' } }));
+  assert.deepEqual(warned.signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`), ['gate:block:type-suppression'], 'a warn-mode block is still not a flag');
   assert.deepEqual(signals(fixture(fileDiff('factory/DESIGN.md', { add: ['x'] }))), ['approval:human:protected-path']);
   const sha = (c) => c.repeat(40);
   assert.deepEqual(signals(fixture({ base: { gatedHead: sha('a'), head: sha('b'), baseInHead: false, worktree: true, merge: 'conflict', checks: null } })), ['base:block:base-conflict']);
