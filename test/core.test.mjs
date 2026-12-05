@@ -1006,6 +1006,7 @@ test('SCAN_PATTERNS lists every scan regex, frozen, none global or sticky, one p
   assert.deepEqual(SCAN_PATTERNS.map((p) => p.name).filter((n) => n.includes('#')), [
     'lint-suppression#0', 'type-suppression#1', 'skipped-test#2', 'focused-test#3', 'lint-suppression#4',
     'type-suppression#5', 'skipped-test#6', 'coverage-exclusion#7', 'debugger-statement#8', 'debugger-statement#9',
+    'stub-marker#10', 'stub-marker#11', 'stub-marker#12', 'stub-marker#13', 'gate-bypass#14', 'gate-bypass#15', 'gate-bypass#16',
   ]);
   for (const name of ['aws-access-key', 'generic-credential', 'PLACEHOLDER', 'COMMENT_LINE', 'EMPTY_CATCH', 'LEFTOVER_FILE', 'PROSE_PATH']) {
     assert.ok(SCAN_PATTERNS.some((p) => p.name === name), name);
@@ -1039,6 +1040,160 @@ test('the README gate paragraph and the DESIGN brake name the newer slop rules',
     const line = readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').split(/\r?\n/).find((l) => l.startsWith(start));
     assert.ok(line, path);
     for (const rule of ['coverage-exclusion', 'debugger-statement', 'merge-leftover-file']) assert.ok(line.includes(`\`${rule}\``), `${path}: ${rule}`);
+  }
+});
+
+test('checkSlopScopes checks a row severity after its scope: block, flag or none', () => {
+  for (const severity of ['warn', 'Block', null, '']) {
+    assert.throws(() => checkSlopScopes([['r', /x/, 'code', severity]]), { name: 'Error', message: `unknown severity ${JSON.stringify(severity)} in slop rule r` });
+  }
+  for (const severity of ['block', 'flag', undefined]) assert.equal(checkSlopScopes([['r', /x/, 'code', severity]]), undefined);
+  for (const scope of ['code', 'code-outside-tests', 'code-statements', 'statements-outside-tests', 'pipeline', 'pipeline-or-script']) {
+    assert.equal(checkSlopScopes([['r', /x/, scope]]), undefined, scope);
+  }
+  assert.throws(() => checkSlopScopes([['r', /x/, 'nope', 'warn']]), { name: 'Error', message: 'unknown scope "nope" in slop rule r' });
+});
+
+// Stub and gate-bypass markers, built from pieces so the gate's scan of this file stays clean.
+const TODO = j('to', 'do!(');
+const UNIMPLEMENTED = j('unimple', 'mented!(');
+const NIE = j('NotImplemented', 'Error');
+const NIEX = j('NotImplemented', 'Exception');
+const NI = j('not imple', 'mented');
+const COE = j('continue-on', '-error');
+const ALLOW = j('allow', '_failure');
+const NV = j('--no', '-verify');
+const SKIP_CI = j('[skip', ' ci]');
+// Each [path, line] gives exactly one slop finding of `rule` with `severity`, in fail mode unless `c` says otherwise.
+const finds = (severity, rule, cases, c = cfg) => {
+  for (const [path, line] of cases) {
+    const blocking = severity === 'block' && c.slop.mode === 'fail';
+    assert.deepEqual(scanDiff(diffOf(path, [line]), '', c).findings, [{ kind: 'slop', rule, file: path, line: 1, severity, blocking }], `${path}: ${line}`);
+  }
+};
+const STUBS = {
+  rs: [`    ${TODO})`, `${UNIMPLEMENTED}"x")`, `std::${TODO})`, `let v = core::${UNIMPLEMENTED});`],
+  py: [`    raise ${NIE}`, `raise ${NIE}("subclass must override")`, `raise ${NIE}("${NI}")`, `raise RuntimeError(f"{name} ${NI}")`],
+  cs: [`throw new ${NIEX}();`, `public int F() => throw new ${NIEX}();`],
+  js: [`  throw new Error('${NI}');`, `throw new Error("toCsv: Not yet implemented.")`, `throw new Error(\`${NI}!\`);`],
+};
+
+test('stub-marker: Rust todo and unimplemented macros block outside tests', () => {
+  finds('block', 'stub-marker', on(['src/export.rs'], STUBS.rs));
+  passes(on(['src/export.rs'], [`this.${TODO}x)`, `my_${TODO}x)`, `$${TODO}x)`, j('to', 'do!')]));
+});
+
+test('stub-marker: a Python raise of NotImplementedError is a flag, in warn mode too, and wins over the message row', () => {
+  const lines = STUBS.py.slice(0, 3);
+  finds('flag', 'stub-marker', on(['app/export.py'], lines));
+  finds('flag', 'stub-marker', on(['app/export.py'], lines), mergeConfig(cfg, { slop: { mode: 'warn' } }));
+  assert.equal(scanDiff(diffOf('app/export.py', [lines[0]]), '', cfg).blocking, false);
+  passes(on(['app/export.py'], [`raise ${NIE}X`, `x = ${NIE}`, 'return NotImplemented']));
+});
+
+test('stub-marker: C# NotImplementedException blocks', () => {
+  finds('block', 'stub-marker', on(['src/Export.cs'], STUBS.cs));
+  passes([['src/Export.cs', `throw new ${NIEX}X();`]]);
+});
+
+test('stub-marker: a throw or raise whose first message ends "not (yet) implemented" blocks', () => {
+  finds('block', 'stub-marker', [
+    ...on(['src/export.js'], STUBS.js),
+    ['src/A.java', `throw new UnsupportedOperationException("${j('Not imple', 'mented')} yet");`],
+    ['app/a.py', STUBS.py[3]],
+  ]);
+  passes(on(['src/export.js'], [
+    'throw new Error(`Unsupported format: ${f}`);', `throw new Error("PDF export is ${NI} on Windows")`,
+    `if (x) throw new Error('${NI}')`, `throw err; // ${NI}`, `thrower('${NI}')`, `const m = '${NI}';`,
+  ]));
+});
+
+test('stub-marker: test paths, comment lines and prose files pass', () => {
+  passes([
+    ...on(['src/export.test.js', 'docs/stubs.md'], STUBS.js),
+    ...on(['test/a.rs', 'docs/stubs.md'], STUBS.rs),
+    ...on(['tests/test_export.py', 'docs/stubs.md'], STUBS.py),
+    ...on(['src/Export.test.cs', 'docs/stubs.md'], STUBS.cs),
+    ['src/export.rs', `// ${TODO})`], ['src/export.rs', `/// ${UNIMPLEMENTED})`],
+    ['app/export.py', `# raise ${NIE}`], ['src/export.js', `* throw new Error('${NI}')`],
+  ]);
+});
+
+const WORKFLOW = '.github/workflows/ci.yml';
+
+test('gate-bypass: a CI step allowed to fail with a literal true blocks, in CI files only', () => {
+  finds('block', 'gate-bypass', [
+    ...on([WORKFLOW], [`        ${COE}: true`, `${COE}: true # flaky`, `${COE}: "true"`, `  - ${COE}: true`]),
+    ...on(['.gitlab-ci.yml'], [`  ${ALLOW}: true`, `${ALLOW}:true`]),
+    ['azure-pipelines.yml', '    continueOnError: True'],
+  ]);
+  passes([
+    ...on([WORKFLOW], [`${COE}: false`, `${COE}: \${{ matrix.experimental }}`, `${COE}: truex`, `my-${COE}: true`, `${ALLOW}:`, `# ${COE}: true`, `  #  ${ALLOW}: true`]),
+    ...on(['docs/ci.js', 'notes.txt', 'package.json', 'release.sh', 'CONTRIBUTING.md'], [`${COE}: true`]),
+  ]);
+});
+
+test('gate-bypass: the no-verify flag blocks in CI files, scripts and hooks, not after cargo', () => {
+  const push = `git push ${NV}`;
+  finds('block', 'gate-bypass', [
+    ...on(['release.sh', 'scripts/release.ps1', '.husky/pre-push', 'test/hooks/pre-commit.sh'], [push]),
+    ['Makefile', `\t${push}`], ['.github/workflows/release.yml', `        run: git commit ${NV} -m x`],
+    ...on(['package.json', 'web/package.json'], [`    "release": "${push}",`]),
+  ]);
+  passes([
+    ...on(['release.sh'], [`curl ${NV}-ssl x`, `x${NV}`, 'git commit -n', `cargo package ${NV} -p x`, `  ~/.cargo/bin/cargo publish ${NV}`, `cargo-workspaces publish ${NV}`, `# ${push}`]),
+    ['.github/workflows/release.yml', `        run: cargo publish ${NV}`],
+    ...on(['src/release.js', 'scripts/release.mjs', 'CONTRIBUTING.md'], [push]),
+  ]);
+});
+
+test('gate-bypass: the skip-CI commit markers are a flag in CI files and scripts', () => {
+  finds('flag', 'gate-bypass', [
+    ['release.sh', `git commit -m "chore: release ${SKIP_CI}"`],
+    ...on(['.github/workflows/release.yml'], [j('[CI', ' SKIP]'), j('[no', ' ci]'), j('[skip', ' actions]'), j('[actions', ' skip]')]),
+  ]);
+  passes([
+    ...on(['release.sh'], [j('[skip', '-ci]'), j('[skip', '  ci]'), 'skip ci', `# ${SKIP_CI}`]),
+    ...on(['src/release.js', 'README.md'], [`git commit -m "x ${SKIP_CI}"`]),
+  ]);
+});
+
+test('gate-bypass: CI and script paths match case-insensitively and unquoted; other, ignored and generated paths pass', () => {
+  const push = `git push ${NV}`;
+  fires('gate-bypass', [['.GitHub/Workflows/ci.yml', `${COE}: true`], ['makefile', push], ['src/GNUmakefile', push]]);
+  const quoted = '"b/.github/workflows/caf\\303\\251.yml"';
+  const diff = [`diff --git ${quoted.replace('b/', 'a/')} ${quoted}`, `--- ${quoted.replace('b/', 'a/')}`, `+++ ${quoted}`, '@@ -1,1 +1,1 @@', `+${COE}: true`].join('\n');
+  assert.deepEqual(slopRules(diff), ['gate-bypass']);
+  passes(on(['src/workflows/a.yml', '.github/ci.yml', 'package.json.bak'], [`${COE}: true`, push]));
+  assert.deepEqual(slopRules(diffOf('ci/release.sh', [push]), mergeConfig(cfg, { slop: { ignorePaths: ['ci/**'] } })), []);
+  assert.deepEqual(slopRules(diffOf('dist/release.sh', [push])), []);
+});
+
+test('stub-marker and gate-bypass: one finding per line, the first matching row wins', () => {
+  fires('lint-suppression', [['release.sh', `git push ${NV} ${j('# no', 'qa')}`]]);
+  finds('flag', 'stub-marker', [['app/export.py', `raise ${NIE}("${NI}")`]]);
+});
+
+test('gate-bypass rows run in linear time on CI and script paths, and long paths scan in linear time', () => {
+  for (const { name, re } of SCAN_PATTERNS.filter((p) => p.name.startsWith('gate-bypass#'))) {
+    for (const keyword of keywordsOf(re)) {
+      for (const path of ['.github/workflows/h.yml', 'h.sh']) {
+        const diff = diffOf(path, [`${keyword}${' '.repeat(100_000)}x`]);
+        assert.ok(elapsed(() => scanDiff(diff, '', cfg)) < 500, `scanDiff: ${name} on ${JSON.stringify(keyword)} in ${path}`);
+      }
+    }
+  }
+  for (const path of ['a'.repeat(100_000), `${'a/'.repeat(50_000)}x.sh`]) {
+    assert.ok(elapsed(() => scanDiff(diffOf(path, ['x']), '', cfg)) < 500, `path of ${path.length} characters`);
+  }
+});
+
+test('the README gate paragraph and the DESIGN brake name stub-marker and gate-bypass', () => {
+  const docs = [['README.md', '**A gate agents cannot talk their way past.**'], ['factory/DESIGN.md', '- **Automated checks:**']];
+  for (const [path, start] of docs) {
+    const line = readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').split(/\r?\n/).find((l) => l.startsWith(start));
+    assert.ok(line, path);
+    for (const rule of ['stub-marker', 'gate-bypass']) assert.ok(line.includes(`\`${rule}\``), `${path}: ${rule}`);
   }
 });
 

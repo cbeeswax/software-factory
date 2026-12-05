@@ -708,24 +708,42 @@ export function scanSecrets(text) {
   return hits;
 }
 
+// CI pipeline files, and scripts and git hook files, matched case-insensitively. Constants, not config keys, like
+// SNAPSHOT_PATHS: adding a key later is additive, removing one breaks configs.
+const PIPELINE_PATHS = Object.freeze(['.github/workflows/**', '.gitlab-ci.yml', '**/.gitlab-ci.yml', '.gitlab/ci/**', '.circleci/**',
+  'azure-pipelines.yml', '**/azure-pipelines.yml', 'bitbucket-pipelines.yml', 'Jenkinsfile', '**/Jenkinsfile']);
+const SCRIPT_PATHS = Object.freeze(['**/*.sh', '**/*.bash', '**/*.ps1', '**/package.json', '**/Makefile', '**/GNUmakefile', '**/*.mk',
+  '.husky/**', '.githooks/**', '.pre-commit-config.yaml', 'lefthook.yml', 'lefthook.yaml']);
+
 // What a SUPPRESSION_RULES row may look at. Every scope skips prose files (PROSE_PATH): the rows match code syntax, and
 // in prose they match documentation of a marker, not a lowered bar. `tests: false` skips paths on slop.testPaths;
-// `comments: false` skips lines matching COMMENT_LINE. A row naming any other scope throws when core.mjs loads.
+// `comments: false` skips lines matching COMMENT_LINE; `paths`, when present, admits only files on that glob list.
+// A row naming any other scope throws when core.mjs loads.
 const SCOPES = Object.freeze({
   code: { tests: true, comments: true },
   'code-outside-tests': { tests: false, comments: true },
   'code-statements': { tests: true, comments: false },
+  'statements-outside-tests': { tests: false, comments: false },
+  pipeline: { tests: true, comments: false, paths: PIPELINE_PATHS },
+  'pipeline-or-script': { tests: true, comments: false, paths: Object.freeze([...PIPELINE_PATHS, ...SCRIPT_PATHS]) },
 });
 
-/** Throws on a [rule, pattern, scope] row whose scope is not one of SCOPES, so a typo fails at import, not silently. */
+const SEVERITIES = ['block', 'flag'];
+
+/**
+ * Throws on a [rule, pattern, scope, severity] row whose scope is not one of SCOPES, or whose severity is neither left
+ * out (a block) nor one of SEVERITIES, so a typo fails at import, not silently.
+ */
 export function checkSlopScopes(rows) {
-  for (const [rule, , scope] of rows) {
+  for (const [rule, , scope, severity] of rows) {
     if (!Object.hasOwn(SCOPES, scope)) throw new Error(`unknown scope ${JSON.stringify(scope)} in slop rule ${rule}`);
+    if (severity !== undefined && !SEVERITIES.includes(severity)) throw new Error(`unknown severity ${JSON.stringify(severity)} in slop rule ${rule}`);
   }
 }
 
-// Ways an agent gets to green by lowering the bar instead of meeting it: [rule, pattern, scope]. The first row that is
-// not skipped by its scope and matches a line gives that line's one finding. A rule may span rows with other scopes.
+// Ways an agent gets to green by lowering the bar instead of meeting it: [rule, pattern, scope, severity]. The first
+// row that is not skipped by its scope and matches a line gives that line's one finding; a row with no severity
+// blocks. A rule may span rows with other scopes.
 const SUPPRESSION_RULES = [
   ['lint-suppression', /eslint-disable|biome-ignore|#\s*noqa|#\s*pylint:\s*disable|\/\/\s*nolint/, 'code'],
   ['type-suppression', /@ts-ignore|@ts-nocheck|#\s*type:\s*ignore/, 'code'],
@@ -738,6 +756,20 @@ const SUPPRESSION_RULES = [
   // The JS statement only when it is the whole line (`if (x) debugger;` is missed on purpose); Rust's dbg macro anywhere.
   ['debugger-statement', /^\s*debugger\s*(?:;\s*)?(?:\/\/.*)?$/, 'code-statements'],
   ['debugger-statement', /(?<![\w.$])dbg!\(/, 'code-statements'],
+  // Rust's todo and unimplemented macros.
+  ['stub-marker', /(?<![\w.$])(?:todo|unimplemented)!\(/, 'statements-outside-tests'],
+  // Python's raise of NotImplementedError, bare or called. A flag: it is also how an abstract method is written.
+  ['stub-marker', /^\s*raise\s+NotImplementedError\b/, 'statements-outside-tests', 'flag'],
+  // C#'s NotImplementedException.
+  ['stub-marker', /(?<![\w.$])throw\s+new\s+NotImplementedException\b/, 'statements-outside-tests'],
+  // A statement that throws or raises with a message ending "not (yet) implemented"; only the first string literal is read.
+  ['stub-marker', /^\s*(?:throw|raise)\b[^'"`]*['"`][^'"`]*?\bnot\s+(?:yet\s+)?implemented(?:\s+yet)?[.!]?\s*['"`]/i, 'statements-outside-tests'],
+  // A CI step or job allowed to fail, with a literal true.
+  ['gate-bypass', /^\s*(?:-\s*)?(?:continue-on-error|continueOnError|allow_failure)\s*:\s*['"]?(?:true|True|TRUE)['"]?\s*(?:#.*)?$/, 'pipeline'],
+  // git's no-verify flag, not part of a longer flag, on a line that does not name cargo (Cargo has its own flag of that spelling).
+  ['gate-bypass', /^(?!.*(?<![\w-])cargo\b).*?(?<![\w-])--no-verify(?![\w-])/, 'pipeline-or-script'],
+  // The bracketed skip-CI commit markers. A flag: release bots and `if:` conditions use them legitimately.
+  ['gate-bypass', /\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]/i, 'pipeline-or-script', 'flag'],
 ];
 checkSlopScopes(SUPPRESSION_RULES);
 
@@ -762,6 +794,8 @@ const SNAPSHOT_PATHS = ['**/*.snap', '**/__snapshots__/**'];
 // config can widen it. .mdx (JSX) and .txt (CMakeLists.txt) stay code. Git-quoted paths are decoded first.
 const PROSE_PATH = /\.(?:md|markdown|rst|adoc)$/i;
 const isProse = (path) => PROSE_PATH.test(unquoteGitPath(path));
+// A parsed diff path as the file system names it: parseDiff keeps a git-quoted path quoted, with its b/ prefix inside.
+const plainPath = (p) => (p.startsWith('"') ? unquoteGitPath(p).replace(/^b\//, '') : p);
 
 /**
  * Every regex scanDiff runs on diff text or paths, for the hostile-input test (lesson L28). Table rows are included by
@@ -813,8 +847,6 @@ export function parseDiff(diff) {
   return files;
 }
 
-const SEVERITIES = ['block', 'flag'];
-
 /**
  * Builds a slop finding; every slop rule goes through here. `blocking` is decided here and nowhere else: a flag never
  * blocks, in any mode; a block blocks only when `mode` (`slop.mode`) is 'fail'. An unknown severity is a bug in a rule.
@@ -865,8 +897,7 @@ function swallowedErrors(f, s) {
  * renamed snapshot counts. A snapshot path is never a test change, though Jest keeps snapshots under `__tests__`.
  */
 function orphanSnapshots(files, nameStatus, s) {
-  const parsed = files.map((f) => (f.path.startsWith('"') ? unquoteGitPath(f.path).replace(/^b\//, '') : f.path));
-  const paths = [...new Set([...parsed, ...changedPaths(nameStatus)])];
+  const paths = [...new Set([...files.map((f) => plainPath(f.path)), ...changedPaths(nameStatus)])];
   const snapshots = paths.filter((p) => matchesAny(p, SNAPSHOT_PATHS) && !matchesAny(p, s.ignorePaths)).sort();
   const tests = paths.filter((p) => matchesAny(p, s.testPaths) && !matchesAny(p, SNAPSHOT_PATHS));
   if (!snapshots.length || tests.length) return [];
@@ -894,11 +925,15 @@ export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG) {
     }
     if (generated || matchesAny(f.path, s.ignorePaths)) continue;
     const test = matchesAny(f.path, s.testPaths);
+    const path = plainPath(f.path);
+    // Which scopes admit this file, decided once per file: matchesAny compiles a regex per glob per call.
+    const admits = Object.fromEntries(Object.entries(SCOPES).map(([name, sc]) =>
+      [name, (!test || sc.tests) && (!sc.paths || matchesAny(path, sc.paths, { ignoreCase: true }))]));
     for (const l of isProse(f.path) ? [] : f.added) {
       const comment = COMMENT_LINE.test(l.text);
-      for (const [rule, re, scope] of SUPPRESSION_RULES) {
-        if ((test && !SCOPES[scope].tests) || (comment && !SCOPES[scope].comments)) continue;
-        if (re.test(l.text)) { findings.push(slopFinding({ rule, file: f.path, line: l.n }, s.mode)); break; }
+      for (const [rule, re, scope, severity] of SUPPRESSION_RULES) {
+        if (!admits[scope] || (comment && !SCOPES[scope].comments)) continue;
+        if (re.test(l.text)) { findings.push(slopFinding({ rule, file: f.path, line: l.n, severity }, s.mode)); break; }
       }
     }
     if (f.isNew && f.added.length > s.maxNewFileLines && !matchesAny(f.path, s.testPaths)) {
