@@ -8,6 +8,7 @@ import {
   ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
   CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings, isBlocking, isFlag,
+  checkSlopScopes,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -886,6 +887,14 @@ test('slop gate: removed lines of a generated file are not counted', () => {
   const removedFrom = (path) => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, '@@ -1,2 +1,1 @@', '-a', '-b', '+c'].join('\n');
   assert.deepEqual(scanDiff(removedFrom('src/a.js'), '', cfg).stats, { files: 1, added: 1, removed: 2 });
   assert.deepEqual(scanDiff(removedFrom('package-lock.json'), '', cfg).stats, { files: 1, added: 0, removed: 0 });
+});
+
+test('checkSlopScopes throws on a scope outside the closed table, and accepts the three it holds', () => {
+  for (const scope of ['code-outside-test', 'constructor', 'toString', undefined]) {
+    assert.throws(() => checkSlopScopes([['r', /x/, scope]]), { name: 'Error', message: `unknown scope ${JSON.stringify(scope)} in slop rule r` });
+  }
+  assert.equal(checkSlopScopes([]), undefined);
+  for (const scope of ['code', 'code-outside-tests', 'code-statements']) assert.equal(checkSlopScopes([['r', /x/, scope]]), undefined);
 });
 
 test('slopFinding decides blocking: a flag never blocks, a block blocks only in fail mode', () => {

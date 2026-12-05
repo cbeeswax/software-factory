@@ -708,15 +708,31 @@ export function scanSecrets(text) {
   return hits;
 }
 
-// Ways an agent gets to green by lowering the bar instead of meeting it: [rule, pattern, scope].
-// The rules match code syntax, so their scope is 'code' and prose files (PROSE_PATH) skip them: in prose they match
-// documentation of a marker, not a lowered bar. Any other scope runs on every file, so a mistyped scope is stricter.
+// What a SUPPRESSION_RULES row may look at. Every scope skips prose files (PROSE_PATH): the rows match code syntax, and
+// in prose they match documentation of a marker, not a lowered bar. `tests: false` skips paths on slop.testPaths;
+// `comments: false` skips lines matching COMMENT_LINE. A row naming any other scope throws when core.mjs loads.
+const SCOPES = Object.freeze({
+  code: { tests: true, comments: true },
+  'code-outside-tests': { tests: false, comments: true },
+  'code-statements': { tests: true, comments: false },
+});
+
+/** Throws on a [rule, pattern, scope] row whose scope is not one of SCOPES, so a typo fails at import, not silently. */
+export function checkSlopScopes(rows) {
+  for (const [rule, , scope] of rows) {
+    if (!Object.hasOwn(SCOPES, scope)) throw new Error(`unknown scope ${JSON.stringify(scope)} in slop rule ${rule}`);
+  }
+}
+
+// Ways an agent gets to green by lowering the bar instead of meeting it: [rule, pattern, scope]. The first row that is
+// not skipped by its scope and matches a line gives that line's one finding. A rule may span rows with other scopes.
 const SUPPRESSION_RULES = [
   ['lint-suppression', /eslint-disable|biome-ignore|#\s*noqa|#\s*pylint:\s*disable|\/\/\s*nolint/, 'code'],
   ['type-suppression', /@ts-ignore|@ts-nocheck|#\s*type:\s*ignore/, 'code'],
   ['skipped-test', /\b(?:it|test|describe)\.skip\(|\bx(?:it|describe)\(|@pytest\.mark\.skip|@unittest\.skip|\bt\.Skip\(|@Disabled\b|@Ignore\b/, 'code'],
   ['focused-test', /\b(?:it|test|describe)\.only\(|\bf(?:it|describe)\(/, 'code'],
 ];
+checkSlopScopes(SUPPRESSION_RULES);
 
 // Flags: ways of lowering the bar too noisy to fail a build on. Each pattern tests one line's text.
 // A test case opens (JS, Python, Go, Rust); an assertion is made; a line is a comment (`#[` is a Rust attribute).
@@ -856,10 +872,11 @@ export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG) {
       findings.push({ kind: 'secret', rule: hit.rule, file: f.path, line: f.added[hit.line - 1].n, severity: 'block', blocking: true });
     }
     if (generated || matchesAny(f.path, s.ignorePaths)) continue;
-    const prose = isProse(f.path);
-    for (const l of f.added) {
+    const test = matchesAny(f.path, s.testPaths);
+    for (const l of isProse(f.path) ? [] : f.added) {
+      const comment = COMMENT_LINE.test(l.text);
       for (const [rule, re, scope] of SUPPRESSION_RULES) {
-        if (scope === 'code' && prose) continue;
+        if ((test && !SCOPES[scope].tests) || (comment && !SCOPES[scope].comments)) continue;
         if (re.test(l.text)) { findings.push(slopFinding({ rule, file: f.path, line: l.n }, s.mode)); break; }
       }
     }
