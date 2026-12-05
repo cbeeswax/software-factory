@@ -8,7 +8,7 @@ import {
   ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
   CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings, isBlocking, isFlag,
-  checkSlopScopes,
+  checkSlopScopes, SCAN_PATTERNS,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -987,6 +987,50 @@ test('merge-leftover-file: an added or renamed-in .orig, .rej or .bak file block
   const vendored = mergeConfig(cfg, { slop: { ignorePaths: ['vendor/**'] } });
   assert.deepEqual(scanDiff('', `A\tvendor/a${orig}`, vendored).findings, []);
   assert.deepEqual(scanDiff(diffOf(`src/a.js${orig}`, ['x'], { isNew: true }), '', cfg).findings, [], 'diff text alone is not read');
+});
+
+// The literal runs of a pattern's source, plus ''. A letter escape (\s, \b) becomes a gap; any other escaped character
+// stands for itself, so `#\[` gives `#[`. Every hostile input below starts with one of these.
+const keywordsOf = (re) => {
+  const source = re.source.replace(/\\(.)/gs, (_, c) => (/[A-Za-z]/.test(c) ? ' ' : c));
+  return ['', ...new Set(source.match(/[A-Za-z0-9@#!_.:\[\]-]+/g) ?? [])];
+};
+const elapsed = (fn) => { const started = performance.now(); fn(); return performance.now() - started; };
+
+test('SCAN_PATTERNS lists every scan regex, frozen, none global or sticky, one per suppression row', () => {
+  assert.ok(Object.isFrozen(SCAN_PATTERNS));
+  for (const { name, re } of SCAN_PATTERNS) {
+    assert.ok(re instanceof RegExp, name);
+    assert.ok(!re.global && !re.sticky, name);
+  }
+  assert.deepEqual(SCAN_PATTERNS.map((p) => p.name).filter((n) => n.includes('#')), [
+    'lint-suppression#0', 'type-suppression#1', 'skipped-test#2', 'focused-test#3', 'lint-suppression#4',
+    'type-suppression#5', 'skipped-test#6', 'coverage-exclusion#7', 'debugger-statement#8', 'debugger-statement#9',
+  ]);
+  for (const name of ['aws-access-key', 'generic-credential', 'PLACEHOLDER', 'COMMENT_LINE', 'EMPTY_CATCH', 'LEFTOVER_FILE', 'PROSE_PATH']) {
+    assert.ok(SCAN_PATTERNS.some((p) => p.name === name), name);
+  }
+});
+
+test('keywordsOf feeds one-character prefixes and the Rust attribute opener their tails', () => {
+  assert.ok(keywordsOf(/#\s*\s*rubocop/).includes('#'));
+  assert.ok(keywordsOf(/^\s*#\[\s*\s*ignore/).includes('#['));
+});
+
+test('every scan regex runs in linear time on hostile input (lesson L28)', () => {
+  const tails = [`${' '.repeat(100_000)}x`, '('.repeat(100_000), 'a'.repeat(100_000)];
+  for (const { name, re } of SCAN_PATTERNS) {
+    for (const keyword of keywordsOf(re)) {
+      for (const tail of tails) assert.ok(elapsed(() => re.test(keyword + tail)) < 500, `${name} on ${JSON.stringify(keyword)}`);
+    }
+  }
+  for (const { name, re } of SCAN_PATTERNS.filter((p) => p.name.includes('#'))) {
+    for (const keyword of keywordsOf(re)) {
+      const diff = diffOf('src/h.js', [`${keyword}${' '.repeat(100_000)}x`]);
+      assert.ok(elapsed(() => scanDiff(diff, '', cfg)) < 500, `scanDiff: ${name} on ${JSON.stringify(keyword)}`);
+    }
+  }
+  assert.ok(elapsed(() => scanDiff('', `A\t${'a'.repeat(100_000)}.ori`, cfg)) < 500, 'leftover path');
 });
 
 test('default slop.testPaths include Vitest and tsd type-test files', () => {

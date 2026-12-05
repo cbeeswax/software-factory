@@ -764,6 +764,18 @@ const PROSE_PATH = /\.(?:md|markdown|rst|adoc)$/i;
 const isProse = (path) => PROSE_PATH.test(unquoteGitPath(path));
 
 /**
+ * Every regex scanDiff runs on diff text or paths, for the hostile-input test (lesson L28). Table rows are included by
+ * construction; a new standalone pattern constant must be named here.
+ */
+export const SCAN_PATTERNS = Object.freeze([
+  ...SECRET_RULES.map(([name, re]) => ({ name, re })),
+  { name: 'PLACEHOLDER', re: PLACEHOLDER },
+  ...SUPPRESSION_RULES.map(([name, re], i) => ({ name: `${name}#${i}`, re })),
+  ...Object.entries({ TEST_CASE_OPENER, ASSERTION, COMMENT_LINE, EMPTY_CATCH, CATCH_OPENER, CLOSING_BRACE, BARE_EXCEPT, PASS_ONLY, LEFTOVER_FILE, PROSE_PATH })
+    .map(([name, re]) => ({ name, re })),
+]);
+
+/**
  * Splits a unified diff into per-file added and removed lines and hunk positions (a count left out of a hunk header
  * means 1). An added line's `n` is its new-file line, a removed line's `n` its old-file line; an `@@` line that does
  * not match the header pattern starts both at 1. A file deleted outright (`+++ /dev/null`) is left out.
