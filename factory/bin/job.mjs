@@ -533,10 +533,10 @@ function runGate(job, file, title, { intro = '', base } = {}) {
     const mainFailed = checks.results.filter((x) => !x.pass);
     for (const r of mainFailed) problems.push(`Check \`${r.cmd}\` failed with exit code ${r.code}.`);
     if (own.checks.length) ownChecks = runChecks(wt, cfg, { set: 'job', checks: own.checks });
-    const ownFailed = ownChecks.results.filter((x) => !x.pass);
     // Every failed check's full output goes to a log in the job folder before the gate file names it.
-    const names = checkLogNames(file.replace(/\.md$/, ''), [...mainFailed, ...ownFailed]);
-    const output = [...mainFailed, ...ownFailed].map((r, i) => {
+    const failed = [...mainFailed, ...ownChecks.results.filter((x) => !x.pass)];
+    const names = checkLogNames(file.replace(/\.md$/, ''), failed);
+    const output = failed.map((r, i) => {
       try { writeJobFile(job, names[i], String(r.out ?? '')); }
       catch (e) { throw new Error(`Could not write ${names[i]} in the job folder (${e.code || 'error'}).`); }
       return renderCheckOutput(r, join(dir, names[i]));
