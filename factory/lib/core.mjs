@@ -725,8 +725,8 @@ const ASSERTION = /^\s*assert\s|(?<![\w$])assert(?:[._]\w+|[A-Z]\w*)?!?\(|(?<![\
 const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*|#(?!\[))/;
 // An error swallowed: an empty catch on one line or over two adjacent added lines, or a Python except whose body is
 // only pass. A catch method (`.catch(`) and a body holding a comment are left alone on purpose.
-const EMPTY_CATCH = /(?<![\w.$])catch\s*(?:\([^()]*\))?\s*\{\s*\}/;
-const CATCH_OPENER = /(?<![\w.$])catch\s*(?:\([^()]*\))?\s*\{\s*$/;
+const EMPTY_CATCH = /(?<![\w.$])catch\s*(?:\([^()]*\)\s*)?\{\s*\}/;
+const CATCH_OPENER = /(?<![\w.$])catch\s*(?:\([^()]*\)\s*)?\{\s*$/;
 const CLOSING_BRACE = /^\s*\}/;
 const BARE_EXCEPT = /^\s*except(?:\s+(?:Exception|BaseException)(?:\s+as\s+\w+)?)?\s*:\s*(pass\s*)?$/;
 const PASS_ONLY = /^\s*pass\s*$/;

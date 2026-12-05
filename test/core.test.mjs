@@ -1046,6 +1046,12 @@ test('swallowed error: near misses give no flag', () => {
   assert.deepEqual(swallowed(diffOf('src/vendored/a.js', [withCatch('} @C (e) {}')]), ignoring), []);
 });
 
+test('swallowed error: a catch followed by a long run of spaces scans in linear time', () => {
+  const started = performance.now();
+  scanDiff(diffOf('src/a.js', [withCatch(`@C${' '.repeat(100_000)}x`)]), '', cfg);
+  assert.ok(performance.now() - started < 500, 'scan took too long');
+});
+
 const SNAP = 'src/__tests__/__snapshots__/a.test.js.snap';
 const snapshotFlags = (diff, nameStatus = '', c = cfg) => flagsOf(diff, nameStatus, c).filter(([rule]) => rule === 'snapshot-without-test');
 
