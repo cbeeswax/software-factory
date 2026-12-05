@@ -361,6 +361,23 @@ test('base check: a clean merge that fails the gate goes back to the builder wit
   } finally { r.cleanup(); }
 });
 
+test('base check: a log that cannot be written blocks the merge with a message that names no local path', () => {
+  const r = makeRepo();
+  try {
+    const id = toApprove(r, 'Add a', 'a.txt', 'a\n');
+    writeFileSync(join(r.root, 'check.js'), 'const fs = require("fs");\nif (fs.existsSync("a.txt") && fs.existsSync("b.txt")) { console.error("a and b clash"); process.exit(1); }\n');
+    onMain(r, 'b.txt', 'b\n');
+    mkdirSync(join(r.root, 'factory', 'jobs', id, 'base-1-main-check.log'));
+    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Merge failed\./);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage], ['needs-human', 'approval', 'approve']);
+    assert.match(s.blockedReason, /^Merge failed: Could not write base-1-main-check\.log in the job folder \([A-Z]+\)\.$/);
+    assert.ok(!s.blockedReason.includes(r.root));
+    assert.equal(existsSync(join(r.root, 'factory', 'jobs', id, 'base-1.md')), false);
+    assert.equal(existsSync(join(r.root, 'a.txt')), false, 'nothing merged into main');
+  } finally { r.cleanup(); }
+});
+
 test('gate: a base that moved cleanly is merged first, and the base check does not merge it again', () => {
   const r = makeRepo();
   try {
@@ -778,6 +795,56 @@ test('stall: the signature reads the full check output, not the tail in the gate
     r.commit(id, 'first.txt', 'two\n');
     assert.match(r.job('gate', id).out, /Gate FAILED\. The builder/);
     assert.equal(r.state(id).stage, 'build');
+  } finally { r.cleanup(); }
+});
+
+const PRINT_300 = 'for (let i = 1; i <= 300; i++) console.log(`line ${i}`);\nprocess.exit(1);\n';
+
+test('gate: a failed check shows its head and tail with a count, and its full output is in a log the gate file names', () => {
+  const r = makeRepo({ checks: [{ name: 'check', cmd: 'node out.js' }] });
+  try {
+    const id = toBuild(r, 'Long output');
+    specDone(r, id);
+    r.commit(id, 'out.js', PRINT_300);
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    const gate = jobText(r, id, 'gate-1.md');
+    const lines = gate.split(/\r?\n/);
+    for (const kept of ['line 1', 'line 40', '… 180 lines left out …', 'line 221', 'line 300']) assert.ok(lines.includes(kept), kept);
+    for (const cut of ['line 41', 'line 220']) assert.ok(!lines.includes(cut), cut);
+    const log = join(r.root, 'factory', 'jobs', id, 'gate-1-main-check.log');
+    assert.ok(gate.includes(`Full output, 300 lines: \`${log}\``));
+    assert.deepEqual(readFileSync(log, 'utf8').trimEnd().split(/\r?\n/), Array.from({ length: 300 }, (_, i) => `line ${i + 1}`));
+    assert.ok(!readFileSync(join(r.root, 'factory', 'jobs', id, 'job.json'), 'utf8').includes('gate-1-main-check.log'));
+    for (const c of r.state(id).lastGate.checks) assert.deepEqual(Object.keys(c), ['name', 'cmd', 'set', 'pass', 'code', 'ms', 'tests']);
+
+    const ok = toBuild(r, 'Short output');
+    specDone(r, ok);
+    r.commit(ok, 'out.js', 'console.log("ok");\n');
+    assert.match(r.job('gate', ok).out, /Gate PASSED/);
+    assert.deepEqual(readdirSync(join(r.root, 'factory', 'jobs', ok)).filter((f) => f.endsWith('.log')), []);
+    const passed = jobText(r, ok, 'gate-1.md');
+    assert.ok(!passed.includes('### Output of'));
+    assert.equal(passed.split(/\r?\n/).filter((l) => l.startsWith('- PASS ')).length, 1);
+  } finally { r.cleanup(); }
+});
+
+test('gate: a log that cannot be written stops the gate with a message that names no local path, and a rerun recovers', () => {
+  const r = makeRepo({ checks: [{ name: 'check', cmd: 'node out.js' }] });
+  try {
+    const id = toBuild(r, 'Blocked log');
+    specDone(r, id);
+    r.commit(id, 'out.js', 'console.log("bad");\nprocess.exit(1);\n');
+    const log = join(r.root, 'factory', 'jobs', id, 'gate-1-main-check.log');
+    mkdirSync(log);
+    const res = r.job('gate', id);
+    assert.equal(res.code, 1);
+    assert.match(res.out.trim(), /^ERROR: Could not write gate-1-main-check\.log in the job folder \([A-Z]+\)\.$/);
+    assert.ok(!res.out.includes(r.root));
+    assert.equal(existsSync(join(r.root, 'factory', 'jobs', id, 'gate-1.md')), false);
+    assert.equal(r.state(id).stage, 'gate');
+    rmSync(log, { recursive: true });
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.ok(existsSync(join(r.root, 'factory', 'jobs', id, 'gate-1.md')) && statSync(log).isFile());
   } finally { r.cleanup(); }
 });
 
