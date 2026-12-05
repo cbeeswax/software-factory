@@ -1033,6 +1033,15 @@ test('every scan regex runs in linear time on hostile input (lesson L28)', () =>
   assert.ok(elapsed(() => scanDiff('', `A\t${'a'.repeat(100_000)}.ori`, cfg)) < 500, 'leftover path');
 });
 
+test('the README gate paragraph and the DESIGN brake name the newer slop rules', () => {
+  const docs = [['README.md', '**A gate agents cannot talk their way past.**'], ['factory/DESIGN.md', '- **Automated checks:**']];
+  for (const [path, start] of docs) {
+    const line = readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').split(/\r?\n/).find((l) => l.startsWith(start));
+    assert.ok(line, path);
+    for (const rule of ['coverage-exclusion', 'debugger-statement', 'merge-leftover-file']) assert.ok(line.includes(`\`${rule}\``), `${path}: ${rule}`);
+  }
+});
+
 test('default slop.testPaths include Vitest and tsd type-test files', () => {
   assert.deepEqual(cfg.slop.testPaths, ['**/*.test.*', '**/*.spec.*', '**/test/**', '**/tests/**', '**/__tests__/**', '**/test_*.py', '**/*_test.go', '**/*.test-d.*', '**/*.spec-d.*']);
 });
