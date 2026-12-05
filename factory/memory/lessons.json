@@ -425,5 +425,60 @@
     "seen": 2,
     "createdAt": "2026-12-05T06:14:50.092Z",
     "updatedAt": "2026-12-05T07:33:02.175Z"
+  },
+  {
+    "id": "L27",
+    "text": "When a spec or grill answer makes one function mirror a decision another makes (a renderer vs the gate, bench/adapter.mjs vs scanDiff), copy the decider's exact expression: blocking is truthiness, as scanDiff's findings.some((f) => f.blocking), never === true or !== true. Grill: test a proposed answer on truthy and falsy non-boolean inputs before writing it (job 16 took 3 rounds).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "16-give-slop-findings-two-severities-block"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-05T12:10:24.979Z",
+    "updatedAt": "2026-12-05T12:10:24.979Z"
+  },
+  {
+    "id": "L28",
+    "text": "Every regex scanDiff in factory/lib/core.mjs runs on diff lines reads untrusted text. Never leave two quantifiers that can match the same character side by side, e.g. \\s*(?:\\(...\\))?\\s* (fold the trailing \\s* into the optional group) or (a+)+. In the spec's test plan, time scanDiff on the keyword plus 100,000 spaces and 'x' and assert under 500 ms (job 21).",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "21-flag-weakened-tests-swallowed-errors-orp"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-05T14:25:46.615Z",
+    "updatedAt": "2026-12-05T14:25:46.615Z"
+  },
+  {
+    "id": "L29",
+    "text": "When a spec adds a slop rule in core.mjs that matches or counts code lines in a diff (assertions, thresholds, catches), state how it treats comment lines (//, #, /*, leading *), and keep #[ attributes as code. Commenting a line out is the plainest way to dodge a counting rule; list a commented-out positive and negative in the criteria (job 21).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "21-flag-weakened-tests-swallowed-errors-orp"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-05T14:25:47.363Z",
+    "updatedAt": "2026-12-05T14:25:47.363Z"
   }
 ]
