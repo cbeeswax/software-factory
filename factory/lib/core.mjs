@@ -707,13 +707,20 @@ export function scanSecrets(text) {
   return hits;
 }
 
-// Ways an agent gets to green by lowering the bar instead of meeting it.
+// Ways an agent gets to green by lowering the bar instead of meeting it: [rule, pattern, scope].
+// The rules match code syntax, so their scope is 'code' and prose files (PROSE_PATH) skip them: in prose they match
+// documentation of a marker, not a lowered bar. Any other scope runs on every file, so a mistyped scope is stricter.
 const SUPPRESSION_RULES = [
-  ['lint-suppression', /eslint-disable|biome-ignore|#\s*noqa|#\s*pylint:\s*disable|\/\/\s*nolint/],
-  ['type-suppression', /@ts-ignore|@ts-nocheck|#\s*type:\s*ignore/],
-  ['skipped-test', /\b(?:it|test|describe)\.skip\(|\bx(?:it|describe)\(|@pytest\.mark\.skip|@unittest\.skip|\bt\.Skip\(|@Disabled\b|@Ignore\b/],
-  ['focused-test', /\b(?:it|test|describe)\.only\(|\bf(?:it|describe)\(/],
+  ['lint-suppression', /eslint-disable|biome-ignore|#\s*noqa|#\s*pylint:\s*disable|\/\/\s*nolint/, 'code'],
+  ['type-suppression', /@ts-ignore|@ts-nocheck|#\s*type:\s*ignore/, 'code'],
+  ['skipped-test', /\b(?:it|test|describe)\.skip\(|\bx(?:it|describe)\(|@pytest\.mark\.skip|@unittest\.skip|\bt\.Skip\(|@Disabled\b|@Ignore\b/, 'code'],
+  ['focused-test', /\b(?:it|test|describe)\.only\(|\bf(?:it|describe)\(/, 'code'],
 ];
+
+// Prose by extension only, never by directory: a .js file under docs/ is code. A constant, not a config key, so no
+// config can widen it. .mdx (JSX) and .txt (CMakeLists.txt) stay code. Git-quoted paths are decoded first.
+const PROSE_PATH = /\.(?:md|markdown|rst|adoc)$/i;
+const isProse = (path) => PROSE_PATH.test(unquoteGitPath(path));
 
 /** Splits a unified diff into per-file added lines and hunk positions (a count left out of a hunk header means 1). */
 export function parseDiff(diff) {
@@ -764,8 +771,10 @@ export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG) {
       findings.push({ kind: 'secret', rule: hit.rule, file: f.path, line: f.added[hit.line - 1].n, blocking: true });
     }
     if (generated || matchesAny(f.path, s.ignorePaths)) continue;
+    const prose = isProse(f.path);
     for (const l of f.added) {
-      for (const [rule, re] of SUPPRESSION_RULES) {
+      for (const [rule, re, scope] of SUPPRESSION_RULES) {
+        if (scope === 'code' && prose) continue;
         if (re.test(l.text)) { findings.push({ kind: 'slop', rule, file: f.path, line: l.n, blocking: s.mode === 'fail' }); break; }
       }
     }

@@ -778,6 +778,77 @@ test('slop gate: warn mode reports without blocking, but secrets always block', 
   assert.equal(scanDiff(diffOf('a.ts', [`const k = "${fakeAws}";`]), '', warn).blocking, true);
 });
 
+// One line per suppression family, each built from pieces so no scanner flags this file.
+const suppressionLines = {
+  'lint-suppression': ['// es', 'lint-disable-next-line'].join(''),
+  'type-suppression': ['// @ts', '-ignore'].join(''),
+  'skipped-test': ['it', '.skip("later", () => {})'].join(''),
+  'focused-test': ['it', '.only("x", () => {})'].join(''),
+};
+const slopRules = (diff, c = cfg) => scanDiff(diff, '', c).findings.filter((f) => f.kind === 'slop').map((f) => f.rule);
+const prosePaths = ['README.md', 'docs/style.md', 'CHANGELOG.MD', 'guide.markdown', 'docs/index.rst', 'manual.adoc'];
+const codePaths = ['docs/examples/setup.js', 'docs/guide.mdx', 'notes.txt', 'README', 'x.md.js', 'x.md/a.js', 'src/a.ts'];
+
+test('slop gate: a README line that names a suppression marker passes', () => {
+  const r = scanDiff(diffOf('README.md', [`Never use \`${suppressionLines['lint-suppression'].slice(3)}\` to get past the linter.`]), '', cfg);
+  assert.deepEqual(r.findings, []);
+  assert.equal(r.blocking, false);
+});
+
+test('slop gate: suppression rules skip prose files, picked by extension', () => {
+  for (const path of prosePaths) {
+    for (const line of Object.values(suppressionLines)) assert.deepEqual(slopRules(diffOf(path, [line])), [], `${path}: ${line}`);
+  }
+});
+
+test('slop gate: suppression rules still block in code files, docs/ included', () => {
+  for (const path of codePaths) {
+    for (const [rule, line] of Object.entries(suppressionLines)) {
+      const r = scanDiff(diffOf(path, [line]), '', cfg);
+      assert.deepEqual(r.findings.map((f) => [f.rule, f.blocking]), [[rule, true]], `${path}: ${rule}`);
+    }
+  }
+});
+
+test('slop gate: a credential in a README still blocks, even in warn mode', () => {
+  const line = `The key is ${fakeAws} for now.`;
+  const expected = [{ kind: 'secret', rule: 'aws-access-key', file: 'README.md', line: 1, blocking: true }];
+  assert.deepEqual(scanDiff(diffOf('README.md', [line]), '', cfg).findings, expected);
+  const warn = mergeConfig(cfg, { slop: { mode: 'warn' } });
+  assert.equal(scanDiff(diffOf('README.md', [line]), '', warn).blocking, true);
+});
+
+test('slop gate: size rules still apply to prose', () => {
+  const big = Array.from({ length: cfg.slop.maxNewFileLines + 1 }, (_, i) => `Paragraph ${i}.`);
+  assert.ok(slopRules(diffOf('docs/big.md', big, { isNew: true })).includes('oversized-new-file'));
+  const huge = Array.from({ length: cfg.slop.maxDiffLines + 1 }, (_, i) => `Line ${i}.`);
+  assert.ok(slopRules(diffOf('README.md', huge)).includes('diff-too-large'));
+});
+
+test('slop gate: a git-quoted prose path is decoded before the extension check', () => {
+  const quoted = (ext) => [
+    `diff --git "a/docs/\\303\\251.${ext}" "b/docs/\\303\\251.${ext}"`,
+    `--- "a/docs/\\303\\251.${ext}"`,
+    `+++ "b/docs/\\303\\251.${ext}"`,
+    '@@ -1,1 +1,1 @@',
+    `+${suppressionLines['lint-suppression']}`,
+  ].join('\n');
+  assert.deepEqual(slopRules(quoted('md')), []);
+  assert.deepEqual(slopRules(quoted('js')), ['lint-suppression']);
+});
+
+test('slop gate: prose path edge cases', () => {
+  const lint = suppressionLines['lint-suppression'];
+  const spaced = ['diff --git a/docs/my guide.md b/docs/my guide.md', '--- a/docs/my guide.md', '+++ b/docs/my guide.md\t', '@@ -1,1 +1,1 @@', `+${lint}`].join('\n');
+  assert.deepEqual(slopRules(spaced), []);
+  assert.deepEqual(slopRules(diffOf('README.mdown', [lint])), ['lint-suppression']);
+  assert.deepEqual(slopRules(diffOf('notes.md.ts', [suppressionLines['type-suppression']])), ['type-suppression']);
+  const renamed = ['diff --git a/src/a.js b/src/a.md', 'similarity index 90%', 'rename from src/a.js', 'rename to src/a.md', '--- a/src/a.js', '+++ b/src/a.md', '@@ -1,1 +1,1 @@', `+${lint}`].join('\n');
+  assert.deepEqual(slopRules(renamed), []);
+  const both = scanDiff([diffOf('README.md', [lint]), diffOf('src/a.js', [lint])].join('\n'), '', cfg).findings;
+  assert.deepEqual(both.map((f) => [f.rule, f.file]), [['lint-suppression', 'src/a.js']]);
+});
+
 test('computeStats summarises jobs for a retro', () => {
   const at = '2026-01-01T00:00:00.000Z';
   const s = computeStats([
