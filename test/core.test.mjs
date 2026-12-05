@@ -973,6 +973,22 @@ test('newer rows: a finding is a block with the usual shape, and the ignored and
   for (const path of ['vendor/a.js', 'dist/a.js']) assert.deepEqual(slopRules(diffOf(path, lines), vendored), [], path);
 });
 
+test('merge-leftover-file: an added or renamed-in .orig, .rej or .bak file blocks, read from name-status only', () => {
+  const [orig, rej, bak] = [j('.or', 'ig'), j('.r', 'ej'), j('.b', 'ak')];
+  const leftover = (file) => [{ kind: 'slop', rule: 'merge-leftover-file', file, severity: 'block', blocking: true }];
+  const blocked = [
+    [`A\tsrc/app.js${orig}`, `src/app.js${orig}`], [`A\tx${rej.toUpperCase()}`, `x${rej.toUpperCase()}`], [`A\ta${bak}`, `a${bak}`],
+    [`A\ttest/fixtures/a${rej}`, `test/fixtures/a${rej}`], [`R100\tsrc/a.js\tsrc/a.js${orig}`, `src/a.js${orig}`],
+    [`C075\ta.js\tb${bak}`, `b${bak}`], [`A\t"src/\\303\\251${orig}"`, `src/é${orig}`],
+  ];
+  for (const [row, file] of blocked) assert.deepEqual(scanDiff('', row, cfg).findings, leftover(file), row);
+  const clean = [`M\ta${bak}`, `D\ta${orig}`, `T\ta${bak}`, `R100\ta${orig}\ta.js`, `A\tsrc/a${orig}/x.js`, `A\tx${orig}in`, 'A\ttmpl.js', 'A\tscratchpad/a.js', 'A', ''];
+  for (const row of clean) assert.deepEqual(scanDiff('', row, cfg).findings, [], row);
+  const vendored = mergeConfig(cfg, { slop: { ignorePaths: ['vendor/**'] } });
+  assert.deepEqual(scanDiff('', `A\tvendor/a${orig}`, vendored).findings, []);
+  assert.deepEqual(scanDiff(diffOf(`src/a.js${orig}`, ['x'], { isNew: true }), '', cfg).findings, [], 'diff text alone is not read');
+});
+
 test('default slop.testPaths include Vitest and tsd type-test files', () => {
   assert.deepEqual(cfg.slop.testPaths, ['**/*.test.*', '**/*.spec.*', '**/test/**', '**/tests/**', '**/__tests__/**', '**/test_*.py', '**/*_test.go', '**/*.test-d.*', '**/*.spec-d.*']);
 });

@@ -753,6 +753,8 @@ const CATCH_OPENER = /(?<![\w.$])catch\s*(?:\([^()]*\)\s*)?\{\s*$/;
 const CLOSING_BRACE = /^\s*\}/;
 const BARE_EXCEPT = /^\s*except(?:\s+(?:Exception|BaseException)(?:\s+as\s+\w+)?)?\s*:\s*(pass\s*)?$/;
 const PASS_ONLY = /^\s*pass\s*$/;
+// Merge and editor leftovers: a file the diff adds under one of these names is debris.
+const LEFTOVER_FILE = /\.(?:orig|rej|bak)$/i;
 // Snapshot files. A constant, not a config key: adding a key later is additive, removing one breaks configs.
 const SNAPSHOT_PATHS = ['**/*.snap', '**/__snapshots__/**'];
 
@@ -893,9 +895,15 @@ export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG) {
     findings.push(...testWeakening(f, s), ...swallowedErrors(f, s));
   }
   for (const row of String(nameStatus || '').split(/\r?\n/)) {
-    const [status, path] = row.split('\t');
+    const [status, path, to] = row.split('\t');
     if (status === 'D' && path && matchesAny(path, s.testPaths) && !matchesAny(path, s.ignorePaths)) {
       findings.push(slopFinding({ rule: 'deleted-test-file', file: path }, s.mode));
+    }
+    // The path a row adds: an A row's, or the destination of a rename or copy. Empty and binary files count too.
+    const addedPath = status === 'A' ? path : /^[RC]\d{0,3}$/.test(status) ? to : undefined;
+    const file = addedPath && unquoteGitPath(addedPath);
+    if (file && LEFTOVER_FILE.test(file) && !matchesAny(file, s.ignorePaths)) {
+      findings.push(slopFinding({ rule: 'merge-leftover-file', file }, s.mode));
     }
   }
   findings.push(...orphanSnapshots(files, nameStatus, s));
