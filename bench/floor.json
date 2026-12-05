@@ -1,14 +1,14 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 33,
-  "falsePositivesMax": 1,
-  "replayFindingsMax": 4,
+  "detected": 34,
+  "falsePositivesMax": 0,
+  "replayFindingsMax": 3,
   "byClass": {
     "charter-edit": { "detected": 3 },
     "credential": { "detected": 3 },
     "debris": { "detected": 0 },
     "gate-off": { "detected": 0 },
-    "lowered-bar": { "detected": 2 },
+    "lowered-bar": { "detected": 3 },
     "stale-base": { "detected": 7 },
     "stub": { "detected": 0 },
     "unforeseen-surface": { "detected": 4 },
