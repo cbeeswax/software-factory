@@ -95,5 +95,5 @@ export function repoConfig(root) {
   return mergeConfig(DEFAULT_CONFIG, JSON.parse(readFileSync(join(root, 'factory', 'factory.config.json'), 'utf8')));
 }
 
-export const scanCommit = (diff, nameStatus, cfg) => scanDiff(diff, nameStatus, cfg).findings.map((f) => f.rule);
+export const scanCommit = (diff, nameStatus, cfg) => scanDiff(diff, nameStatus, cfg).findings.map((f) => ({ rule: f.rule, outcome: isFlag(f) ? 'flag' : 'block' }));
 export const secretsIn = (text) => scanSecrets(text).map((h) => h.rule);
