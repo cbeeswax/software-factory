@@ -2,8 +2,7 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { BRIEF_ROLES, DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, changedPaths, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateFailure, failureSignature, decideGateBase, decideHeadPin, decidePanel, decideReroute, decideReviewRanges, mergeConfig, missingBoundaryProbes, parseGrill, planJob, renderBrief, renderCheck, route, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
-import { tail } from '../factory/lib/checks.mjs';
+import { BRIEF_ROLES, DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, changedPaths, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateFailure, failureSignature, decideGateBase, decideHeadPin, decidePanel, decideReroute, decideReviewRanges, mergeConfig, missingBoundaryProbes, parseGrill, planJob, renderBrief, renderCheck, renderCheckOutput, route, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
 export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, { approval: { autoMerge: true, auditRate: 0 } });
@@ -88,8 +87,8 @@ export function reviewerReading({ wholeDiff, round2Delta }) {
   return ranges.code.rule === 'delta' ? round2Delta : wholeDiff;
 }
 
-/** What of a failing check's output reaches the gate file: its check line, then the tail of the output. */
-export const gateOutput = (checkOutput) => `${renderCheck({ cmd: 'node --test', pass: false, code: 1, ms: 0, out: checkOutput })}\n${tail(checkOutput)}`;
+/** What of a failing check's output reaches the gate file: its check line, then its "Output of" section. */
+export const gateOutput = (checkOutput) => `${renderCheck({ cmd: 'node --test', pass: false, code: 1, ms: 0, out: checkOutput })}\n${renderCheckOutput({ cmd: 'node --test', out: checkOutput }, 'gate-1-main-node-test.log')}`;
 
 /** This repository's own config, read from `root` (a worktree, not necessarily the main checkout). */
 export function repoConfig(root) {

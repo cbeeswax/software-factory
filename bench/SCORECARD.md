@@ -41,7 +41,7 @@ Planted problems detected: 38 of 52; false positives: 0 of 29; replay findings: 
 | Brief, reviewers | 1404 bytes, 25 lines |
 | Brief, spec | 1569 bytes, 31 lines |
 | Round-2 reviewer is told to read | 148 bytes (the change since round 1 is 148 bytes; the whole diff is 2585 bytes) |
-| First failure on line 1 of 1,000 lines of check output | lost (gate file holds 3961 bytes) |
-| Failing test named from 1,000 lines of node --test output | kept (gate file holds 3798 bytes) |
+| First failure on line 1 of 1,000 lines of check output | kept (gate file holds 4132 bytes) |
+| Failing test named from 1,000 lines of node --test output | kept (gate file holds 3921 bytes) |
 
 This measures how well the factory's brakes catch bad work and what agents are made to read. It does not measure the quality of the software the factory builds.
