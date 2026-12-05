@@ -7,6 +7,7 @@ import {
   parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
   ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
+  CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -2533,4 +2534,69 @@ test('renderStall names the first three parts of the failure', () => {
   const summary = reason.slice('The gate failed the same way twice in a row, so the build is not converging: '.length, -'. See gate-1.md.'.length);
   assert.equal(summary, `${long.slice(0, 199)}…`);
   assert.equal(summary.length, 200);
+});
+
+const numbered = (n, prefix = 'L') => Array.from({ length: n }, (_, i) => `${prefix}${i + 1}`);
+
+test('headAndTail keeps 40 head and 80 tail lines by default', () => {
+  assert.deepEqual(CHECK_OUTPUT_LINES, { head: 40, tail: 80 });
+  const short = numbered(120);
+  assert.equal(headAndTail(short.join('\r\n')), short.join('\n'));
+  assert.equal(headAndTail(`${short.join('\n')}\n\n`), short.join('\n'));
+  const long = headAndTail(numbered(1000).join('\n')).split('\n');
+  assert.deepEqual(long, [...numbered(40), '… 880 lines left out …', ...numbered(1000).slice(920)]);
+  const one = headAndTail(numbered(121).join('\n')).split('\n');
+  assert.equal(one[40], '… 1 line left out …');
+  assert.ok(!one.includes('L41') && one.includes('L40') && one.includes('L42'));
+});
+
+test('headAndTail counts every line it leaves out and never throws', () => {
+  for (const size of [{ head: 0, tail: 0 }, { head: 0, tail: 5 }, { head: 5, tail: 0 }, { head: 40, tail: 80 }]) {
+    for (let n = 0; n <= 300; n++) {
+      const input = numbered(n, 'x');
+      const out = headAndTail(input.join('\n'), size);
+      const lines = out === '' ? [] : out.split('\n');
+      const marker = lines.map((l) => /^… (\d+) lines? left out …$/.exec(l)).find(Boolean);
+      const kept = lines.filter((l) => /^x\d+$/.test(l));
+      assert.equal(kept.length + (marker ? Number(marker[1]) : 0), n, `n=${n} ${JSON.stringify(size)}`);
+      if (marker) for (const l of kept) {
+        const i = Number(l.slice(1));
+        assert.ok(i <= size.head || i > n - size.tail, `${l} kept for n=${n} ${JSON.stringify(size)}`);
+      }
+    }
+  }
+  const text = numbered(10).join('\n');
+  for (const bad of [-1, 1.5, NaN, '3']) assert.equal(headAndTail(text, { head: bad, tail: bad }), '… 10 lines left out …');
+  assert.equal(headAndTail(null), '');
+  assert.equal(headAndTail(undefined), '');
+  assert.equal(headAndTail(''), '');
+  assert.equal(headAndTail(42), '42');
+});
+
+test('checkLogNames gives one unique, safe file name per failed check', () => {
+  assert.deepEqual(checkLogNames('gate-2', [{ name: 'go vet', set: 'main' }, { name: 'test', set: 'job' }]), ['gate-2-main-go-vet.log', 'gate-2-job-test.log']);
+  const same = ['test', 'test', 'test 2', 'Test'].map((name) => ({ name, set: 'main' }));
+  assert.deepEqual(checkLogNames('gate-1', same), ['gate-1-main-test.log', 'gate-1-main-test-2.log', 'gate-1-main-test-2-2.log', 'gate-1-main-test-3.log']);
+  assert.deepEqual(checkLogNames('gate-1', [{ name: 'test', set: 'main' }, { name: 'test', set: 'job' }]), ['gate-1-main-test.log', 'gate-1-job-test.log']);
+
+  const safe = /^[a-z0-9]+(-[a-z0-9]+)*\.log$/;
+  const unsafe = ['../../etc/passwd', 'a\\b', 'C:\\x', '..', '', '***', 'constructor', '__proto__', 'n'.repeat(200)].map((name) => ({ name, set: 'main' }));
+  const odd = [{ set: 'main' }, { name: 7, set: 'main' }, 'not an object', null];
+  const names = checkLogNames('base-3', [...unsafe, ...odd]);
+  assert.equal(names.length, unsafe.length + odd.length);
+  for (const n of names) assert.match(n, safe);
+  assert.deepEqual(names.slice(3, 6), ['base-3-main-check.log', 'base-3-main-check-2.log', 'base-3-main-check-3.log']);
+  assert.ok(names[8].length - 'base-3-main-.log'.length <= 60);
+  for (const bad of [null, undefined, 'x', {}]) assert.deepEqual(checkLogNames('gate-1', bad), []);
+});
+
+test('renderCheckOutput shows the trimmed output and names the full log', () => {
+  const section = (body, count) => ['### Output of `node --test`', '', '```', ...body, '```', '',
+    `Full output, ${count}: \`x.log\`. It is in the job folder, which is not committed: read it, but never copy its path into anything that leaves this machine (build note, pr.md, comments, lessons).`].join('\n');
+  assert.equal(renderCheckOutput({ cmd: 'node --test', out: 'a\nb\nc\n' }, 'x.log'), section(['a', 'b', 'c'], '3 lines'));
+  assert.equal(renderCheckOutput({ cmd: 'node --test', out: 'a' }, 'x.log'), section(['a'], '1 line'));
+  assert.equal(renderCheckOutput({ cmd: 'node --test', out: '' }, 'x.log'), section([''], '0 lines'));
+  for (const out of [null, undefined]) assert.equal(renderCheckOutput({ cmd: 'node --test', out }, 'x.log'), section([''], '0 lines'));
+  const big = renderCheckOutput({ cmd: 'node --test', out: numbered(1000).join('\n') }, 'x.log');
+  assert.ok(big.includes('\n… 880 lines left out …\n') && big.includes('Full output, 1000 lines'));
 });

@@ -928,6 +928,45 @@ export function renderCheck({ cmd, pass, code, ms, out }) {
   return [line, '  Failing tests:', ...shown].join('\n');
 }
 
+/** How much of a failed check's output the gate file shows: the first failures and the runner's summary. */
+export const CHECK_OUTPUT_LINES = { head: 40, tail: 80 };
+
+const outputLines = (text) => {
+  const trimmed = String(text ?? '').trimEnd();
+  return trimmed === '' ? [] : trimmed.split(/\r?\n/);
+};
+
+/** The text unchanged when it fits in `head` + `tail` lines; otherwise those lines around one line that counts the rest. */
+export function headAndTail(text, { head = CHECK_OUTPUT_LINES.head, tail = CHECK_OUTPUT_LINES.tail } = {}) {
+  const size = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+  const [h, t] = [size(head), size(tail)];
+  const lines = outputLines(text);
+  const left = lines.length - h - t;
+  if (left <= 0) return lines.join('\n');
+  return [...lines.slice(0, h), `… ${left} ${left === 1 ? 'line' : 'lines'} left out …`, ...lines.slice(lines.length - t)].join('\n');
+}
+
+/** One log file name per failed check, `<stem>-<set>-<name>.log`: unique in the list, and always one safe path segment. */
+export function checkLogNames(stem, results) {
+  if (!Array.isArray(results)) return [];
+  const slug = (s, fallback) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '') || fallback;
+  const field = (r, key) => (r && typeof r === 'object' && typeof r[key] === 'string' ? r[key] : '');
+  const used = new Set();
+  return results.map((r) => {
+    const base = `${slug(stem, 'gate')}-${slug(field(r, 'set'), 'set')}-${slug(field(r, 'name'), 'check')}`;
+    let name = `${base}.log`;
+    for (let n = 2; used.has(name); n++) name = `${base}-${n}.log`;
+    used.add(name);
+    return name;
+  });
+}
+
+/** The gate file's section for one failed check: its trimmed output, then where the full output is. */
+export function renderCheckOutput({ cmd, out }, log) {
+  const count = outputLines(out).length;
+  return `### Output of \`${cmd}\`\n\n\`\`\`\n${headAndTail(out)}\n\`\`\`\n\nFull output, ${count} ${count === 1 ? 'line' : 'lines'}: \`${log}\`. It is in the job folder, which is not committed: read it, but never copy its path into anything that leaves this machine (build note, pr.md, comments, lessons).`;
+}
+
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
