@@ -151,7 +151,7 @@ test('the committed scorecard is current, holds no secret, and no number is belo
   assert.deepEqual(compareToFloor(run.scorecard, committed.floor), []);
   const breach = (over) => compareToFloor(run.scorecard, { ...committed.floor, ...over }).length;
   const s = run.scorecard;
-  assert.deepEqual([breach({ detected: s.detection.detected + 1 }), breach({ byClass: { stub: { detected: 1 } } }), breach({ byClass: { gone: { detected: 1 } } }),
+  assert.deepEqual([breach({ detected: s.detection.detected + 1 }), breach({ byClass: { stub: { detected: s.byClass.stub.detected + 1 } } }), breach({ byClass: { gone: { detected: 1 } } }),
     breach({ falsePositivesMax: s.falsePositives.fired - 1 }), breach({ replayFindingsMax: s.replay.findings - 1 })], [1, 1, 1, 1, 1]);
 });
 
