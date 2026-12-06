@@ -321,14 +321,13 @@ function createTicketJob({ _, flags }) {
   const byKey = new Map(status.tickets.map((t) => [t.key, t]));
   const t = byKey.get(key);
   if (!t) fail(`Job ${parent.id} has no ticket "${key}". Its tickets: ${status.tickets.map((x) => x.key).join(', ')}.`);
-  const stageOf = (id) => jobs.find((j) => j.id === id).stage;
   if (t.child) {
     const child = jobs.find((j) => j.id === t.child);
     const retry = child.stage === 'rejected' ? ' A rejected ticket is not retried; start a new job with create --title if it is still wanted.' : '';
     return say(`Job already exists for ticket "${key}": ${child.id} (stage ${child.stage}).${retry}\n${nextHint(child)}`);
   }
   if (t.state === 'waiting') {
-    const deps = t.waitingOn.map((d) => { const dep = byKey.get(d); return dep?.child ? `${d} (${dep.child}, ${stageOf(dep.child)})` : `${d} (not started)`; });
+    const deps = t.waitingOn.map((d) => { const dep = byKey.get(d); return dep?.child ? `${d} (${dep.child}, ${jobs.find((j) => j.id === dep.child).stage})` : `${d} (not started)`; });
     fail(`Ticket "${key}" cannot start yet: it waits on ${deps.join(', ')}.`);
   }
   if (t.state === 'dropped') fail(`Ticket "${key}" will not start: it depends on "${t.droppedBecause}", which was ${byKey.get(t.droppedBecause).state}.`);
