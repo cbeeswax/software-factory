@@ -10,6 +10,7 @@ import {
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
   changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput, renderFindings, isBlocking,
+  isDependencyManifest,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobs, loadConfig, readConfigAt, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
@@ -470,6 +471,19 @@ commands.grill = ({ _, flags }) => {
 };
 
 /**
+ * Each changed dependency manifest's text at the gated commit, for scanDiff's dependency rules. Read with gitRaw, so
+ * leading blank lines keep their line numbers. A path git cannot show (deleted, a rename's old side) is left out.
+ */
+function manifestTexts(wt, nameStatus) {
+  const out = Object.create(null);
+  for (const path of changedPaths(nameStatus).filter((p) => isDependencyManifest(p))) {
+    const r = gitRaw(['show', `HEAD:${path}`], wt);
+    if (r.ok) out[path] = r.out;
+  }
+  return out;
+}
+
+/**
  * The whole gate on the worktree's HEAD, written to `file`. No transition and no accounting: the caller decides.
  * `base` names the sha a base check merged in; without it, the gate records where `job.baseRef` is after the fetch.
  */
@@ -493,14 +507,16 @@ function runGate(job, file, title, { intro = '', base } = {}) {
   // Trimmed by gitTry: read for findings and anchor names only, never for line positions (L11).
   const diff = gitTry(['diff', ...pinned, '--src-prefix=a/', '--dst-prefix=b/', '--diff-algorithm=myers', `${job.baseRef}...HEAD`], wt).out;
   const nameStatus = gitTry(['diff', ...pinned, '--name-status', `${job.baseRef}...HEAD`], wt).out;
-  const scan = scanDiff(diff, nameStatus, cfg);
+  const tracked = git(['ls-files', '-z'], wt).split('\0').filter(Boolean);
+  const deps = { tracked, manifests: manifestTexts(wt, nameStatus) };
+  const scan = scanDiff(diff, nameStatus, cfg, deps);
   if (scan.blocking) problems.push('The slop and secrets scan found blocking problems (listed below). Fix the cause; do not suppress checks, skip tests, or commit credentials.');
   // The job's own rules: `checks` and `slop` from the branch's config, on top of main's (jobRules).
   const branch = readConfigAt(wt);
   const own = jobRules(cfg, branch.cfg, resolveChecks(wt, cfg));
   const ownError = branch.error || own.error;
   const key = (f) => `${f.rule}|${f.file}|${f.line}`;
-  const ownFindings = own.slop ? scanDiff(diff, nameStatus, { ...cfg, slop: own.slop }).findings.filter((f) => !scan.findings.some((m) => key(m) === key(f))) : [];
+  const ownFindings = own.slop ? scanDiff(diff, nameStatus, { ...cfg, slop: own.slop }, deps).findings.filter((f) => !scan.findings.some((m) => key(m) === key(f))) : [];
   sections.push(...renderFindings({ main: scan.findings, job: ownFindings }));
 
   const dir = jobDir(job.id);
@@ -515,7 +531,7 @@ function runGate(job, file, title, { intro = '', base } = {}) {
   const note = `build-${job.round}.md`;
   const spec = read('spec.md', null);
   const specProblem = checkSpecCriteria(spec);
-  const evidence = checkBuildNote({ spec, note: read(note, null), files: git(['ls-files', '-z'], wt).split('\0').filter(Boolean), round: job.round, diff }, cfg);
+  const evidence = checkBuildNote({ spec, note: read(note, null), files: tracked, round: job.round, diff }, cfg);
   sections.push(renderEvidence(evidence, job.round));
   if (specProblem) problems.push(specProblem.message);
   else if (evidence.problems.length) problems.push(`The build note (${note} in ${dir}) does not prove every acceptance criterion. Fix what is listed under "Acceptance criteria evidence".`);

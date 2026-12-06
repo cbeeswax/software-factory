@@ -962,6 +962,31 @@ test('the gate rejects uncommitted work and lowered quality bars', () => {
   } finally { r.cleanup(); }
 });
 
+test('gate: a dependency added far below its header without the tracked lockfile blocks; a deleted manifest does not throw', () => {
+  const r = makeRepo();
+  try {
+    const deps = Array.from({ length: 10 }, (_, i) => `    "dep${i}": "1.0.0"`);
+    const manifest = (list) => `{\n  "name": "demo",\n  "dependencies": {\n${list.join(',\n')}\n  }\n}\n`;
+    onMain(r, 'package.json', manifest(deps));
+    onMain(r, 'package-lock.json', '{}\n');
+    const id = toBuild(r, 'Add left-pad');
+    specDone(r, id);
+    r.commit(id, 'package.json', manifest([...deps.slice(0, 8), '    "left-pad": "^1.3.0"', ...deps.slice(8)]));
+    assert.doesNotMatch(r.job('gate', id).out, /Gate PASSED/);
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.match(gate, /BLOCKING `dependency-without-lockfile` in package\.json:12: left-pad added; package-lock\.json not changed/);
+    assert.match(gate.slice(gate.indexOf('## Flags for reviewers')), /`added-dependency` in package\.json:12: left-pad/);
+
+    const gone = toBuild(r, 'Drop the manifest');
+    specDone(r, gone);
+    r.commit(gone, 'a.js', 'export const a = 1;\n');
+    execFileSync('git', ['rm', '-q', 'package.json'], { cwd: r.state(gone).worktree });
+    execFileSync('git', ['commit', '-q', '-m', 'drop'], { cwd: r.state(gone).worktree });
+    assert.match(r.job('gate', gone).out, /Gate PASSED/);
+    assert.doesNotMatch(jobText(r, gone, 'gate-1.md'), /dependency/);
+  } finally { r.cleanup(); }
+});
+
 test('re-route: the gate adds the surfaces and reviewers the diff touches, and earlier rounds stay complete (#56)', () => {
   const r = makeRepo();
   try {
