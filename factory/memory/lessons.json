@@ -278,11 +278,12 @@
     "types": [],
     "surfaces": [],
     "jobs": [
-      "10-give-reviewers-in-later-rounds-only-the"
+      "10-give-reviewers-in-later-rounds-only-the",
+      "22-let-a-project-add-its-own-slop-rules-in"
     ],
-    "seen": 1,
+    "seen": 2,
     "createdAt": "2026-12-04T19:09:13.709Z",
-    "updatedAt": "2026-12-04T19:09:13.709Z"
+    "updatedAt": "2026-12-06T14:29:28.712Z"
   },
   {
     "id": "L19",
@@ -516,5 +517,103 @@
     "seen": 1,
     "createdAt": "2026-12-06T00:25:50.302Z",
     "updatedAt": "2026-12-06T00:25:50.302Z"
+  },
+  {
+    "id": "L33",
+    "text": "A gate rule about package managers (manifests, lockfiles, workspaces) must check each tool's real behaviour before it blocks: Yarn 1 yarn.lock can stay unchanged, go.sum lives beside its own go.mod, a local go replace has no checksum, peerDependencies are not installed, a parent lockfile covers only workspace members. Block only on what the gate can read; flag the rest (job 20).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "deps",
+      "logic"
+    ],
+    "jobs": [
+      "20-block-a-dependency-added-without-a-lockf"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-06T03:20:15.355Z",
+    "updatedAt": "2026-12-06T03:20:15.355Z"
+  },
+  {
+    "id": "L34",
+    "text": "scanDiff reads untrusted paths, and test/core.test.mjs requires a 'a/'.repeat(50_000) path to scan in under 500 ms. Never build a string per parent directory or prefix of a diff path (quadratic); filter the tracked list once and compare directories with startsWith(ldir + '/'). Put that deep-path case in the spec's timing criterion (job 20).",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "perf"
+    ],
+    "jobs": [
+      "20-block-a-dependency-added-without-a-lockf"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-06T03:20:16.112Z",
+    "updatedAt": "2026-12-06T03:20:16.112Z"
+  },
+  {
+    "id": "L35",
+    "text": "Size a cap from timings against a test budget (the 500 ms elapsed checks in test/core.test.mjs) the way the test runs: every worst shape in one process after a warm pass (V8's steady state ran 2-3x slower than fresh processes) and 4 copies at once (node --test runs files in parallel). Pick the cap that keeps 3x headroom there (job 22: 96 steps left 1.2x).",
+    "agents": [
+      "design",
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "perf",
+      "logic"
+    ],
+    "jobs": [
+      "22-let-a-project-add-its-own-slop-rules-in"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-06T14:29:26.455Z",
+    "updatedAt": "2026-12-06T14:29:26.455Z"
+  },
+  {
+    "id": "L36",
+    "text": "When a spec bounds work on input a branch supplies (a pattern, glob or config entry), size every phase, compile included, by arithmetic on the input before doing the work; a counter that moves only on output stalls when a part emits nothing, e.g. nested (?:){999}. Bound any per-character cache by the alphabet: one line can hold 65,000 distinct code units (job 22).",
+    "agents": [
+      "design",
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "perf",
+      "logic"
+    ],
+    "jobs": [
+      "22-let-a-project-add-its-own-slop-rules-in"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-06T14:29:27.189Z",
+    "updatedAt": "2026-12-06T14:29:27.189Z"
+  },
+  {
+    "id": "L37",
+    "text": "Tool calls decode a backslash-u escape to its character when writing a file: job 22's spec meant the escape for A in AC4 and wrote a bare A, and grill's probe wrote a bare #. After writing one, grep the file for it; if it is gone, spell it in words ('backslash, u, 0041'), and in tests build it at runtime: String.fromCharCode(92) + 'u0041'.",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "22-let-a-project-add-its-own-slop-rules-in"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-06T14:29:35.901Z",
+    "updatedAt": "2026-12-06T14:29:35.901Z"
   }
 ]
