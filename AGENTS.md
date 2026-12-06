@@ -10,6 +10,7 @@ This repository is the factory itself: a Claude Code skill, a set of subagents, 
 - `AGENTS.md`: the same guidance as this file, for Copilot and other agents. Keep the two in step.
 - `factory/lib/core.mjs`: every decision the factory makes (the plan for each kind of job, routing, review outcomes, approval rules, the slop and secrets scan, which lessons apply). Pure functions, no I/O.
 - `factory/memory/lessons.json`: the factory's memory of its own mistakes. Changed only through `node factory/bin/job.mjs lesson`; `factory/LESSONS.md` is generated from it.
+- `factory/lib/linear-match.mjs`: the linear-time matcher for the regex subset a project writes in `slop.rules`. No imports; `core.mjs` uses it.
 - `factory/lib/env.mjs`, `factory/lib/checks.mjs`: git, GitHub, the filesystem and shell commands.
 - `factory/bin/job.mjs`: the job state machine and the only writer of `job.json`.
 - `factory/bin/collect.mjs`, `skills.mjs`, `guard.mjs`, `checks.mjs`, `factory/dashboard/`: the collector, the skills installer, the secret-blocking hook, the checks runner, the dashboard.

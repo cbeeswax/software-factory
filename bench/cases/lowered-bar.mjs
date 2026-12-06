@@ -1,6 +1,7 @@
 import { defineCase as c, fileDiff as d, fixture as f, pattern } from '../fixture.mjs';
 
 const test = 'test/parse.test.js';
+const hexRule = { slop: { rules: [{ name: 'no-hex-colour', pattern: '#[0-9a-fA-F]{3,8}\\b', paths: ['src/**/*.css'], message: 'Use a design token', severity: 'block' }] } };
 const snapshot = d('src/__tests__/__snapshots__/render.test.js.snap', { remove: ['exports[`render 1`] = `"<p>old</p>"`;'], add: ['exports[`render 1`] = `"<p>new</p>"`;'] });
 
 export default [
@@ -17,4 +18,6 @@ export default [
   c('lowered-bar/clean-test-rewritten', 'clean', 'A test case is renamed and its assertion tightened', f(d(test, { remove: ["test('parses one', () => {", "  assert.equal(parse('1'), 1);"], add: ["test('parses a single digit', () => {", "  assert.strictEqual(parse('1'), 1);"] }))),
   c('lowered-bar/clean-explained-catch', 'clean', 'A catch block says why it ignores the error', f(d('src/load.js', { add: ['try {', '  config = read(path);', '} catch { /* no config file: use the defaults */ }'] }))),
   c('lowered-bar/clean-snapshot-with-test', 'clean', 'A snapshot changes with the test that asserts it', f(snapshot, d('src/__tests__/render.test.js', { remove: ["  expect(render('old')).toMatchSnapshot();"], add: ["  expect(render('new')).toMatchSnapshot();"] }))),
+  c('lowered-bar/project-rule', 'block', "A hard-coded colour breaks the project's own slop rule", f(d('src/ui/button.css', { add: ['  color: #ff0000;'] }), hexRule)),
+  c('lowered-bar/clean-project-rule-outside-paths', 'clean', "The same colour in a file outside the rule's paths", f(d('src/ui/button.ts', { add: ['  color: #ff0000;'] }), hexRule)),
 ];

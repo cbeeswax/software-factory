@@ -10,7 +10,7 @@ import {
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
   changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput, renderFindings, isBlocking,
-  isDependencyManifest,
+  isDependencyManifest, jobOnlyFindings,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobs, loadConfig, readConfigAt, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
@@ -515,8 +515,7 @@ function runGate(job, file, title, { intro = '', base } = {}) {
   const branch = readConfigAt(wt);
   const own = jobRules(cfg, branch.cfg, resolveChecks(wt, cfg));
   const ownError = branch.error || own.error;
-  const key = (f) => `${f.rule}|${f.file}|${f.line}`;
-  const ownFindings = own.slop ? scanDiff(diff, nameStatus, { ...cfg, slop: own.slop }, deps).findings.filter((f) => !scan.findings.some((m) => key(m) === key(f))) : [];
+  const ownFindings = own.slop ? jobOnlyFindings(scan.findings, scanDiff(diff, nameStatus, { ...cfg, slop: own.slop }, deps).findings) : [];
   sections.push(...renderFindings({ main: scan.findings, job: ownFindings }));
 
   const dir = jobDir(job.id);
