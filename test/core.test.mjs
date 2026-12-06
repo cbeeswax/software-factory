@@ -3584,6 +3584,7 @@ test('jobRules takes any slop.rules list, and the Boundary probes rows of job 22
     ['severity block warn', { slop: { mode: 'warn', rules: [{ ...A, severity: 'block' }] } }], ['S3 missing', one()],
     ['S3 twice', `{"slop":{"rules":[{"name":"n","pattern":"#f","paths":["x/**"],"paths":["src/**/*.css"],"message":"m","severity":"flag"}]}}`],
     ['glob any', one({ paths: ['src/**/*.css'] })], ['glob elsewhere', one({ paths: ['lib/**/*.css'] })], ['glob deep', one({ paths: ['**/**/**/*.css'] }), { path: `${'a/'.repeat(50_000)}x.css` }],
+    ['beyond: name constructor', one({ name: 'constructor' })], ['beyond: slashes and flags read as literals', one({ pattern: '/#f/i' })], ['beyond: brace glob', one({ paths: ['src/**/*.{css,scss}'] })],
     ['glob star', one({ paths: ['*'] })], ['name2 any', both({ name: 'no-hex-css' })], ['pattern2 any', both({ name: 'b', pattern: 'color:' })],
     ['message2 any', both({ name: 'b', message: 'x' })], ['severity2 any', both({ name: 'b' })], ['severity2 block outside', both({ name: 'b', severity: 'block', paths: ['lib/**'] })],
   ];
@@ -3599,6 +3600,7 @@ test('jobRules takes any slop.rules list, and the Boundary probes rows of job 22
     ['message blank', one({ message: '  ' })], ['message absent', one({}, 'message')], ['severity block', one({ severity: 'block' })],
     ['severity unknown', one({ severity: 'warn' })], ['severity case', one({ severity: 'Block' })], ['severity absent', one({}, 'severity')],
     ['S3 stray', one({ paths: 'src/**/*.css' })], ['S3 empty', one({ paths: [] })], ['glob blank', one({ paths: [' '] })], ['glob number', one({ paths: [7] })],
+    ['beyond: lookbehind of two', one({ pattern: '(?<=ab)c' })], ['beyond: unicode escape', one({ pattern: '\\u0023' })], ['beyond: block on a prose path', one({ severity: 'block' }), { path: 'docs/colours.md' }],
     ['glob too long', one({ paths: ['a'.repeat(120)] })], ['name2 duplicate', both({})], ['severity2 block', both({ name: 'b', severity: 'block' })],
   ];
   for (const [probe, raw, opts] of pass) assert.equal(jobFails(raw, opts), false, probe);

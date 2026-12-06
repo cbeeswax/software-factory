@@ -839,14 +839,15 @@ export function compileSlopRules(rules) {
   if (rules.length > MAX_SLOP_RULES) return whole(`slop.rules has ${rules.length} entries; at most ${MAX_SLOP_RULES}`);
   const out = { rules: [], problems: [] };
   rules.forEach((entry, index) => {
-    let checked;
+    let [name, checked] = [null, null];
     try {
+      name = typeof entry?.name === 'string' ? entry.name : null;
       checked = slopRule(entry, rules.slice(0, index));
     } catch (err) {
       checked = { error: `could not be read: ${err?.message ?? err}` };
     }
     if (checked.rule) out.rules.push(checked.rule);
-    else out.problems.push({ index, name: typeof entry?.name === 'string' ? entry.name : null, error: checked.error });
+    else out.problems.push({ index, name, error: checked.error });
   });
   return out;
 }
