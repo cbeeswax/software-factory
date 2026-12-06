@@ -755,6 +755,14 @@ test('parseDiff reads files, line numbers and new-file status', () => {
   assert.deepEqual(f.added, [{ n: 1, text: 'one' }, { n: 2, text: 'two' }]);
 });
 
+test('parseDiff numbers context lines in the new file; a no-newline marker and an empty line are not context', () => {
+  const diff = ['diff --git a/a.txt b/a.txt', '--- a/a.txt', '+++ b/a.txt', '@@ -10,3 +10,4 @@', ' ten', '-old', '+new', '+more', ' twelve', '\\ No newline at end of file', ''].join('\n');
+  const [f] = parseDiff(diff);
+  assert.deepEqual(f.context, [{ n: 10, text: 'ten' }, { n: 13, text: 'twelve' }]);
+  assert.deepEqual(f.added, [{ n: 11, text: 'new' }, { n: 12, text: 'more' }]);
+  assert.deepEqual(f.removed, [{ n: 11, text: 'old' }]);
+});
+
 test('parseDiff is not fooled by added lines that look like headers', () => {
   const [f] = parseDiff(diffOf('a.md', ['++ not a header', '-- nor this']));
   assert.equal(f.added.length, 2);

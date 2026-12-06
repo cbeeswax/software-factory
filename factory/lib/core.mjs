@@ -810,8 +810,8 @@ export const SCAN_PATTERNS = Object.freeze([
 ]);
 
 /**
- * Splits a unified diff into per-file added and removed lines and hunk positions (a count left out of a hunk header
- * means 1). An added line's `n` is its new-file line, a removed line's `n` its old-file line; an `@@` line that does
+ * Splits a unified diff into per-file added, removed and context lines and hunk positions (a count left out of a hunk
+ * header means 1). An added or context line's `n` is its new-file line, a removed line's `n` its old-file line; an `@@` line that does
  * not match the header pattern starts both at 1. A file deleted outright (`+++ /dev/null`) is left out.
  */
 export function parseDiff(diff) {
@@ -824,7 +824,7 @@ export function parseDiff(diff) {
     if (line.startsWith('diff --git ')) { cur = null; inHeader = true; continue; }
     if (inHeader && line.startsWith('+++ ')) {
       const p = line.slice(4).trim();
-      cur = p === '/dev/null' ? null : { path: p.replace(/^b\//, ''), added: [], removed: [], isNew: false, hunks: [] };
+      cur = p === '/dev/null' ? null : { path: p.replace(/^b\//, ''), added: [], removed: [], context: [], isNew: false, hunks: [] };
       if (cur) files.push(cur);
       continue;
     }
@@ -842,7 +842,10 @@ export function parseDiff(diff) {
     }
     if (line.startsWith('+')) { cur.added.push({ n: newLine, text: line.slice(1) }); newLine++; }
     else if (line.startsWith('-')) { cur.removed.push({ n: oldLine, text: line.slice(1) }); oldLine++; }
-    else if (!line.startsWith('\\')) { newLine++; oldLine++; }
+    else if (!line.startsWith('\\')) {
+      if (line.startsWith(' ')) cur.context.push({ n: newLine, text: line.slice(1) });
+      newLine++; oldLine++;
+    }
   }
   return files;
 }
