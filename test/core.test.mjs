@@ -9,6 +9,7 @@ import {
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
   CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings, isBlocking, isFlag,
   checkSlopScopes, SCAN_PATTERNS, addedDependencies, isDependencyManifest, BUILTIN_RULES, MAX_SLOP_RULES, compileSlopRules, jobOnlyFindings,
+  STAGES, countsAsRunning, localSplitStatus, nextLocalId, planStarts,
 } from '../factory/lib/core.mjs';
 import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, HOSTILE_TAILS } from './hostile-inputs.mjs';
 
@@ -3605,4 +3606,112 @@ test('jobRules takes any slop.rules list, and the Boundary probes rows of job 22
   ];
   for (const [probe, raw, opts] of pass) assert.equal(jobFails(raw, opts), false, probe);
   for (const [probe, raw, opts] of hold) assert.equal(jobFails(raw, opts), true, probe);
+});
+
+// ---------------------------------------------------------------- local splits
+
+const BILLING = 'L6-billing';
+const ticket = (key, dependsOn = []) => ({ key, title: `Ticket ${key}`, body: 'b', dependsOn });
+const billing = (tickets = [ticket('api'), ticket('ui', ['api']), ticket('docs'), ticket('export', ['ui', 'docs'])]) => ({ id: BILLING, stage: 'split', tickets });
+const kid = (key, stage, extra = {}) => ({ id: `L9-${key}`, parent: BILLING, ticket: key, stage, createdAt: '2026-01-01T00:00:00.000Z', ...extra });
+const byKey = (status) => Object.fromEntries(status.tickets.map((t) => [t.key, t]));
+
+test('localSplitStatus: null for anything that is not a split with local tickets (AC1)', () => {
+  assert.equal(localSplitStatus({ ...billing(), stage: 'decompose' }, []), null);
+  assert.equal(localSplitStatus({ id: '8-c', stage: 'split', children: { a: 56, b: 57 } }, []), null);
+  assert.equal(localSplitStatus({ ...billing(), tickets: 'api,ui' }, []), null);
+});
+
+test('localSplitStatus: with no children, tickets without open dependencies are ready (AC2)', () => {
+  const s = localSplitStatus(billing(), []);
+  const t = byKey(s);
+  assert.deepEqual(['api', 'ui', 'docs', 'export'].map((k) => t[k].state), ['ready', 'waiting', 'ready', 'waiting']);
+  assert.deepEqual([t.ui.waitingOn, t.export.waitingOn, t.api.waitingOn], [['api'], ['ui', 'docs'], []]);
+  assert.deepEqual(s.ready, ['api', 'docs']);
+  assert.equal(s.open, true);
+  assert.equal(s.summary, '0 of 4 merged; 4 not started');
+  assert.ok(s.tickets.every((x) => x.child === null && x.droppedBecause === null));
+  assert.deepEqual(Object.keys(s.tickets[0]), ['key', 'title', 'state', 'child', 'waitingOn', 'droppedBecause']);
+});
+
+test('localSplitStatus: a child gives its ticket a state, and the summary names who is being waited on (AC3)', () => {
+  const s = localSplitStatus(billing(), [kid('api', 'merged'), { ...kid('ui', 'build'), id: 'L8-ui' }]);
+  const t = byKey(s);
+  // docs has not merged, so by the waitingOn rule export waits on it too; AC3's ['ui'] holds once docs merges.
+  assert.deepEqual([t.ui.state, t.ui.child, t.export.state, t.export.waitingOn], ['running', 'L8-ui', 'waiting', ['ui', 'docs']]);
+  assert.deepEqual(byKey(localSplitStatus(billing(), [kid('api', 'merged'), kid('docs', 'merged'), { ...kid('ui', 'build'), id: 'L8-ui' }])).export.waitingOn, ['ui']);
+  assert.equal(s.summary, '1 of 4 merged; waiting on L8-ui (build); 2 not started');
+  for (const stage of STAGES.filter((x) => !['merged', 'rejected', 'needs-human', 'split'].includes(x))) {
+    assert.equal(byKey(localSplitStatus(billing(), [kid('api', stage)])).api.state, 'running', stage);
+  }
+  const held = localSplitStatus(billing(), [kid('api', 'needs-human')]);
+  assert.equal(byKey(held).api.state, 'needs-human');
+  assert.match(held.summary, /waiting on L9-api \(needs-human\)/);
+  assert.equal(held.open, true);
+});
+
+test('localSplitStatus: a rejected ticket drops its dependents, and the split closes (AC4)', () => {
+  const s = localSplitStatus(billing(), [kid('api', 'rejected'), kid('docs', 'merged')]);
+  const t = byKey(s);
+  assert.deepEqual([t.ui.state, t.ui.droppedBecause, t.export.state, t.export.droppedBecause], ['dropped', 'api', 'dropped', 'ui']);
+  assert.deepEqual([s.ready, s.open], [[], false]);
+  assert.equal(s.summary, '1 of 4 merged; rejected: api; dropped: ui, export');
+  assert.equal(byKey(localSplitStatus(billing(), [kid('api', 'rejected'), kid('ui', 'build')])).ui.state, 'running', 'a ticket with a child takes the child state');
+});
+
+test('localSplitStatus: a nested split counts as running, merged or rejected, and a cycle does not loop (AC5)', () => {
+  const nested = (tickets, kids = []) => [kid('api', 'split', { id: 'L7-api', tickets }), ...kids.map(([key, stage]) => ({ id: `L10-${key}`, parent: 'L7-api', ticket: key, stage, createdAt: '2026-01-02T00:00:00.000Z' }))];
+  const open = localSplitStatus(billing(), nested([ticket('x'), ticket('y')], [['x', 'merged']]));
+  assert.equal(byKey(open).api.state, 'running');
+  assert.match(open.summary, /waiting on L7-api \(split\)/);
+  assert.equal(byKey(localSplitStatus(billing(), nested([ticket('x'), ticket('y')], [['x', 'merged'], ['y', 'merged']]))).api.state, 'merged');
+  assert.equal(byKey(localSplitStatus(billing(), nested([ticket('x'), ticket('y', ['x'])], [['x', 'rejected']]))).api.state, 'rejected');
+  assert.equal(byKey(localSplitStatus(billing(), nested([ticket('x'), ticket('y')], [['x', 'merged'], ['y', 'rejected']]))).api.state, 'rejected');
+  assert.equal(byKey(localSplitStatus(billing(), nested(undefined))).api.state, 'rejected');
+  const a = { ...billing([ticket('api')]), parent: 'L7-api', ticket: 'x', createdAt: '2026-01-01T00:00:00.000Z' };
+  const b = kid('api', 'split', { id: 'L7-api', tickets: [ticket('x')] });
+  assert.equal(byKey(localSplitStatus(a, [a, b])).api.state, 'running', 'the inner one reads running');
+});
+
+test('localSplitStatus: the latest claimant is the child, and stray claims change nothing (AC6)', () => {
+  const older = { ...kid('api', 'rejected'), id: 'L8-api' };
+  const newer = { ...kid('api', 'build'), id: 'L7-api', createdAt: '2026-02-01T00:00:00.000Z' };
+  assert.equal(byKey(localSplitStatus(billing(), [newer, older])).api.child, 'L7-api');
+  const tie = { ...older, id: 'L9-api', stage: 'build' };
+  assert.equal(byKey(localSplitStatus(billing(), [tie, older])).api.child, 'L9-api');
+  const stray = [kid('nope', 'build'), { ...kid('api', 'build'), parent: 'L5-other' }];
+  assert.deepEqual(localSplitStatus(billing(), stray), localSplitStatus(billing(), []));
+});
+
+test('localSplitStatus: an unknown or later dependency is not merged, and a key named constructor is safe (AC7)', () => {
+  assert.equal(byKey(localSplitStatus(billing([ticket('a', ['ghost']), ticket('b')]), [])).a.state, 'waiting');
+  assert.equal(byKey(localSplitStatus(billing([ticket('a', ['b']), ticket('b')]), [])).a.state, 'waiting');
+  const proto = billing([ticket('constructor'), ticket('ui', ['constructor'])]);
+  const t = byKey(localSplitStatus(proto, []));
+  assert.deepEqual([t.constructor.state, t.ui.state, t.ui.waitingOn], ['ready', 'waiting', ['constructor']]);
+  assert.equal(byKey(localSplitStatus(proto, [kid('constructor', 'merged')])).ui.state, 'ready');
+});
+
+test('nextLocalId: one past the highest L<n> among the job directories (AC8)', () => {
+  assert.equal(nextLocalId([], 'x'), 'L1-x');
+  assert.equal(nextLocalId(['L1-a', 'L5-b', '8-c', 'L5-b-r2'], 'x'), 'L6-x');
+  assert.equal(nextLocalId(['L05-a'], 'x'), 'L6-x');
+  assert.equal(nextLocalId(['l3-a', 'L7', 'L-a', 'La-b', '.L9-a', 'L99999999999999999999-a'], 'x'), 'L1-x');
+});
+
+test('countsAsRunning matches the running count hardcoded in the dashboard (AC9)', () => {
+  const notRunning = ['merged', 'rejected', 'split', 'needs-human'];
+  assert.match(readFileSync(new URL('../factory/dashboard/index.html', import.meta.url), 'utf8'), /\['merged', 'rejected', 'split', 'needs-human'\]\.includes\(j\.stage\)/);
+  for (const stage of STAGES) assert.equal(countsAsRunning({ stage }), !notRunning.includes(stage), stage);
+  assert.equal(countsAsRunning({ ...billing(), stage: 'split' }), false);
+});
+
+test('planStarts: ready tickets before issues, capped at the free slots (AC10)', () => {
+  const readyTickets = [{ parent: BILLING, key: 'api', title: 'A' }, { parent: BILLING, key: 'docs', title: 'D' }];
+  const pendingIssues = [{ number: 61, title: 'x' }, { number: 62, title: 'y' }];
+  const all = [{ parent: BILLING, key: 'api' }, { parent: BILLING, key: 'docs' }, { number: 61 }, { number: 62 }];
+  assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: 3 }), all.slice(0, 3));
+  assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: 0 }), []);
+  assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: -1 }), []);
+  assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: 10 }), all);
 });

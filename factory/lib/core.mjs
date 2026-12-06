@@ -2457,3 +2457,91 @@ export function validateTickets(tickets) {
   }
   return { problems: [], order };
 }
+
+// ---------------------------------------------------------------- local splits: a local job's tickets become local jobs
+
+/** A job that holds a slot: not finished and not waiting on a person. */
+export function countsAsRunning(job) {
+  return !TERMINAL.includes(job.stage) && job.stage !== 'needs-human';
+}
+
+/** The next local job id: one past the highest L<n> among the job directory names, so a deleted job's number is not reused. */
+export function nextLocalId(ids, slug) {
+  let max = 0;
+  for (const id of ids) {
+    const m = /^L(\d+)-/.exec(id);
+    const n = m ? Number(m[1]) : NaN;
+    if (Number.isSafeInteger(n) && n > max) max = n;
+  }
+  return `L${max + 1}-${slug}`;
+}
+
+/** What to start in the free slots: ready local tickets first, since they continue work already begun, then tracker issues. */
+export function planStarts({ readyTickets, pendingIssues, slots }) {
+  const starts = [...readyTickets.map(({ parent, key }) => ({ parent, key })), ...pendingIssues.map(({ number }) => ({ number }))];
+  return starts.slice(0, Math.max(0, slots));
+}
+
+const SETTLED_TICKET = ['merged', 'rejected', 'dropped'];
+
+/** The child that counts for a ticket: the latest claimant by createdAt, then by id, so a race that made two picks one. */
+function ticketChild(jobs, parentId, key) {
+  let child = null;
+  for (const j of jobs) {
+    if (j.parent !== parentId || j.ticket !== key) continue;
+    if (!child || j.createdAt > child.createdAt || (j.createdAt === child.createdAt && j.id > child.id)) child = j;
+  }
+  return child;
+}
+
+function childTicketState(child, jobs, visited) {
+  if (['merged', 'rejected', 'needs-human'].includes(child.stage)) return child.stage;
+  if (child.stage !== 'split') return 'running';
+  if (visited.has(child.id)) return 'running';
+  const s = localSplitStatus(child, jobs, visited);
+  if (!s) return 'rejected';
+  if (s.open) return 'running';
+  return s.tickets.every((t) => t.state === 'merged') ? 'merged' : 'rejected';
+}
+
+/**
+ * Where a local split stands, computed from its children every time; nothing is stored on the parent after the split.
+ * null unless the job is a split with local tickets. Ticket states live in a Map: a key such as "constructor" must
+ * never read an inherited member.
+ */
+export function localSplitStatus(parent, jobs, visited = new Set()) {
+  if (parent?.stage !== 'split' || !Array.isArray(parent.tickets)) return null;
+  visited.add(parent.id);
+  const states = new Map();
+  const tickets = parent.tickets.map(({ key, title, dependsOn = [] }) => {
+    const child = ticketChild(jobs, parent.id, key);
+    const t = { key, title, state: 'running', child: child ? child.id : null, waitingOn: [], droppedBecause: null, childStage: child?.stage };
+    if (child) t.state = childTicketState(child, jobs, visited);
+    else {
+      const gone = dependsOn.find((d) => ['rejected', 'dropped'].includes(states.get(d)));
+      if (gone !== undefined) Object.assign(t, { state: 'dropped', droppedBecause: gone });
+      else {
+        t.waitingOn = dependsOn.filter((d) => states.get(d) !== 'merged');
+        t.state = t.waitingOn.length ? 'waiting' : 'ready';
+      }
+    }
+    states.set(key, t.state);
+    return t;
+  });
+  const keysIn = (...wanted) => tickets.filter((t) => wanted.includes(t.state)).map((t) => t.key);
+  const waitingOn = tickets.filter((t) => ['running', 'needs-human'].includes(t.state)).map((t) => `${t.child} (${t.childStage})`);
+  const notStarted = keysIn('ready', 'waiting').length;
+  const parts = [
+    `${keysIn('merged').length} of ${tickets.length} merged`,
+    waitingOn.length ? `waiting on ${waitingOn.join(', ')}` : '',
+    notStarted ? `${notStarted} not started` : '',
+    keysIn('rejected').length ? `rejected: ${keysIn('rejected').join(', ')}` : '',
+    keysIn('dropped').length ? `dropped: ${keysIn('dropped').join(', ')}` : '',
+  ];
+  return {
+    tickets: tickets.map(({ childStage, ...t }) => t),
+    ready: keysIn('ready'),
+    open: tickets.some((t) => !SETTLED_TICKET.includes(t.state)),
+    summary: parts.filter(Boolean).join('; '),
+  };
+}
