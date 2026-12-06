@@ -8,7 +8,7 @@ import {
   ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
   CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings, isBlocking, isFlag,
-  checkSlopScopes, SCAN_PATTERNS,
+  checkSlopScopes, SCAN_PATTERNS, addedDependencies, isDependencyManifest,
 } from '../factory/lib/core.mjs';
 
 const cfg = DEFAULT_CONFIG;
@@ -1047,7 +1047,7 @@ test('the README gate paragraph and the DESIGN brake name the newer slop rules',
   for (const [path, start] of docs) {
     const line = readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').split(/\r?\n/).find((l) => l.startsWith(start));
     assert.ok(line, path);
-    for (const rule of ['coverage-exclusion', 'debugger-statement', 'merge-leftover-file']) assert.ok(line.includes(`\`${rule}\``), `${path}: ${rule}`);
+    for (const rule of ['coverage-exclusion', 'debugger-statement', 'merge-leftover-file', 'added-dependency', 'dependency-without-lockfile']) assert.ok(line.includes(`\`${rule}\``), `${path}: ${rule}`);
   }
 });
 
@@ -3180,4 +3180,231 @@ test('renderCheckOutput shows the trimmed output and names the full log', () => 
   for (const out of [null, undefined]) assert.equal(renderCheckOutput({ cmd: 'node --test', out }, 'x.log'), section([''], '0 lines'));
   const big = renderCheckOutput({ cmd: 'node --test', out: numbered(1000).join('\n') }, 'x.log');
   assert.ok(big.includes('\n… 880 lines left out …\n') && big.includes('Full output, 1000 lines'));
+});
+
+// Dependency manifests. hunkOf builds one file's diff from lines prefixed ' ', '+' or '-', starting at `start`.
+const hunkOf = (path, lines, start = 1) => {
+  const count = (skip) => lines.filter((l) => !l.startsWith(skip)).length;
+  return [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, `@@ -${start},${count('+')} +${start},${count('-')} @@`, ...lines].join('\n');
+};
+const depsOf = (path, lines, text) => addedDependencies(parseDiff(hunkOf(path, lines))[0], text);
+const depNames = (path, lines) => depsOf(path, lines).map((d) => d.name);
+const ruleFindings = (rule, ...args) => scanDiff(...args).findings.filter((f) => f.rule === rule);
+const lockRule = (diff, tracked, nameStatus = '', c = cfg) => ruleFindings('dependency-without-lockfile', diff, nameStatus, c, { tracked });
+const npmAdd = (path, ...names) => hunkOf(path, [' "dependencies": {', ...names.map((n) => `+    "${n}": "1.0.0",`), ' }']);
+const lockChange = (path) => hunkOf(path, ['+x']);
+
+test('npm: entries added under the four dependency headers are flagged, peerDependencies-only ones do not count', () => {
+  for (const header of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+    assert.deepEqual(depNames('package.json', [`  "${header}": {`, '+    "left-pad": "^1.3.0",', '+    "@scope/pkg": "1"', '  }']), ['left-pad', '@scope/pkg'], header);
+    assert.deepEqual(depNames('package.json', [`+  "${header}": {`, '+    "chalk": "5"', '+  }']), ['chalk'], header);
+  }
+  assert.deepEqual(depsOf('package.json', ['  "dependencies": {', '+    "a": "1",', '+    "a": "2"']), [{ name: 'a', line: 2, counts: true }]);
+  assert.deepEqual(depsOf('package.json', ['  "peerDependencies": {', '+    "react": "18"', '  }']), [{ name: 'react', line: 2, counts: false }]);
+  assert.deepEqual(depsOf('package.json', ['  "peerDependencies": {', '+    "react": "18"', '  },', '  "devDependencies": {', '+    "react": "18"', '  }']),
+    [{ name: 'react', line: 2, counts: true }]);
+  const scan = scanDiff(hunkOf('package.json', ['  "dependencies": {', '+    "left-pad": "1",', '+    "chalk": "5"']), '', cfg);
+  assert.deepEqual(scan.findings.map(({ rule, line, detail, severity, blocking }) => ({ rule, line, detail, severity, blocking })), [
+    { rule: 'added-dependency', line: 2, detail: 'left-pad', severity: 'flag', blocking: false },
+    { rule: 'added-dependency', line: 3, detail: 'chalk', severity: 'flag', blocking: false },
+  ]);
+  assert.equal(scan.blocking, false);
+});
+
+test('npm: other objects, one-line objects, entries after the section and header-less hunks are not reported', () => {
+  const file = ['{', '"name": "x",', '"version": "1.0.0",', '"scripts": {', '"test": "node --test"', '},', '"engines": {', '"node": ">=20"', '},',
+    '"overrides": {', '"a": "1"', '},', '"resolutions": {', '"b": "1"', '},', '"dependencies": { "c": "1" },', '"dependencies": {', '"d": "1"', '},', '"e": "1"', '}'];
+  assert.deepEqual(depNames('package.json', file.map((l) => `+${l}`)), ['d']);
+  assert.deepEqual(depNames('package.json', ['+    "left-pad": "^1.3.0",']), []);
+  assert.deepEqual(scanDiff(hunkOf('package.json', ['+    "left-pad": "^1.3.0",']), '', cfg, { tracked: ['package.json', 'package-lock.json'] }).findings, []);
+});
+
+test('a name on a removed line cancels the same name added: a bump, a move, another case, PEP 503 spelling', () => {
+  assert.deepEqual(depNames('package.json', ['  "dependencies": {', '-    "lodash": "^4.17.20",', '+    "lodash": "^4.17.21",', '  }']), []);
+  assert.deepEqual(depNames('package.json', ['  "devDependencies": {', '-    "x": "1"', '  },', '  "dependencies": {', '+    "x": "1"', '  }']), []);
+  assert.deepEqual(depNames('package.json', ['  "dependencies": {', '-    "Lodash": "1",', '+    "lodash": "1",']), []);
+  assert.deepEqual(depNames('requirements.txt', ['-Foo_Bar==1', '+foo.bar==2']), []);
+  assert.deepEqual(depNames('pyproject.toml', [' [tool.poetry.dependencies]', '-Foo_Bar = "1"', '+foo-bar = "2"']), []);
+});
+
+test('cargo: dependency tables and dotted keys are flagged; other tables, comments and quoted keys are not', () => {
+  for (const header of ['[dependencies]', '[dev-dependencies]', '[build-dependencies]', "[target.'cfg(unix)'.dependencies]", '[target.x86_64-pc-windows-msvc.dev-dependencies]']) {
+    assert.deepEqual(depNames('Cargo.toml', [` ${header}`, '+serde = "1"']), ['serde'], header);
+  }
+  assert.deepEqual(depNames('Cargo.toml', [' [dependencies]', '+serde.workspace = true']), ['serde']);
+  assert.deepEqual(depNames('Cargo.toml', ['+[dependencies.serde]', '+version = "1"']), ['serde']);
+  assert.deepEqual(depNames('Cargo.toml', [' [dependencies.serde]', '+version = "1"']), []);
+  for (const header of ['[package]', '[features]', '[workspace.dependencies]', '[patch.crates-io]', '[[bin]]']) {
+    assert.deepEqual(depNames('Cargo.toml', [` ${header}`, '+version = "1"']), [], header);
+  }
+  assert.deepEqual(depNames('Cargo.toml', [' [dependencies]', '+# serde = "1"', '+tokio = "1"', '+"quoted" = "1"']), ['tokio']);
+  assert.deepEqual(depNames('Cargo.toml', [' [dependencies]', '+a = "1"', '+[features]', '+b = []']), ['a']);
+});
+
+test('go: requires are flagged in any state and inside require blocks; other directives are not', () => {
+  assert.deepEqual(depNames('go.mod', ['+require github.com/a/b v1.2.3', '+require github.com/c/d v1.0.0 // indirect', ' require (', '+\tgithub.com/e/f v0.1.0', ' )']),
+    ['github.com/a/b', 'github.com/c/d', 'github.com/e/f']);
+  const never = ['module x', 'go 1.22', 'toolchain go1.22.1', 'replace a => b v1.0.0', 'replace (', '\tgithub.com/g/h v1.0.0 => github.com/i/h v1.0.1', ')',
+    'exclude github.com/j/k v1.0.0', '// require x v1.0.0', 'require (', ')', 'github.com/l/m v1.0.0'];
+  assert.deepEqual(depNames('go.mod', never.map((l) => `+${l}`)), []);
+  assert.deepEqual(depNames('go.mod', ['+\tgithub.com/n/o v1.0.0', ' )']), []);
+});
+
+test('go: a module replaced by a local path is flagged but does not count; other replaces leave it counting', () => {
+  const req = '+require example.com/x v1.0.0';
+  const countsWith = (...lines) => depsOf('go.mod', lines).map((d) => d.counts);
+  for (const replace of ['replace example.com/x => ../x', 'replace example.com/x v1.0.0 => ./x', 'replace example.com/x => /abs/x', 'replace Example.com/X => ../x']) {
+    assert.deepEqual(countsWith(req, `+${replace}`), [false], replace);
+    assert.deepEqual(countsWith(` ${replace}`, req), [false], replace);
+  }
+  assert.deepEqual(countsWith(req, '+replace (', '+\texample.com/x => ../x', '+)'), [false]);
+  for (const other of ['+replace example.com/x => github.com/fork/x v1.2.3', '+// replace example.com/x => ../x', '+replace example.com/y => ../y', '-replace example.com/x => ../x']) {
+    assert.deepEqual(countsWith(req, other), [true], other);
+  }
+});
+
+test('requirements: package lines are flagged, options and URLs are not, and the kind never blocks', () => {
+  const lines = ['requests', 'flask==2.31.0', 'Django[bcrypt]>=2', 'numpy  # pinned', 'name @ https://example.org/x.whl',
+    '', '# pandas', '-r other.txt', '--index-url https://x', '-e .', 'git+https://github.com/a/b', './local/pkg'].map((l) => `+${l}`);
+  for (const path of ['requirements.txt', 'requirements-dev.txt', 'docs/requirements.txt']) {
+    assert.deepEqual(depNames(path, lines), ['requests', 'flask', 'Django', 'numpy', 'name'], path);
+    assert.deepEqual(lockRule(hunkOf(path, lines), [path, 'poetry.lock', 'requirements.lock']), [], path);
+  }
+  assert.equal(isDependencyManifest('requirements/base.txt'), false);
+  assert.deepEqual(scanDiff(hunkOf('requirements/base.txt', lines), '', cfg).findings, []);
+});
+
+test('pyproject: project, optional and Poetry dependencies are flagged; python, build requires and one-line arrays are not', () => {
+  const file = ['[project]', 'name = "demo"', 'dependencies = [', '  "httpx>=0.27",', ']', '"after"', 'other = ["a"]', '[project.optional-dependencies]', 'test = [', '  "pytest",', ']',
+    '[tool.poetry.dependencies]', 'python = "^3.11"', 'rich = "^13"', '[tool.poetry.group.dev.dependencies]', 'ruff = "^0.4"', '[build-system]', 'requires = [', '  "setuptools",', ']'];
+  assert.deepEqual(depNames('pyproject.toml', file.map((l) => `+${l}`)), ['httpx', 'pytest', 'rich', 'ruff']);
+  assert.deepEqual(depNames('pyproject.toml', [' [project]', '+dependencies = ["a"]']), []);
+  const poetry = hunkOf('pyproject.toml', [' [tool.poetry.dependencies]', '+rich = "^13"']);
+  assert.deepEqual(lockRule(poetry, ['pyproject.toml', 'poetry.lock']).map((f) => f.severity), ['block']);
+});
+
+test('the full manifest text finds a header far above the hunk; a text that disagrees with the diff falls back', () => {
+  const body = ['{', '  "dependencies": {', ...Array.from({ length: 20 }, (_, i) => `    "dep${i}": "1.0.0",`), '    "chalk": "^5.0.0",', '    "zed": "1.0.0"', '  }', '}'];
+  const diff = hunkOf('package.json', ['     "dep18": "1.0.0",', '     "dep19": "1.0.0",', '+    "chalk": "^5.0.0",', '     "zed": "1.0.0"'], 21);
+  const added = (manifests) => ruleFindings('added-dependency', diff, '', cfg, { manifests }).map((f) => [f.detail, f.line]);
+  assert.deepEqual(added(undefined), []);
+  assert.deepEqual(added({ 'package.json': `${body.join('\n')}\n` }), [['chalk', 23]]);
+  assert.deepEqual(added({ 'package.json': `${body.join('\r\n')}\r\n` }), [['chalk', 23]]);
+  assert.deepEqual(added({ 'package.json': body.join('\n').replace('chalk', 'other') }), []);
+  for (const manifests of [{ 'package.json': null }, { 'package.json': 5 }, { 'package.json': {} }, 'x', 5, null]) assert.deepEqual(added(manifests), []);
+  const header = hunkOf('package.json', ['  "dependencies": {', '+    "a": "1"']);
+  const fallback = scanDiff(header, '', cfg).findings;
+  assert.deepEqual(scanDiff(header, '', cfg, { manifests: { 'package.json': 'nothing like it' } }).findings, fallback);
+  const both = [diff, diff.replaceAll('package.json', 'sub/package.json')].join('\n');
+  const manifests = Object.create(null);
+  manifests['package.json'] = body.join('\n');
+  assert.deepEqual(ruleFindings('added-dependency', both, '', cfg, { manifests }).map((f) => f.file), ['package.json']);
+  const cargo = ['[dependencies]', ...Array.from({ length: 20 }, (_, i) => `dep${i} = "1"`), 'serde = "1"'];
+  const cargoDiff = hunkOf('Cargo.toml', [' dep19 = "1"', '+serde = "1"'], 21);
+  assert.deepEqual(ruleFindings('added-dependency', cargoDiff, '', cfg).length, 0);
+  assert.deepEqual(ruleFindings('added-dependency', cargoDiff, '', cfg, { manifests: { 'Cargo.toml': cargo.join('\n') } }).map((f) => [f.detail, f.line]), [['serde', 22]]);
+});
+
+test('dependency-without-lockfile blocks a manifest whose own tracked lockfile is unchanged', () => {
+  const [f] = lockRule(npmAdd('package.json', 'left-pad', 'chalk'), ['package.json', 'package-lock.json']);
+  assert.deepEqual(f, { kind: 'slop', rule: 'dependency-without-lockfile', file: 'package.json', line: 2, detail: 'left-pad, chalk added; package-lock.json not changed', severity: 'block', blocking: true });
+  assert.equal(scanDiff(npmAdd('package.json', 'left-pad'), '', cfg, { tracked: ['package.json', 'package-lock.json'] }).blocking, true);
+  const tracked = ['package.json', 'package-lock.json'];
+  assert.deepEqual(lockRule([npmAdd('package.json', 'left-pad'), lockChange('package-lock.json')].join('\n'), tracked), []);
+  assert.deepEqual(lockRule(npmAdd('package.json', 'left-pad'), [...tracked, 'bun.lockb'], 'M\tpackage.json\nM\tbun.lockb'), []);
+  assert.deepEqual(lockRule(npmAdd('package.json', 'left-pad'), ['package.json']), []);
+  assert.deepEqual(lockRule(npmAdd('a/package.json', 'left-pad'), ['a/package.json', 'b/package-lock.json']), []);
+  assert.deepEqual(lockRule(hunkOf('package.json', ['  "dependencies": {', '-    "x": "1",', '+    "x": "2",']), tracked), []);
+  assert.deepEqual(lockRule(hunkOf('Cargo.toml', [' [dependencies]', '+serde = "1"']), ['Cargo.toml', 'Cargo.lock']).map((x) => [x.severity, x.detail]),
+    [['block', 'serde added; Cargo.lock not changed']]);
+  assert.deepEqual(lockRule(hunkOf('go.mod', ['+require github.com/a/b v1.2.3']), ['go.mod', 'go.sum']).map((x) => [x.severity, x.detail]),
+    [['block', 'github.com/a/b added; go.sum not changed']]);
+});
+
+test('dependency-without-lockfile: own-directory blocks, parent-directory flags, and what never fires it', () => {
+  const x = 'packages/x/package.json';
+  const goReq = (path, ...more) => hunkOf(path, ['+require example.com/x v1.0.0', ...more]);
+  const none = [];
+  const block = (detail) => [['block', detail]];
+  const flag = (lock) => [['flag', `left-pad added; ${lock} not changed (lockfile in a parent directory)`]];
+  const rows = [
+    [npmAdd(x, 'left-pad'), [x, 'packages/x/package-lock.json'], block('left-pad added; packages/x/package-lock.json not changed')],
+    [npmAdd(x, 'left-pad'), [x, 'package-lock.json'], flag('package-lock.json')],
+    [npmAdd(x, 'left-pad'), [x, 'pnpm-lock.yaml'], flag('pnpm-lock.yaml')],
+    [[npmAdd(x, 'left-pad'), lockChange('package-lock.json')].join('\n'), [x, 'packages/x/package-lock.json', 'package-lock.json'], none],
+    [[npmAdd(x, 'left-pad'), lockChange('packages/x/package-lock.json')].join('\n'), [x, 'packages/x/package-lock.json', 'package-lock.json'], none],
+    [npmAdd(x, 'left-pad'), [x, 'packages/xy/package-lock.json'], none],
+    [npmAdd('package.json', 'left-pad'), ['package.json', 'yarn.lock'], none],
+    [[npmAdd('package.json', 'left-pad'), lockChange('yarn.lock')].join('\n'), ['package.json', 'yarn.lock', 'package-lock.json'], none],
+    [npmAdd('package.json', 'left-pad'), ['package.json', 'yarn.lock', 'package-lock.json'], block('left-pad added; package-lock.json not changed')],
+    [npmAdd(x, 'left-pad'), [x, 'packages/x/yarn.lock', 'package-lock.json'], flag('package-lock.json')],
+    [hunkOf('package.json', ['  "peerDependencies": {', '+    "react": "18"']), ['package.json', 'package-lock.json'], none],
+    [hunkOf('package.json', ['  "peerDependencies": {', '+    "react": "18"', '  },', '  "devDependencies": {', '+    "react": "18"']), ['package.json', 'package-lock.json'],
+      block('react added; package-lock.json not changed')],
+    [hunkOf('package.json', ['  "peerDependencies": {', '+    "react": "18"', '  },', '  "dependencies": {', '+    "left-pad": "1"']), ['package.json', 'package-lock.json'],
+      block('left-pad added; package-lock.json not changed')],
+    [[goReq('tools/go.mod'), lockChange('go.sum')].join('\n'), ['tools/go.mod', 'go.sum', 'tools/go.sum'], block('example.com/x added; tools/go.sum not changed')],
+    [goReq('tools/go.mod'), ['tools/go.mod', 'go.sum'], none],
+    [goReq('go.mod', '+replace example.com/x => ../x'), ['go.mod', 'go.sum'], none],
+    [goReq('go.mod', '+replace example.com/x => github.com/fork/x v1.2.3'), ['go.mod', 'go.sum'], block('example.com/x added; go.sum not changed')],
+    [hunkOf('crates/a/Cargo.toml', [' [dependencies]', '+left-pad = "1"']), ['crates/a/Cargo.toml', 'Cargo.lock'], flag('Cargo.lock')],
+  ];
+  for (const [diff, tracked, expected] of rows) {
+    assert.deepEqual(lockRule(diff, tracked).map((f) => [f.severity, f.detail]), expected, `${tracked.join(', ')}`);
+  }
+  const peerFirst = lockRule(rows[12][0], rows[12][1]);
+  assert.equal(peerFirst[0].line, 5);
+  const parent = scanDiff(npmAdd(x, 'left-pad'), '', cfg, { tracked: [x, 'package-lock.json'] });
+  assert.equal(parent.blocking, false);
+  const flags = renderFindings({ main: parent.findings }).join('\n');
+  assert.ok(flags.includes('## Flags for reviewers') && flags.includes('`dependency-without-lockfile` in packages/x/package.json:2'), flags);
+  assert.ok(!flags.includes('## Slop and secrets scan'), flags);
+});
+
+test('scanDiff without a tracked list gives the dependency flags and never the lockfile rule', () => {
+  const diff = npmAdd('package.json', 'left-pad');
+  const expected = scanDiff(diff, '', cfg).findings;
+  assert.deepEqual(expected.map((f) => f.rule), ['added-dependency']);
+  for (const opts of [undefined, null, {}, { tracked: 'x' }, 5]) assert.deepEqual(scanDiff(diff, '', cfg, opts).findings, expected);
+});
+
+test('the dependency rules skip test, ignored and generated paths, and files that are not manifests', () => {
+  const tracked = (path) => [path, path.replace('package.json', 'package-lock.json')];
+  const c = mergeConfig(cfg, { slop: { ignorePaths: ['vendor/**'], generated: ['gen/**'] } });
+  for (const path of ['test/fixtures/package.json', 'vendor/package.json', 'gen/package.json', 'src/package.json.js', 'bench/cases/x.mjs', 'README.md']) {
+    const rules = scanDiff(npmAdd(path, 'left-pad'), '', c, { tracked: tracked(path) }).findings.map((f) => f.rule);
+    assert.ok(!rules.includes('added-dependency') && !rules.includes('dependency-without-lockfile'), `${path}: ${rules}`);
+  }
+});
+
+test('in warn mode the lockfile block does not block; the dependency flags never block', () => {
+  const warn = mergeConfig(cfg, { slop: { mode: 'warn' } });
+  const own = scanDiff(npmAdd('package.json', 'left-pad'), '', warn, { tracked: ['package.json', 'package-lock.json'] });
+  assert.deepEqual(own.findings.map((f) => [f.rule, f.severity, f.blocking]), [['added-dependency', 'flag', false], ['dependency-without-lockfile', 'block', false]]);
+  assert.equal(own.blocking, false);
+  for (const c of [cfg, warn]) {
+    const up = scanDiff(npmAdd('a/package.json', 'left-pad'), '', c, { tracked: ['a/package.json', 'package-lock.json'] });
+    assert.equal(up.findings.length, 2);
+    assert.ok(up.findings.every(isFlag));
+  }
+});
+
+test('the manifest regexes are in SCAN_PATTERNS, and the dependency rules scan hostile input in linear time', () => {
+  for (const name of ['NPM_SECTION', 'NPM_ENTRY', 'CARGO_TABLE', 'TOML_KEY', 'GO_REQUIRE', 'GO_LOCAL_REPLACE', 'REQUIREMENTS_FILE', 'REQUIREMENT', 'POETRY_TABLE', 'PY_ARRAY_ENTRY']) {
+    assert.ok(SCAN_PATTERNS.some((p) => p.name === name), name);
+  }
+  const tail = `${' '.repeat(100_000)}x`;
+  const tracked = [...Array.from({ length: 10_000 }, (_, i) => `src/m${i}/package-lock.json`), 'package-lock.json'];
+  const cases = [
+    ['package.json', ['  "dependencies": {', `+  "a"${tail}`, `+"${tail}`]],
+    ['Cargo.toml', [' [dependencies]', `+serde${tail}`, `+[${tail}`]],
+    ['go.mod', [' require (', `+replace${tail}`, `+require${tail}`, `+github.com/a/b${tail}`]],
+    ['requirements.txt', [' requests', `+requests${tail}`]],
+  ];
+  for (const [path, lines] of cases) assert.ok(elapsed(() => scanDiff(hunkOf(path, lines), '', cfg, { tracked })) < 500, path);
+  const deep = `${'a/'.repeat(50_000)}package.json`;
+  let found;
+  const diff = hunkOf(deep, ['+  "dependencies": {', '+    "left-pad": "1"']);
+  assert.ok(elapsed(() => { found = lockRule(diff, tracked); }) < 500, 'deep path');
+  assert.deepEqual(found.map((f) => [f.severity, f.detail]), [['flag', 'left-pad added; package-lock.json not changed (lockfile in a parent directory)']]);
 });
