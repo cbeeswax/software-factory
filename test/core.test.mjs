@@ -1048,7 +1048,7 @@ test('the README gate paragraph and the DESIGN brake name the newer slop rules',
   for (const [path, start] of docs) {
     const line = readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').split(/\r?\n/).find((l) => l.startsWith(start));
     assert.ok(line, path);
-    for (const rule of ['coverage-exclusion', 'debugger-statement', 'merge-leftover-file', 'added-dependency', 'dependency-without-lockfile']) assert.ok(line.includes(`\`${rule}\``), `${path}: ${rule}`);
+    for (const rule of ['coverage-exclusion', 'debugger-statement', 'merge-leftover-file', 'added-dependency', 'dependency-without-lockfile', 'invalid-slop-rule']) assert.ok(line.includes(`\`${rule}\``), `${path}: ${rule}`);
   }
 });
 
