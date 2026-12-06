@@ -445,25 +445,6 @@
     "updatedAt": "2026-12-05T12:10:24.979Z"
   },
   {
-    "id": "L28",
-    "text": "Every regex scanDiff in factory/lib/core.mjs runs on diff lines reads untrusted text. Never leave two quantifiers that can match the same character side by side, e.g. \\s*(?:\\(...\\))?\\s* (fold the trailing \\s* into the optional group) or (a+)+. In the spec's test plan, time scanDiff on the keyword plus 100,000 spaces and 'x' and assert under 500 ms (job 21).",
-    "agents": [
-      "spec",
-      "grill",
-      "builder"
-    ],
-    "types": [],
-    "surfaces": [
-      "logic"
-    ],
-    "jobs": [
-      "21-flag-weakened-tests-swallowed-errors-orp"
-    ],
-    "seen": 1,
-    "createdAt": "2026-12-05T14:25:46.615Z",
-    "updatedAt": "2026-12-05T14:25:46.615Z"
-  },
-  {
     "id": "L29",
     "text": "When a spec adds a slop rule in core.mjs that matches or counts code lines in a diff (assertions, thresholds, catches), state how it treats comment lines (//, #, /*, leading *), and keep #[ attributes as code. Commenting a line out is the plainest way to dodge a counting rule; list a commented-out positive and negative in the criteria (job 21).",
     "agents": [
@@ -480,5 +461,60 @@
     "seen": 1,
     "createdAt": "2026-12-05T14:25:47.363Z",
     "updatedAt": "2026-12-05T14:25:47.363Z"
+  },
+  {
+    "id": "L30",
+    "text": "Every regex scanDiff in factory/lib/core.mjs runs reads untrusted diff text: keep quantifiers that can match the same character apart (fold \\s*(?:...)?\\s* into the group; no (a+)+). The test 'every scan regex runs in linear time' in test/core.test.mjs times all of SCAN_PATTERNS; table rows join it by construction, a new standalone regex constant must be added to SCAN_PATTERNS.",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "18-block-more-suppression-pragmas-debugger"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-05T22:00:16.620Z",
+    "updatedAt": "2026-12-05T22:00:16.620Z"
+  },
+  {
+    "id": "L31",
+    "text": "A slop row in factory/lib/core.mjs that matches a name before ( or ! (dbg!(, debugger, expect() starts with the lookbehind (?<![\\w.$]), as ASSERTION, EMPTY_CATCH and CATCH_OPENER do, so a member call (this.dbg!(msg) in TypeScript) or a longer name does not fire. List a this.<name> member call among the spec's near misses (job 18).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "18-block-more-suppression-pragmas-debugger"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-05T22:00:17.359Z",
+    "updatedAt": "2026-12-05T22:00:17.359Z"
+  },
+  {
+    "id": "L32",
+    "text": "A slop row in factory/lib/core.mjs that matches a command-line flag (--no-verify, --force, --skip-*) must say which tool owns it: other tools share the spelling (cargo publish --no-verify skips a rebuild, not git hooks). Search the flag across common CLIs (cargo, npm, pip, curl, docker) and list each same-spelled use as a negative in the criteria (job 17).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "17-block-stubs-shipped-as-done-and-bypasses"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-06T00:25:50.302Z",
+    "updatedAt": "2026-12-06T00:25:50.302Z"
   }
 ]
