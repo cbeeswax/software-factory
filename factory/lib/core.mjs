@@ -1,5 +1,6 @@
 // Pure logic for the factory: no I/O, no git, no GitHub. Everything here is unit tested.
 import { createHash } from 'node:crypto';
+import { PatternError, compilePattern } from './linear-match.mjs';
 
 export const STAGES = ['intake', 'decompose', 'design', 'spec', 'grill', 'build', 'gate', 'review', 'approve', 'needs-human', 'merged', 'rejected', 'split'];
 export const TERMINAL = ['merged', 'rejected', 'split'];
@@ -122,6 +123,8 @@ export const DEFAULT_CONFIG = {
     ignorePaths: [],
     generated: ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', '**/*.lock', '**/*.snap', '**/dist/**', '**/*.min.*'],
     testPaths: ['**/*.test.*', '**/*.spec.*', '**/test/**', '**/tests/**', '**/__tests__/**', '**/test_*.py', '**/*_test.go', '**/*.test-d.*', '**/*.spec-d.*'],
+    // A project's own rules on added lines (compileSlopRules); patterns run on the linear matcher, never on V8's engine.
+    rules: [],
   },
   // Names that decide whether a job skips a human, a reviewer or a stage (lesson L10). A spec or diff naming one
   // needs Boundary probes. Hand-maintained: a new function or config key that decides a skip must be added here.
@@ -224,6 +227,8 @@ const isPlain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 function slopValue(key, v) {
   if (key === 'mode') return v === 'fail' || v === 'warn';
   if (key === 'maxDiffLines' || key === 'maxNewFileLines') return Number.isSafeInteger(v) && v >= 0;
+  // Each entry is checked by compileSlopRules in the branch's own scan, so a bad one is a blocking finding there.
+  if (key === 'rules') return Array.isArray(v);
   return Array.isArray(v) && v.every((x) => typeof x === 'string');
 }
 
@@ -262,6 +267,12 @@ export function combineRuleSets({ main, job }) {
   const fails = (set) => Boolean(set) && (Boolean(set.scanBlocking) || set.checksPass === false || Boolean(set.error));
   const failed = [['main', main], ['job', job]].filter(([, set]) => fails(set)).map(([name]) => name);
   return { pass: failed.length === 0, failed };
+}
+
+/** The job's own findings that main's scan did not already report: whole-finding equality, `own`'s order kept. */
+export function jobOnlyFindings(main, own) {
+  const reported = new Set(main.map((f) => JSON.stringify(f)));
+  return own.filter((f) => !reported.has(JSON.stringify(f)));
 }
 
 /** Which reviewers a job gets, and on which model. Decided once, at intake, from risk and surfaces. */
@@ -773,6 +784,73 @@ const SUPPRESSION_RULES = [
 ];
 checkSlopScopes(SUPPRESSION_RULES);
 
+/** Every rule name scanDiff can emit, and `threshold-lowered`, kept for a built-in flag (#22). slop.rules may not reuse one. */
+export const BUILTIN_RULES = Object.freeze([...new Set([...SECRET_RULES, ...SUPPRESSION_RULES].map(([name]) => name)),
+  'oversized-new-file', 'test-cases-removed', 'assertions-removed', 'swallowed-error', 'snapshot-without-test', 'added-dependency',
+  'dependency-without-lockfile', 'deleted-test-file', 'merge-leftover-file', 'diff-too-large', 'threshold-lowered', 'invalid-slop-rule']);
+export const MAX_SLOP_RULES = 50;
+const RULE_KEYS = ['name', 'pattern', 'paths', 'message', 'severity'];
+const RULE_NAME = /^[a-z][a-z0-9-]{0,63}$/;
+const nonBlank = (x) => typeof x === 'string' && x.trim() !== '';
+
+// A compiled pattern, or the PatternError that refused it. Any other error is a bug and propagates.
+function attempt(source) {
+  try {
+    return compilePattern(source);
+  } catch (err) {
+    if (err instanceof PatternError) return err;
+    throw err;
+  }
+}
+
+/** One slop.rules entry as `{ rule }`, or `{ error }` for the first check it fails. `earlier` holds the entries before it. */
+function slopRule(entry, earlier) {
+  const fail = (error) => ({ error });
+  if (!isPlain(entry)) return fail('must be an object');
+  const unknown = Object.keys(entry).find((k) => !RULE_KEYS.includes(k));
+  if (unknown !== undefined) return fail(`unknown key ${JSON.stringify(unknown)}`);
+  const { name, pattern, paths, message, severity } = entry;
+  if (typeof name !== 'string' || !RULE_NAME.test(name)) return fail(`name must match ${RULE_NAME.source}`);
+  if (BUILTIN_RULES.includes(name)) return fail(`name ${JSON.stringify(name)} is a built-in rule`);
+  const j = earlier.findIndex((e) => isPlain(e) && e.name === name);
+  if (j >= 0) return fail(`name ${JSON.stringify(name)} is also used by slop.rules[${j}]`);
+  if (!SEVERITIES.includes(severity)) return fail('severity must be "block" or "flag"');
+  if (!nonBlank(message)) return fail('message must be a non-blank string');
+  if (paths !== undefined && !(Array.isArray(paths) && paths.length && paths.every(nonBlank))) return fail('paths must be a non-empty list of non-blank strings');
+  if (typeof pattern !== 'string' || !pattern) return fail('pattern must be a non-empty string');
+  const matcher = attempt(pattern);
+  if (matcher instanceof PatternError) return fail(`pattern: ${matcher.message}`);
+  if (matcher.test('')) return fail('pattern matches an empty line, so it would fire on every line');
+  const globs = [];
+  for (const [k, glob] of (paths ?? []).entries()) {
+    const g = attempt(globToRegExp(glob).source);
+    if (g instanceof PatternError) return fail(`paths[${k}]: ${g.message}`);
+    globs.push(g);
+  }
+  const admits = (path) => !globs.length || globs.some((g) => g.test(path.replace(/\\/g, '/')));
+  return { rule: { name, severity, message, test: matcher.test, admits } };
+}
+
+/** Config slop rules ready to run, and one problem per entry the gate refuses. Pure; never throws. */
+export function compileSlopRules(rules) {
+  const whole = (error) => ({ rules: [], problems: [{ index: null, name: null, error }] });
+  if (rules === undefined) return { rules: [], problems: [] };
+  if (!Array.isArray(rules)) return whole('slop.rules must be a list');
+  if (rules.length > MAX_SLOP_RULES) return whole(`slop.rules has ${rules.length} entries; at most ${MAX_SLOP_RULES}`);
+  const out = { rules: [], problems: [] };
+  rules.forEach((entry, index) => {
+    let checked;
+    try {
+      checked = slopRule(entry, rules.slice(0, index));
+    } catch (err) {
+      checked = { error: `could not be read: ${err?.message ?? err}` };
+    }
+    if (checked.rule) out.rules.push(checked.rule);
+    else out.problems.push({ index, name: typeof entry?.name === 'string' ? entry.name : null, error: checked.error });
+  });
+  return out;
+}
+
 // Flags: ways of lowering the bar too noisy to fail a build on. Each pattern tests one line's text.
 // A test case opens (JS, Python, Go, Rust); an assertion is made; a line is a comment (`#[` is a Rust attribute).
 const TEST_CASE_OPENER = /^\s*(?:(?:it|test)\(|(?:async\s+)?def\s+test_\w*\s*\(|func\s+Test\w*\s*\(|#\[(?:tokio::)?test\b)/;
@@ -1074,11 +1152,17 @@ function unlockedDependencies(kept, files, nameStatus, tracked, s) {
  * Every finding has `severity` 'block' or 'flag'. Secrets are always blocks that block; slop is
  * built by slopFinding. `blocking` is true when the gate must fail, so a scan of flags only is never blocking.
  * `opts.tracked` (the tracked paths) and `opts.manifests` ({ path: gated text } of changed manifests) feed the
- * dependency rules; without `tracked` the lockfile rule is silent.
+ * dependency rules; without `tracked` the lockfile rule is silent. `slop.rules` adds a project's own rules: each runs
+ * on the added lines of the files it admits, and each entry it refuses is a blocking `invalid-slop-rule`, listed first.
  */
 export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG, opts = {}) {
   const s = cfg.slop;
-  const findings = [];
+  const project = compileSlopRules(s.rules);
+  // A refused entry blocks in every mode: a rule that silently does nothing is worse than a red gate.
+  const findings = project.problems.map(({ index, name, error }) => {
+    const where = index === null ? 'slop.rules' : `slop.rules[${index}]${name === null ? '' : ` (${JSON.stringify(name).slice(0, 66)})`}`;
+    return slopFinding({ rule: 'invalid-slop-rule', detail: `${where}: ${error}` }, 'fail');
+  });
   const files = parseDiff(diff);
   const manifests = ownValue(opts, 'manifests');
   const kept = [];
@@ -1102,6 +1186,11 @@ export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG, opts = {})
         if (!admits[scope] || (comment && !SCOPES[scope].comments)) continue;
         if (re.test(l.text)) { findings.push(slopFinding({ rule, file: f.path, line: l.n, severity }, s.mode)); break; }
       }
+    }
+    // A project's rules read every added line of the files they admit: comments, tests and prose included.
+    const mine = project.rules.filter((r) => r.admits(path));
+    for (const l of mine.length ? f.added : []) {
+      for (const r of mine) if (r.test(l.text)) findings.push(slopFinding({ rule: r.name, file: f.path, line: l.n, detail: r.message, severity: r.severity }, s.mode));
     }
     if (f.isNew && f.added.length > s.maxNewFileLines && !matchesAny(f.path, s.testPaths)) {
       findings.push(slopFinding({ rule: 'oversized-new-file', file: f.path, detail: `${f.added.length} lines (limit ${s.maxNewFileLines})` }, s.mode));

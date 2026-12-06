@@ -41,7 +41,7 @@ test('the matcher agrees with new RegExp on 3,000 random strings per pattern', (
 });
 
 test('every one-character atom classifies all 65,536 code units as V8 does', () => {
-  const atoms = new Set(['\\w']);
+  const atoms = new Set(['\\w', '[^￿]', '[!-é]']);
   for (const p of [...PATTERNS, CLASS_SHAPE]) for (const [atom] of p.matchAll(/\[\^?(?:\\.|[^\]\\])+\]|\\[^bB]|[^\\()|?*+{}^$[\]\d,]/g)) atoms.add(atom);
   assert.ok(atoms.size >= 60, `${atoms.size} atoms`);
   for (const atom of atoms) {
