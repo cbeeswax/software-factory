@@ -2,7 +2,7 @@
 // The deterministic spine of the factory, and the ONLY writer of factory/jobs/<id>/job.json.
 // Agents never edit job state. They do their work, then the orchestrator calls a command here,
 // and this script decides what stage the job is in and what happens next.
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -10,10 +10,10 @@ import {
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
   changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput, renderFindings, isBlocking,
-  isDependencyManifest, jobOnlyFindings,
+  isDependencyManifest, jobOnlyFindings, countsAsRunning, localSplitStatus, nextLocalId, planStarts,
 } from '../lib/core.mjs';
 import {
-  GH_ENABLED, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobs, loadConfig, readConfigAt, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
+  GH_ENABLED, JOBS_DIR, ROOT, gh, ghTry, git, gitRaw, gitTry, jobDir, jobFiles, listJobIds, listJobs, loadConfig, readConfigAt, loadJob, loadLessons, saveJob, saveLessons, sh, writeJobFile,
 } from '../lib/env.mjs';
 import { detectSetup, resolveChecks, runChecks, tail } from '../lib/checks.mjs';
 
@@ -158,9 +158,15 @@ function nextHint(job) {
       return `NEXT: delegate to agent "factory-approver" (model ${cfg.models.approver}). ${ctx}\n      then: ${SELF} approve ${job.id} --decision <merge|escalate> --reason "<one line>"`;
     case 'needs-human':
       return `WAITING ON HUMAN (${job.waitingFor || 'guidance'}): ${job.blockedReason || 'no reason recorded'}\n      human says go:      ${SELF} approve-human ${job.id}\n      human wants changes: ${SELF} feedback ${job.id} "<what they said>"\n      human says drop it:  ${SELF} reject ${job.id} --reason "<why>"`;
-    default:
-      if (job.learn === 'pending') return `DONE: job is ${job.stage}, and ${job.mistakes.length ? `it made ${job.mistakes.length} mistake(s) along the way` : 'it was picked for a routine retro'}.\n      NEXT: delegate to agent "factory-retro" (model ${cfg.models.approver}). ${ctx}\n      then: ${SELF} learned ${job.id}`;
-      return `DONE: job is ${job.stage}.`;
+    default: {
+      const retro = job.learn === 'pending' ? `DONE: job is ${job.stage}, and ${job.mistakes.length ? `it made ${job.mistakes.length} mistake(s) along the way` : 'it was picked for a routine retro'}.\n      NEXT: delegate to agent "factory-retro" (model ${cfg.models.approver}). ${ctx}\n      then: ${SELF} learned ${job.id}` : null;
+      // Only a local split parent reads every job, to say how far its children got.
+      const local = job.stage === 'split' && Array.isArray(job.tickets) ? localSplitStatus(job, listJobs()) : null;
+      if (!local) return retro || `DONE: job is ${job.stage}.`;
+      const n = job.tickets.length;
+      const line = local.open ? `TRACKING: split into ${n} local jobs. ${local.summary}. Children start through queue.` : `DONE: split into ${n} local jobs, all settled: ${local.summary}.`;
+      return retro ? `${retro}\n${line}` : line;
+    }
   }
 }
 
@@ -216,7 +222,20 @@ commands.queue = () => {
   if (GH_ENABLED) for (const j of jobs.filter((x) => x.stage === 'needs-human' && x.issue)) { const t = readTracker(j); if (t) fromTracker.push(t); }
   jobs = listJobs();
   const active = jobs.filter((j) => !TERMINAL.includes(j.stage));
-  const running = active.filter((j) => j.stage !== 'needs-human');
+  const running = jobs.filter(countsAsRunning);
+  // Local splits work with GitHub off: their tickets become local jobs once every dependency merged.
+  const pendingTickets = [];
+  const localBlocked = [];
+  const tracking = [];
+  for (const p of jobs) {
+    const s = localSplitStatus(p, jobs);
+    if (!s?.open) continue;
+    tracking.push({ id: p.id, title: p.title, summary: s.summary });
+    for (const t of s.tickets) {
+      if (t.state === 'ready') pendingTickets.push({ parent: p.id, key: t.key, title: t.title });
+      if (t.state === 'waiting') localBlocked.push({ parent: p.id, key: t.key, title: t.title, waitingOn: t.waitingOn });
+    }
+  }
   let pending = [];
   const blocked = [];
   const claimedElsewhere = [];
@@ -261,32 +280,76 @@ commands.queue = () => {
     toLearn: jobs.filter((j) => j.learn === 'pending').map((j) => ({ id: j.id, mistakes: j.mistakes.length, next: nextHint(j) })),
     needsHuman: active.filter((j) => j.stage === 'needs-human').map((j) => ({ id: j.id, title: j.title, reason: j.blockedReason })),
     pendingIssues: pending,
-    ...(blocked.length ? { blockedByDependencies: blocked } : {}),
+    ...(pendingTickets.length ? { pendingTickets } : {}),
+    ...(blocked.length || localBlocked.length ? { blockedByDependencies: [...blocked, ...localBlocked] } : {}),
+    ...(tracking.length ? { tracking } : {}),
     ...(claimedElsewhere.length ? { claimedElsewhere, claimedElsewhereNote: `These carry the "${LABEL_RUNNING}" label but have no job here. Another factory is working on them; if none is, remove the label to release them.` } : {}),
     ...(fromTracker.length ? { fromTracker } : {}),
-    startNow: pending.slice(0, slots).map((i) => `${SELF} create ${i.number}`),
+    startNow: planStarts({ readyTickets: pendingTickets, pendingIssues: pending, slots }).map((st) => (st.number === undefined ? `${SELF} create --parent ${st.parent} --ticket ${st.key}` : `${SELF} create ${st.number}`)),
     ...(warning ? { warning } : {}),
   }, null, 2));
 };
 
+const CREATE_USAGE = 'Usage: create <issue-number>  |  create --title "..." [--body "..."]  |  create --parent <job> --ticket <key>';
+
 commands.create = ({ _, flags }) => {
+  if (flags.parent !== undefined || flags.ticket !== undefined) return createTicketJob({ _, flags });
   let issue = null;
   let title = flags.title;
   let body = flags.body || '';
   let url = null;
   if (_[0]) {
     issue = Number(String(_[0]).replace(/^#/, ''));
-    if (!Number.isInteger(issue)) fail('Usage: create <issue-number>  |  create --title "..." [--body "..."]');
+    if (!Number.isInteger(issue)) fail(CREATE_USAGE);
     const existing = listJobs().find((j) => j.issue === issue && !TERMINAL.includes(j.stage));
     if (existing) return report(existing, `Job already exists for issue #${issue}.`);
     const data = JSON.parse(gh(['issue', 'view', String(issue), '--json', 'number,title,body,url']));
     ({ title, body, url } = data);
   }
-  if (!title || title === true) fail('Usage: create <issue-number>  |  create --title "..." [--body "..."]');
+  if (!title || title === true) fail(CREATE_USAGE);
+  startJob({ issue, url, title, issueText: `# ${title}\n\n${url ? `${url}\n\n` : ''}${body || '(no description)'}`, setup: !flags['no-setup'] });
+};
 
-  const idBase = issue ? `${issue}-${slugify(title)}` : `L${listJobs().filter((j) => !j.issue).length + 1}-${slugify(title)}`;
+/** create --parent <job> --ticket <key>: starts the local job for one ticket of a local split, once its dependencies merged. */
+function createTicketJob({ _, flags }) {
+  const { parent: ref, ticket: key } = flags;
+  if (_.length || typeof ref !== 'string' || typeof key !== 'string') fail(CREATE_USAGE);
+  const parent = loadJob(ref);
+  const jobs = listJobs();
+  const status = localSplitStatus(parent, jobs);
+  if (!status) fail(`Job ${parent.id} is not split into local tickets.`);
+  const byKey = new Map(status.tickets.map((t) => [t.key, t]));
+  const t = byKey.get(key);
+  if (!t) fail(`Job ${parent.id} has no ticket "${key}". Its tickets: ${status.tickets.map((x) => x.key).join(', ')}.`);
+  if (t.child) {
+    const child = jobs.find((j) => j.id === t.child);
+    const retry = child.stage === 'rejected' ? ' A rejected ticket is not retried; start a new job with create --title if it is still wanted.' : '';
+    return say(`Job already exists for ticket "${key}": ${child.id} (stage ${child.stage}).${retry}\n${nextHint(child)}`);
+  }
+  if (t.state === 'waiting') {
+    const deps = t.waitingOn.map((d) => { const dep = byKey.get(d); return dep?.child ? `${d} (${dep.child}, ${jobs.find((j) => j.id === dep.child).stage})` : `${d} (not started)`; });
+    fail(`Ticket "${key}" cannot start yet: it waits on ${deps.join(', ')}.`);
+  }
+  if (t.state === 'dropped') fail(`Ticket "${key}" will not start: it depends on "${t.droppedBecause}", which was ${byKey.get(t.droppedBecause).state}.`);
+  const { body, dependsOn } = parent.tickets.find((x) => x.key === key);
+  startJob({
+    issue: null, url: null, title: t.title, setup: !flags['no-setup'],
+    issueText: `# ${t.title}\n\n${body}\n\n---\nPart of job ${parent.id} (${parent.title}), ticket "${key}".`,
+    extra: { parent: parent.id, ticket: key, dependsOn: dependsOn.map((d) => byKey.get(d).child) },
+  });
+}
+
+/** Claims the job's directory, cuts its worktree, and saves it in intake before setup runs. */
+function startJob({ issue, url, title, issueText, setup, extra = {} }) {
+  const idBase = issue ? `${issue}-${slugify(title)}` : nextLocalId(listJobIds(), slugify(title));
   let id = idBase;
   for (let n = 2; existsSync(jobDir(id)); n++) id = `${idBase}-r${n}`;
+  // The directory is the claim: two creates that picked the same id cannot both write it.
+  mkdirSync(JOBS_DIR, { recursive: true });
+  let claimError = null;
+  try { mkdirSync(jobDir(id)); } catch (e) { claimError = typeof e.code === 'string' && e.code ? e.code : 'unknown'; }
+  if (claimError === 'EEXIST') fail(`Job ${id} is being created by another command. Run queue again.`);
+  if (claimError) fail(`Could not claim the job directory for ${id}: ${claimError}`);
   const base = baseBranch();
   // baseRef is the ref the job will merge into: origin/<base> for a job that gets a pull request, the local base otherwise.
   const remote = issue && GH_ENABLED && hasOrigin();
@@ -296,26 +359,30 @@ commands.create = ({ _, flags }) => {
   const worktree = resolve(ROOT, cfg.worktreeDir, id);
   mkdirSync(resolve(ROOT, cfg.worktreeDir), { recursive: true });
   const wt = gitTry(['worktree', 'add', '-b', branch, worktree, baseRef]);
-  if (!wt.ok) fail(`Could not create worktree: ${wt.err}`);
+  if (!wt.ok) {
+    try { rmdirSync(jobDir(id)); } catch { /* the claim is best-effort cleanup; the worktree error is what matters */ }
+    fail(`Could not create worktree: ${wt.err}`);
+  }
 
   const now = new Date().toISOString();
   const job = {
     id, issue, url, title, source: issue ? 'issue' : 'local', branch, base, baseRef, worktree,
     stage: 'intake', prevStage: null, waitingFor: null, round: 1, specRound: 1, risk: null, pain: null, surfaces: [], reviewers: [],
     type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], usage: [], pr: null, createdAt: now, updatedAt: now,
-    history: [{ stage: 'intake', at: now }],
+    history: [{ stage: 'intake', at: now }], ...extra,
   };
-  writeJobFile(job, 'issue.md', `# ${title}\n\n${url ? `${url}\n\n` : ''}${body || '(no description)'}`);
+  writeJobFile(job, 'issue.md', issueText);
+  saveJob(job);
 
-  if (!flags['no-setup']) {
-    const setup = cfg.setup === null ? detectSetup(worktree) : cfg.setup;
-    const failed = setup.map((cmd) => ({ cmd, ...sh(cmd, worktree) })).filter((r) => r.code !== 0);
+  if (setup) {
+    const cmds = cfg.setup === null ? detectSetup(worktree) : cfg.setup;
+    const failed = cmds.map((cmd) => ({ cmd, ...sh(cmd, worktree) })).filter((r) => r.code !== 0);
     if (failed.length) writeJobFile(job, 'setup-failed.md', failed.map((f) => `## \`${f.cmd}\` exited ${f.code}\n\n\`\`\`\n${tail(f.out, 60)}\n\`\`\``).join('\n\n'));
   }
   label(job, [LABEL_RUNNING]);
   comment(job, `picked up. Starting intake. To answer the factory while it waits on you, comment here starting with \`${cfg.tracker.commandPrefix}\`: \`${cfg.tracker.commandPrefix} approve\`, \`${cfg.tracker.commandPrefix} reject <why>\`, or \`${cfg.tracker.commandPrefix} <your answer or feedback>\`.`);
   report(job, `Created job ${id} on branch ${branch}.`);
-};
+}
 
 commands.intake = ({ _, flags }) => {
   const job = loadJob(_[0]);
@@ -362,7 +429,15 @@ commands.split = ({ _ }) => {
   try { tickets = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { fail(`tickets.json is not valid JSON: ${e.message}`); }
   const { problems, order } = validateTickets(tickets);
   if (problems.length) fail(`tickets.json needs fixing:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
-  if (!job.issue || !GH_ENABLED) fail(`Splitting creates tickets in the ticket tracker, and this job has none to hang them from. Run: ${SELF} block ${job.id} --reason "Too big for one job; file it as a GitHub issue so it can be split."`);
+  if (!job.issue || !GH_ENABLED) {
+    // A tracker split that a gh failure interrupted already filed issues: finishing it locally would build them twice.
+    const filed = Object.values(job.children || {});
+    if (filed.length) fail(`Job ${job.id} already filed tickets on the tracker (${filed.map((n) => `#${n}`).join(', ')}); finish the split with GitHub on.`);
+    job.tickets = order.map((key) => { const { title, body, dependsOn } = tickets.find((x) => x.key === key); return { key, title, body, dependsOn }; });
+    transition(job, 'split', `split into ${order.length} local tickets`);
+    cleanupWorktree(job);
+    return report(job, `Split into ${order.length} local tickets. They start through queue.`);
+  }
   // Created in dependency order, and remembered as we go so a retry never files a ticket twice.
   job.children = job.children || {};
   for (const key of order) {
@@ -1239,8 +1314,9 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
 
   queue                                   What is running, what is waiting, what to start
   create <issue#> | --title "..."         Start a job from a GitHub issue, or a local job
+  create --parent <job> --ticket <key>    Start the local job for one ticket of a local split (queue offers these)
   intake <job> --decision --type --risk --pain --surfaces --reason
-  split <job>                             File the tickets a decompose run proposed, in dependency order
+  split <job>                             File the tickets a decompose run proposed, in dependency order; a local job's become local tickets
   design-done <job>                       Design is written
   spec-done <job>                         Spec is written; it goes to the spec check
   grill <job> --result <clear|revise|ask> Record the spec check (may stop for answers or plan review)

@@ -468,6 +468,7 @@ test('gate: a dirty worktree, or a branch with nothing built, is never merged in
 
 // The host, played by a Node script job.mjs runs in place of gh (FACTORY_GH): it logs every call and stdin body,
 // answers `pr view` from a state file over the bare origin's branch tip, and merges, queues or refuses as the state says.
+// `issue create` files issues numbered from 101, and refuses once `create.failAfter` of them were filed.
 function hostStub() {
   const fs = require('fs');
   const { FACTORY_GH_STATE: file, FACTORY_GH_ORIGIN: origin } = process.env;
@@ -477,6 +478,12 @@ function hostStub() {
   const tip = require('child_process').execFileSync('git', ['for-each-ref', '--format=%(objectname)', 'refs/heads/factory/'], { cwd: origin, encoding: 'utf8' }).trim();
   const call = args.slice(0, 2).join(' ');
   if (call === 'issue view') console.log(JSON.stringify({ number: 7, title: 'Add a', body: '', url: 'https://example.invalid/o/r/issues/7' }));
+  if (call === 'issue create') {
+    const created = st.created ?? 100;
+    if (st.create?.failAfter !== undefined && created - 100 >= st.create.failAfter) { process.stderr.write('refused'); process.exit(1); }
+    fs.writeFileSync(file, JSON.stringify({ ...st, created: created + 1 }));
+    console.log(`https://example.invalid/o/r/issues/${created + 1}`);
+  }
   if (call === 'pr create') console.log('https://example.invalid/o/r/pull/7');
   if (call === 'pr view') console.log(JSON.stringify({ state: 'OPEN', headRefOid: tip, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', ...st.view }));
   if (call !== 'pr merge') return;
@@ -1589,8 +1596,251 @@ test('a job too big for one run goes to decompose, and its tickets are checked b
     assert.match(r.job('split', id).out, /at least two tickets/);
     const body = 'Build this piece; it is done when its acceptance checks pass.';
     r.jobFile(id, 'tickets.json', JSON.stringify([{ key: 'api', title: 'Billing API', body, dependsOn: [] }, { key: 'ui', title: 'Billing page', body, dependsOn: ['api'] }]));
-    assert.match(r.job('split', id).out, /has none to hang them from/, 'a local job cannot be split into tracker tickets');
-    assert.equal(r.state(id).stage, 'decompose');
+    const { worktree, branch } = r.state(id);
+    const split = r.job('split', id);
+    assert.equal(split.code, 0, split.out);
+    assert.match(split.out, /Split into 2 local tickets/);
+    const s = r.state(id);
+    assert.equal(s.stage, 'split');
+    assert.deepEqual(s.tickets, [{ key: 'api', title: 'Billing API', body, dependsOn: [] }, { key: 'ui', title: 'Billing page', body, dependsOn: ['api'] }]);
+    assert.equal(existsSync(worktree), false, 'the worktree is removed');
+    assert.equal(r.g('branch', '--list', branch).trim(), '', 'the branch is deleted');
+    const again = r.job('split', id);
+    assert.equal(again.code, 1);
+    assert.match(again.out, /is in "split"/);
+  } finally { r.cleanup(); }
+});
+
+// ---------------------------------------------------------------- local splits
+
+const TICKET_BODY = 'Build this piece; it is done when its acceptance checks pass.';
+const tk = (key, title, dependsOn = []) => ({ key, title, body: TICKET_BODY, dependsOn });
+const BILLING_TICKETS = [tk('api', 'Billing API'), tk('ui', 'Billing page', ['api']), tk('docs', 'Billing docs')];
+const queueOf = (r) => JSON.parse(r.job('queue').out);
+const jobCount = (r) => JSON.parse(r.job('list', '--json').out).length;
+
+/** A local job decomposed and split into local tickets. Returns its id. */
+function splitLocally(r, title, tickets, beforeSplit = () => {}) {
+  assert.equal(r.job('create', '--title', title, '--no-setup').code, 0);
+  const id = JSON.parse(r.job('list', '--json').out).at(-1).id;
+  assert.equal(r.job('intake', id, '--decision', 'split', '--reason', 'separate pieces').code, 0);
+  r.jobFile(id, 'tickets.json', JSON.stringify(tickets));
+  beforeSplit(id);
+  const out = r.job('split', id);
+  assert.equal(out.code, 0, out.out);
+  return id;
+}
+
+/** Starts the child job for one ticket, as queue's startNow would. Returns its id. */
+function startTicket(r, parent, key) {
+  const out = r.job('create', '--parent', parent, '--ticket', key, '--no-setup');
+  assert.equal(out.code, 0, out.out);
+  return out.out.match(/Created job (\S+) on/)[1];
+}
+
+/** Drives a job from intake to merged, committing one file. */
+function mergeJob(r, id, file) {
+  r.jobFile(id, 'intake.md', '# Intake\n');
+  assert.equal(r.job('intake', id, '--decision', 'accept', '--type', 'chore', '--risk', 'low', '--surfaces', 'logic', '--reason', 'fine').code, 0);
+  r.jobFile(id, 'spec.md', `# Spec\n${CRITERIA}`);
+  specDone(r, id);
+  r.commit(id, file, `${file}\n`);
+  assert.match(r.job('gate', id).out, /Gate PASSED/);
+  passAllReviews(r, id);
+  assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Merged/);
+}
+
+test('local split: queue offers ready tickets, children start once their dependencies merged, and the parent settles', () => {
+  const r = makeRepo();
+  try {
+    const parent = splitLocally(r, 'Rebuild billing', BILLING_TICKETS);
+    assert.equal(parent, 'L1-rebuild-billing');
+    const cmd = (key) => `node factory/bin/job.mjs create --parent ${parent} --ticket ${key}`;
+    let q = queueOf(r);
+    assert.deepEqual([q.running, q.freeSlots], [[], q.concurrency]);
+    assert.deepEqual(q.pendingTickets, [{ parent, key: 'api', title: 'Billing API' }, { parent, key: 'docs', title: 'Billing docs' }]);
+    assert.deepEqual(q.blockedByDependencies, [{ parent, key: 'ui', title: 'Billing page', waitingOn: ['api'] }]);
+    assert.deepEqual(q.tracking, [{ id: parent, title: 'Rebuild billing', summary: '0 of 3 merged; 3 not started' }]);
+    assert.deepEqual(q.startNow, [cmd('api'), cmd('docs')]);
+
+    const api = startTicket(r, parent, 'api');
+    const s = r.state(api);
+    assert.deepEqual([api, s.stage, s.parent, s.ticket, s.dependsOn, s.source], ['L2-billing-api', 'intake', parent, 'api', [], 'local']);
+    assert.ok(jobText(r, api, 'issue.md').endsWith(`Part of job ${parent} (Rebuild billing), ticket "api".\n`));
+    const count = jobCount(r);
+    const again = r.job('create', '--parent', parent, '--ticket', 'api', '--no-setup');
+    assert.equal(again.code, 0);
+    assert.match(again.out, /Job already exists for ticket "api": L2-billing-api \(stage intake\)\./);
+    assert.equal(jobCount(r), count);
+    q = queueOf(r);
+    assert.deepEqual(q.running.map((j) => j.id), [api]);
+    assert.deepEqual(q.startNow, [cmd('docs')]);
+    assert.match(r.job('next', parent).out, /^TRACKING: split into 3 local jobs\. 0 of 3 merged; waiting on L2-billing-api \(intake\); 2 not started\. Children start through queue\.$/m);
+
+    const early = r.job('create', '--parent', parent, '--ticket', 'ui', '--no-setup');
+    assert.equal(early.code, 1);
+    assert.match(early.out, /Ticket "ui" cannot start yet: it waits on api \(L2-billing-api, intake\)\./);
+    assert.equal(jobCount(r), count);
+
+    mergeJob(r, api, 'api.txt');
+    assert.ok(queueOf(r).startNow.includes(cmd('ui')));
+    const ui = startTicket(r, parent, 'ui');
+    assert.deepEqual(r.state(ui).dependsOn, [api]);
+    assert.ok(existsSync(join(r.state(ui).worktree, 'api.txt')), 'the child is cut from a base holding its dependency');
+
+    mergeJob(r, ui, 'ui.txt');
+    mergeJob(r, startTicket(r, parent, 'docs'), 'docs.txt');
+    q = queueOf(r);
+    assert.deepEqual([q.tracking, q.pendingTickets, q.blockedByDependencies], [undefined, undefined, undefined]);
+    assert.match(r.job('next', parent).out, /^DONE: split into 3 local jobs, all settled: 3 of 3 merged\.$/m);
+  } finally { r.cleanup(); }
+  const one = makeRepo({ concurrency: 1 });
+  try {
+    const parent = splitLocally(one, 'Rebuild billing', BILLING_TICKETS);
+    assert.deepEqual(queueOf(one).startNow, [`node factory/bin/job.mjs create --parent ${parent} --ticket api`]);
+  } finally { one.cleanup(); }
+});
+
+test('local split: a rejected ticket drops its dependents and is not retried', () => {
+  const r = makeRepo();
+  try {
+    const parent = splitLocally(r, 'Rebuild search', [tk('api', 'Search API'), tk('ui', 'Search page', ['api'])]);
+    assert.equal(r.job('reject', startTicket(r, parent, 'api'), '--reason', 'not wanted').code, 0);
+    const q = queueOf(r);
+    assert.deepEqual([q.pendingTickets, q.tracking, q.blockedByDependencies, q.startNow], [undefined, undefined, undefined, []]);
+    assert.match(r.job('next', parent).out, /^DONE: split into 2 local jobs, all settled: 0 of 2 merged; rejected: api; dropped: ui\.$/m);
+    const count = jobCount(r);
+    const ui = r.job('create', '--parent', parent, '--ticket', 'ui', '--no-setup');
+    assert.equal(ui.code, 1);
+    assert.match(ui.out, /Ticket "ui" will not start: it depends on "api", which was rejected\./);
+    const api = r.job('create', '--parent', parent, '--ticket', 'api', '--no-setup');
+    assert.equal(api.code, 0);
+    assert.match(api.out, /A rejected ticket is not retried/);
+    assert.equal(jobCount(r), count);
+  } finally { r.cleanup(); }
+});
+
+test('local split: a child split again tracks its own tickets, and a rejected grandchild drops the uncle', () => {
+  const r = makeRepo();
+  try {
+    const top = splitLocally(r, 'Rebuild billing', [tk('api', 'Billing API'), tk('ui', 'Billing page', ['api'])]);
+    const api = startTicket(r, top, 'api');
+    assert.equal(r.job('intake', api, '--decision', 'split', '--reason', 'still too big').code, 0);
+    r.jobFile(api, 'tickets.json', JSON.stringify([tk('schema', 'API schema'), tk('routes', 'API routes', ['schema'])]));
+    assert.equal(r.job('split', api).code, 0);
+    const q = queueOf(r);
+    assert.deepEqual(q.pendingTickets, [{ parent: api, key: 'schema', title: 'API schema' }]);
+    assert.match(q.tracking.find((t) => t.id === top).summary, new RegExp(`waiting on ${api} \\(split\\)`));
+    assert.equal(r.job('reject', startTicket(r, api, 'schema'), '--reason', 'wrong approach').code, 0);
+    assert.match(r.job('next', top).out, /^DONE: split into 2 local jobs, all settled: 0 of 2 merged; rejected: api; dropped: ui\.$/m);
+  } finally { r.cleanup(); }
+});
+
+test('local split: a parent that made a mistake shows the retro hint before the tracking line', () => {
+  const r = makeRepo();
+  try {
+    const parent = splitLocally(r, 'Rebuild billing', BILLING_TICKETS, (id) => assert.equal(r.job('feedback', id, 'split it by screen').code, 0));
+    assert.match(r.job('next', parent).out, /factory-retro[\s\S]*learned L1-rebuild-billing\nTRACKING: split into 3 local jobs\./);
+  } finally { r.cleanup(); }
+});
+
+test('create --parent refuses bad input and creates nothing', () => {
+  const r = makeRepo();
+  try {
+    const parent = splitLocally(r, 'Rebuild billing', BILLING_TICKETS);
+    r.job('create', '--title', 'Plain job', '--no-setup');
+    const usage = /Usage: create <issue-number> {2}\| {2}create --title "\.\.\." \[--body "\.\.\."\] {2}\| {2}create --parent <job> --ticket <key>/;
+    const cases = [
+      [['--parent', parent], usage],
+      [['--ticket', 'api'], usage],
+      [['7', '--parent', parent, '--ticket', 'api'], usage],
+      [['--parent', '--ticket', 'api'], usage],
+      [['--parent', 'L99', '--ticket', 'api'], /No job matches "L99"/],
+      [['--parent', 'L2-plain-job', '--ticket', 'api'], /Job L2-plain-job is not split into local tickets\./],
+      // Tickets are stored in dependency order, so docs comes before ui.
+      [['--parent', parent, '--ticket', 'nope'], /Job L1-rebuild-billing has no ticket "nope"\. Its tickets: api, docs, ui\./],
+    ];
+    const count = jobCount(r);
+    for (const [args, expected] of cases) {
+      const out = r.job('create', ...args, '--no-setup');
+      assert.equal(out.code, 1, args.join(' '));
+      assert.match(out.out, expected, args.join(' '));
+    }
+    assert.equal(jobCount(r), count);
+  } finally { r.cleanup(); }
+});
+
+test('create: a local id is one past the highest job directory, and a failed worktree leaves no directory behind', () => {
+  const r = makeRepo();
+  try {
+    mkdirSync(join(r.root, 'factory', 'jobs', 'L9-stray'), { recursive: true });
+    assert.match(r.job('create', '--title', 'X', '--no-setup').out, /Created job L10-x /);
+  } finally { r.cleanup(); }
+  const w = makeRepo();
+  try {
+    w.g('branch', 'factory/L1-x');
+    const out = w.job('create', '--title', 'X', '--no-setup');
+    assert.equal(out.code, 1);
+    assert.match(out.out, /Could not create worktree/);
+    assert.equal(existsSync(join(w.root, 'factory', 'jobs', 'L1-x')), false);
+  } finally { w.cleanup(); }
+});
+
+/** Issue 7, decomposed into api and ui (ui depends on api), with the stub host behind it. */
+function issueToSplit(r) {
+  const h = makeHost(r);
+  assert.equal(r.job('create', '7', '--no-setup').code, 0);
+  const id = '7-add-a';
+  r.jobFile(id, 'tickets.json', JSON.stringify([tk('api', 'Billing API'), tk('ui', 'Billing page', ['api'])]));
+  return { h, id };
+}
+
+test('split: an issue job split with GitHub off takes the local path and calls no host', () => {
+  const r = makeRepo();
+  try {
+    const { h, id } = issueToSplit(r);
+    const logged = h.log().length;
+    r.env.FACTORY_NO_GH = '1';
+    assert.equal(r.job('intake', id, '--decision', 'split', '--reason', 'pieces').code, 0);
+    assert.equal(r.job('split', id).code, 0);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.tickets.map((t) => t.key), s.children], ['split', ['api', 'ui'], undefined]);
+    assert.equal(h.log().length, logged);
+  } finally { r.cleanup(); }
+});
+
+test('split: with GitHub on, tickets are filed on the tracker in dependency order', () => {
+  const r = makeRepo();
+  try {
+    const { h, id } = issueToSplit(r);
+    assert.equal(r.job('intake', id, '--decision', 'split', '--reason', 'pieces').code, 0);
+    assert.equal(r.job('split', id).code, 0);
+    const log = h.log();
+    const ui = log.slice(log.indexOf('issue create --title Billing page'));
+    assert.ok(log.indexOf('issue create --title Billing API') < log.indexOf('issue create --title Billing page'), 'api is filed first');
+    assert.match(ui, /Part of #7\.\nDepends on #101/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.children, s.tickets], ['split', { api: 101, ui: 102 }, undefined]);
+    assert.ok(log.includes('issue edit 7 --remove-label factory\n'));
+    assert.match(r.job('next', id).out, /^DONE: job is split\.$/m);
+  } finally { r.cleanup(); }
+});
+
+test('split: a tracker split cut short by a host failure is not finished locally', () => {
+  const r = makeRepo();
+  try {
+    const { h, id } = issueToSplit(r);
+    assert.equal(r.job('intake', id, '--decision', 'split', '--reason', 'pieces').code, 0);
+    h.host({ create: { failAfter: 1 } });
+    assert.equal(r.job('split', id).code, 1);
+    assert.deepEqual([r.state(id).stage, r.state(id).children], ['decompose', { api: 101 }]);
+    const before = jobText(r, id, 'job.json');
+    r.env.FACTORY_NO_GH = '1';
+    const out = r.job('split', id);
+    assert.equal(out.code, 1);
+    assert.match(out.out, /Job 7-add-a already filed tickets on the tracker \(#101\); finish the split with GitHub on\./);
+    assert.equal(jobText(r, id, 'job.json'), before);
+    assert.equal(r.state(id).tickets, undefined);
   } finally { r.cleanup(); }
 });
 

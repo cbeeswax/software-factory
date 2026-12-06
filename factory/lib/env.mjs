@@ -95,6 +95,12 @@ export function listJobs() {
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
+/** The name of every directory under factory/jobs, with or without a job.json: the ids already taken. */
+export function listJobIds() {
+  if (!existsSync(JOBS_DIR)) return [];
+  return readdirSync(JOBS_DIR, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+}
+
 /** Accepts a full job id, or an issue number. */
 export function loadJob(ref) {
   const jobs = listJobs();
