@@ -98,11 +98,12 @@
       "logic"
     ],
     "jobs": [
-      "13-total-recorded-tokens-by-stage-and-model"
+      "13-total-recorded-tokens-by-stage-and-model",
+      "34-let-local-jobs-be-split-into-smaller-job"
     ],
-    "seen": 1,
+    "seen": 2,
     "createdAt": "2026-12-03T07:29:56.679Z",
-    "updatedAt": "2026-12-03T07:29:56.679Z"
+    "updatedAt": "2026-12-06T23:40:06.970Z"
   },
   {
     "id": "L8",
@@ -211,11 +212,12 @@
     "jobs": [
       "30-merge-exactly-the-commit-that-was-review",
       "11-give-each-agent-a-brief-with-only-its-ow",
-      "12-keep-head-and-tail-of-failed-check-outpu"
+      "12-keep-head-and-tail-of-failed-check-outpu",
+      "34-let-local-jobs-be-split-into-smaller-job"
     ],
-    "seen": 3,
+    "seen": 4,
     "createdAt": "2026-12-04T15:46:37.563Z",
-    "updatedAt": "2026-12-05T07:33:02.935Z"
+    "updatedAt": "2026-12-06T23:40:07.913Z"
   },
   {
     "id": "L15",
@@ -615,5 +617,40 @@
     "seen": 1,
     "createdAt": "2026-12-06T14:29:35.901Z",
     "updatedAt": "2026-12-06T14:29:35.901Z"
+  },
+  {
+    "id": "L38",
+    "text": "When a spec changes what the orchestrator does after a job ends or starts, write the rule for both modes in .claude/skills/factory/SKILL.md: the /factory run loop and /factory <description>. State each stop rule as progress: stop when queue offers this mode nothing to advance or start. A list of stuck stages misses a nested split and full slots (job 34).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "docs"
+    ],
+    "jobs": [
+      "34-let-local-jobs-be-split-into-smaller-job"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-06T23:40:08.858Z",
+    "updatedAt": "2026-12-06T23:40:08.858Z"
+  },
+  {
+    "id": "L39",
+    "text": "Run every criterion's setup and expected values through the code and the spec's own rules before handing off. create <n> calls gh issue view, so a FACTORY_NO_GH test creates the job with makeHost's stub on and sets FACTORY_NO_GH for later commands only. Orders come from the producing function (validateTickets' layers), not fixture order (job 34: AC22, AC3, AC20).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [],
+    "jobs": [
+      "34-let-local-jobs-be-split-into-smaller-job"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-06T23:40:09.792Z",
+    "updatedAt": "2026-12-06T23:40:09.792Z"
   }
 ]
