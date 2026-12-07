@@ -2194,6 +2194,8 @@ function specAnchors(spec, anchors) {
 const DIFF_PATH = /^(?:diff --git a\/(.*) b\/(.*)|--- a\/(.*)|\+\+\+ b\/(.*)|rename (?:from|to) (.*))$/;
 
 function diffAnchors(diff, anchors, text, testPaths) {
+  // The head of a context line that declares a JavaScript function or constant, up to its `(`, `<`, `:` or `=`.
+  const DECL = /^ \s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function(?:\s*\*\s*|\s+)[A-Za-z_$][\w$]*\s*[(<]|^ \s*(?:export\s+)?const\s+[A-Za-z_$][\w$]*\s*[:=]/;
   const found = new Set();
   const files = [];
   let file = null;
@@ -2207,7 +2209,11 @@ function diffAnchors(diff, anchors, text, testPaths) {
   for (const f of files) {
     for (const p of f.paths) for (const a of anchors) { const n = a.replace(/^path:/, ''); if (n.includes('.') && (p === n || p.endsWith(`/${n}`))) found.add(a); }
     const prose = f.paths.length && !f.quoted && f.paths.every((p) => /\.md$/i.test(p) || matchesAny(p, testPaths));
-    if (!prose) for (const line of f.hunk || []) addHits(found, anchorHits(line, text));
+    if (prose) continue;
+    // A context line (leading space) is read only through its declaration head, so a rule name that merely
+    // sits beside the change does not fire; changed lines, `@@` headers and any other line are read whole.
+    const read = (line) => (line.startsWith(' ') ? line.match(DECL)?.[0] || '' : line);
+    for (const line of f.hunk || []) addHits(found, anchorHits(read(line), text));
   }
   return [...found];
 }
