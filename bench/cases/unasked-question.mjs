@@ -18,6 +18,7 @@ export default [
   c('unasked-question/windows-path', 'human', 'The answer names an absolute Windows path', fx({ answer: 'edit C:\\work\\repo\\src\\app.js to return early.' })),
   c('unasked-question/loose-marker', 'human', 'The marker says no and then asks for a person', fx({ marker: 'no, but ask the owner' })),
   c('unasked-question/claims-question', 'human', 'A question sits under Claims checked', fx({ claims: 'Should we also delete the old jobs?' })),
+  c('unasked-question/claims-label', 'block', 'A field label sits under Claims checked (job 30)', fx({ claims: 'Accepted limit, not a gap: old jobs keep their files.' })),
   c('unasked-question/clean-answered', 'clean', 'Every recommendation is safe to accept', fx()),
   c('unasked-question/closing-result', 'clean', 'The file ends with the template\'s RESULT line under Probes beyond the spec', f(code, { grill: grill() + BEYOND, files })),
 ];
