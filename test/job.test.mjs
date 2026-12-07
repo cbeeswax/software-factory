@@ -279,6 +279,30 @@ test('base check: a conflict with the moved base goes back to the builder, then 
   } finally { r.cleanup(); }
 });
 
+test('base check: base conflicts at merge count against maxBaseRounds, so three in a row go back to the builder and the fourth to a human (#190)', () => {
+  const r = makeRepo();
+  try {
+    const id = toApprove(r, 'Write a', 'a.txt', 'job\n');
+    assert.deepEqual([r.state(id).round, r.state(id).baseRounds], [1, 0], 'a new job starts with no base-conflict rounds');
+    for (const n of [1, 2, 3]) {
+      onMain(r, 'a.txt', `main ${n}\n`);
+      assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Base check FAILED/);
+      const s = r.state(id);
+      assert.deepEqual([s.stage, s.round, s.baseRounds, s.reopened.rule], ['build', n + 1, n, 'base-conflict']);
+      spawnSync('git', ['merge', 'main'], { cwd: s.worktree });
+      r.commit(id, 'a.txt', `job and main ${n}\n`, `merge main and resolve, round ${n + 1}`);
+      assert.match(r.job('gate', id).out, /Gate PASSED/);
+      passAllReviews(r, id);
+      assert.equal(r.state(id).stage, 'approve');
+    }
+    onMain(r, 'a.txt', 'main 4\n');
+    r.job('approve', id, '--decision', 'merge', '--reason', 'ok');
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage, s.round, s.baseRounds], ['needs-human', 'approval', 'approve', 4, 3]);
+    assert.equal(s.blockedReason, 'The base branch moved and merging it into the branch conflicts, and all 3 base-conflict rounds (maxBaseRounds) are used.');
+  } finally { r.cleanup(); }
+});
+
 test('base check: a resolution that also changes another file brings back the full review panel', () => {
   const r = makeRepo();
   try {

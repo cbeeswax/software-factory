@@ -16,6 +16,7 @@ export const DEFAULT_CONFIG = {
   baseBranch: null,
   concurrency: 3,
   maxRounds: 3,
+  maxBaseRounds: 3, // rounds opened by a base conflict at merge time, before the next such conflict goes to a human
   maxGateFailures: 5,
   worktreeDir: '.factory/worktrees',
   comments: true,
@@ -152,6 +153,8 @@ export const DEFAULT_CONFIG = {
       'afterReviews',
       'decideBaseCheck',
       'decideHeadPin',
+      'roundsUsed',
+      'maxBaseRounds',
       'decideHostMerge',
       'jobRules',
       'combineRuleSets',
@@ -541,6 +544,25 @@ export function installCommand(installer, source, skills) {
   return `${installer} ${source} --skill ${skills.join(' ')} -a claude-code --copy -y`;
 }
 
+/**
+ * How many of the job's rounds count against each cap. A round opened by a base conflict at merge time counts
+ * against maxBaseRounds; every other round (the first, a review rework, a head move, a failed gate on the merged
+ * head, a human resume) counts against maxRounds. A job created before job.baseRounds existed counts it as 0.
+ * Pure; never throws. A round or count that cannot be read gives NaN for both, so every cap comparison fails closed.
+ */
+export function roundsUsed(job) {
+  const unreadable = { review: NaN, base: NaN };
+  const round = job?.round;
+  if (!Number.isInteger(round) || round < 1) return unreadable;
+  const base = job.baseRounds === undefined ? 0 : job.baseRounds;
+  if (!Number.isInteger(base) || base < 0 || base > round - 1) return unreadable;
+  return { review: round - base, base };
+}
+
+/** Is there a round left under this cap? An unreadable count or cap says no, so the job goes to a human. */
+const under = (used, cap) => Number.isInteger(used) && Number.isInteger(cap) && used < cap;
+const readable = (used, cap) => Number.isInteger(used) && Number.isInteger(cap);
+
 /** Once every reviewer in the round has reported: where does the job go? */
 export function afterReviews(job, cfg = DEFAULT_CONFIG) {
   const round = job.round;
@@ -550,10 +572,12 @@ export function afterReviews(job, cfg = DEFAULT_CONFIG) {
   if (pending.length) return { done: false, pending };
   const failed = names.filter((n) => verdicts[n].verdict === 'fail');
   if (!failed.length) return { done: true, stage: 'approve', failed };
-  if (round >= cfg.maxRounds) {
-    return { done: true, stage: 'needs-human', failed, reason: `Still failing review after ${round} rounds: ${failed.join(', ')}` };
-  }
-  return { done: true, stage: 'build', failed, round: round + 1 };
+  const { review } = roundsUsed(job);
+  if (under(review, cfg.maxRounds)) return { done: true, stage: 'build', failed, round: round + 1 };
+  const reason = readable(review, cfg.maxRounds)
+    ? `Still failing review after ${review} review rounds (round ${round}): ${failed.join(', ')}`
+    : `Still failing review at round ${round}, and the review round cap (maxRounds) or the job's count of base-conflict rounds cannot be read: ${failed.join(', ')}`;
+  return { done: true, stage: 'needs-human', failed, reason };
 }
 
 /** A stable yes/no for "is this one in the sample", so the same job always gets the same answer. */
@@ -613,7 +637,7 @@ export function decideHeadPin({ pinned, local, remote = null, keepsPinned = null
   if ((L !== P && R && R !== P && R !== L) || keepsPinned !== true) {
     return { next: 'human', rule: 'head-diverged', reason: `The branch was reset or force-pushed: it is at ${short(sha)}, which does not build on the reviewed commit ${short(P)}. ${SEND_BACK}` };
   }
-  if (!(Number.isInteger(job.round) && Number.isInteger(cfg.maxRounds) && job.round < cfg.maxRounds)) {
+  if (!under(roundsUsed(job).review, cfg.maxRounds)) {
     return { next: 'human', rule: 'head-moved', reason: `The branch moved after review (reviewed ${short(P)}, now ${short(sha)}), and all ${cfg.maxRounds} rounds are used. ${SEND_BACK}` };
   }
   return { next: 'gate', rule: 'head-moved', round: job.round + 1, sha, reason: `The branch moved after review (reviewed ${short(P)}, now ${short(sha)}), so the new commit goes through the gate and review again.` };
@@ -670,11 +694,19 @@ export function decideHostMerge(view, pinned, when) {
  * Only a clean merge the script made, gated green, skips another review: it adds no lines of the job's own.
  */
 export function decideBaseCheck({ gatedHead, head, keepsPinned = null, baseInHead, worktree, merge, checks }, job, cfg = DEFAULT_CONFIG) {
-  if (merge === 'conflict' || checks === 'fail') {
-    const rule = merge === 'conflict' ? 'base-conflict' : 'base-checks';
-    if (job.round < cfg.maxRounds) return { next: 'build', rule, reviewAgain: true, round: job.round + 1 };
-    const what = merge === 'conflict' ? 'merging it into the branch conflicts' : 'the gate fails on the merged head';
-    return { next: 'human', rule, reviewAgain: true, reason: `The base branch moved and ${what}, and all ${cfg.maxRounds} rounds are used.` };
+  if (merge === 'conflict') {
+    const rule = 'base-conflict';
+    const { base } = roundsUsed(job);
+    if (under(base, cfg.maxBaseRounds)) return { next: 'build', rule, reviewAgain: true, round: job.round + 1, baseRounds: base + 1 };
+    const why = readable(base, cfg.maxBaseRounds)
+      ? `all ${cfg.maxBaseRounds} base-conflict rounds (maxBaseRounds) are used`
+      : "the base-conflict round cap (maxBaseRounds) or the job's count of base-conflict rounds cannot be read";
+    return { next: 'human', rule, reviewAgain: true, reason: `The base branch moved and merging it into the branch conflicts, and ${why}.` };
+  }
+  if (checks === 'fail') {
+    const rule = 'base-checks';
+    if (under(roundsUsed(job).review, cfg.maxRounds)) return { next: 'build', rule, reviewAgain: true, round: job.round + 1 };
+    return { next: 'human', rule, reviewAgain: true, reason: `The base branch moved and the gate fails on the merged head, and all ${cfg.maxRounds} rounds are used.` };
   }
   if (merge === 'clean' && checks === 'pass') return { next: 'merge', recheck: true, reviewAgain: false };
   if (merge === 'clean') throw new Error('A clean merge of the base must be gated before it is decided.');
