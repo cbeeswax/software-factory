@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as linear from '../factory/lib/linear-match.mjs';
-import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, HOSTILE_TAILS, elapsed } from './hostile-inputs.mjs';
+import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, HOSTILE_TAILS, assertLinear, hostileTails } from './hostile-inputs.mjs';
 
 const { MAX_STEPS, MAX_PATTERN_LENGTH, PatternError, compilePattern } = linear;
 
@@ -86,17 +86,29 @@ test('patterns outside the subset throw PatternError naming where', () => {
   assert.equal(refusal('.{63}y'), 'pattern needs more than 64 steps');
   assert.equal(compilePattern(`[${'a'.repeat(498)}]`).steps, 2);
   assert.ok(refusal('('.repeat(100_000)));
-  assert.ok(elapsed(() => refusal('(?:a{999}){999}')) < 500);
+});
+
+// A repeat count of 1,000 is refused as a malformed quantifier, so 999 is the largest that reaches the step limit.
+const REPEATS = { small: 125, big: 999 };
+const atRepeat = (template) => (r) => template.replaceAll('R', String(r));
+
+test('two-level nested repeats are refused at the step limit, in time linear in the repeat count', () => {
+  for (const template of ['(?:a{R}){R}', '(?:(?:){R}a){R}']) {
+    const pattern = atRepeat(template);
+    for (const r of [REPEATS.small, REPEATS.big]) assert.equal(refusal(pattern(r)), 'pattern needs more than 64 steps', pattern(r));
+    assertLinear(template, (r) => () => refusal(pattern(r)), REPEATS);
+  }
 });
 
 test('nested empty repeats are sized by arithmetic, never walked', () => {
-  let m;
-  assert.ok(elapsed(() => { m = compilePattern('(?:(?:(?:(?:){999}){999}){999}){999}x'); }) < 500);
+  // Walked, this pattern's work would grow as r to the fourth power. That still finishes at r = 80, so a regression
+  // fails the growth check there before the compile at 999 could hang.
+  const pattern = atRepeat('(?:(?:(?:(?:){R}){R}){R}){R}x');
+  for (const r of [10, 80]) assert.equal(compilePattern(pattern(r)).steps, 2, pattern(r));
+  assertLinear(pattern('R'), (r) => () => compilePattern(pattern(r)), { small: 10, big: 80 });
+  const m = compilePattern(pattern(999));
   assert.equal(m.steps, 2);
   assert.deepEqual([m.test('x'), m.test('')], [true, false]);
-  let message;
-  assert.ok(elapsed(() => { message = refusal('(?:(?:){999}a){999}'); }) < 500);
-  assert.equal(message, 'pattern needs more than 64 steps');
 });
 
 test('the step count is exact at the cap', () => {
@@ -108,8 +120,9 @@ test('the step count is exact at the cap', () => {
 });
 
 test('catastrophic patterns and cap shapes test every hostile tail in linear time', () => {
+  const tails = { 12_500: hostileTails(12_500), 100_000: HOSTILE_TAILS };
   for (const p of [...CATASTROPHIC, ...CAP_SHAPES]) {
     const m = compilePattern(p);
-    for (const [k, tail] of HOSTILE_TAILS.entries()) assert.ok(elapsed(() => m.test(tail)) < 500, `${p} on tail ${k}`);
+    for (let k = 0; k < HOSTILE_TAILS.length; k++) assertLinear(`${p} on tail ${k}`, (size) => () => m.test(tails[size][k]));
   }
 });
