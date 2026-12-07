@@ -3,14 +3,110 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import {
-  AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, grillFormatProblems, checkBuildNote, checkSpecCriteria, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, findMark, parseTranscriptUsage, priceRecord, sliceAfterMark, summarizeUsage, usageRecords, decideBaseCheck, decideHeadPin, decideHostMerge, jobRules, combineRuleSets, globToRegExp, mergeConfig, needsPlanReview, planReviewAhead, waivedNote,
-  parseDiff, route, scanDiff, scanSecrets, slugify, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
-  ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingIoTrace, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
-  matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
-  CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings, isBlocking, isFlag,
-  checkSlopScopes, SCAN_PATTERNS, addedDependencies, isDependencyManifest, BUILTIN_RULES, MAX_SLOP_RULES, compileSlopRules, jobOnlyFindings,
-  STAGES, countsAsRunning, localSplitStatus, nextLocalId, planStarts, stageDurations, blankRoots, editLesson,
-  STALL_STAGES, STALL_FACTOR, STALL_MIN_VISITS, STALL_FLOOR_MS, stalledJobs,
+  AUTO_ANSWER_NOTE,
+  BRIEF_ROLES,
+  BUILTIN_RULES,
+  CHECK_OUTPUT_LINES,
+  DEFAULT_CONFIG,
+  LESSON_AGENTS,
+  MAX_SLOP_RULES,
+  PR_SECTIONS,
+  SCAN_PATTERNS,
+  STAGES,
+  STALL_FACTOR,
+  STALL_FLOOR_MS,
+  STALL_MIN_VISITS,
+  STALL_STAGES,
+  addLesson,
+  addedDependencies,
+  afterGrill,
+  afterReviews,
+  autoAnswerCount,
+  blankRoots,
+  changedPaths,
+  charterFiles,
+  charterGlobs,
+  checkBuildNote,
+  checkLogNames,
+  checkReview,
+  checkSlopScopes,
+  checkSpecCriteria,
+  combineRuleSets,
+  compileSlopRules,
+  computeStats,
+  conflictRegions,
+  countsAsRunning,
+  decideApproval,
+  decideBaseCheck,
+  decideGateBase,
+  decideGateFailure,
+  decideHeadPin,
+  decideHostMerge,
+  decidePanel,
+  decideReroute,
+  decideReviewRanges,
+  editLesson,
+  failureSignature,
+  findMark,
+  finishPrDescription,
+  globToRegExp,
+  grillFormatProblems,
+  headAndTail,
+  installCommand,
+  isBlocking,
+  isDependencyManifest,
+  isFlag,
+  jobOnlyFindings,
+  jobRules,
+  lastReviewed,
+  localSplitStatus,
+  matchesAny,
+  mergeConfig,
+  missingBoundaryProbes,
+  missingIoTrace,
+  missingProbesBeyond,
+  missingSkills,
+  needsPlanReview,
+  nextLocalId,
+  parseBoundaryProbes,
+  parseDependencies,
+  parseDiff,
+  parseGrill,
+  parseTrackerCommand,
+  parseTranscriptUsage,
+  planJob,
+  planReviewAhead,
+  planStarts,
+  priceRecord,
+  renderBrief,
+  renderBriefs,
+  renderCheck,
+  renderCheckOutput,
+  renderEvidence,
+  renderFindings,
+  renderLessons,
+  renderReroute,
+  renderStall,
+  reviewRange,
+  roundReviewers,
+  route,
+  ruleAnchors,
+  sampled,
+  scanDiff,
+  scanSecrets,
+  selectLessons,
+  sliceAfterMark,
+  slopFinding,
+  slugify,
+  stageDurations,
+  stalledJobs,
+  summarizeTestOutput,
+  summarizeUsage,
+  surfacesFromPaths,
+  usageRecords,
+  validatePrDescription,
+  validateTickets,
+  waivedNote,
 } from '../factory/lib/core.mjs';
 import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, HOSTILE_TAILS } from './hostile-inputs.mjs';
 
@@ -2927,11 +3023,188 @@ test('I/O trace: every row of job 89\'s Boundary probes table', () => {
   assert.match(blockJob, /names `blockJob`/);
 });
 
+// The names the factory relies on in probes.anchors and probes.traceAnchors. A subset check, not a count:
+// adding an anchor in core.mjs needs no edit here, and dropping or repeating one fails with its name.
+function listProblems(list, required) {
+  const missing = required.filter((name) => !list.includes(name));
+  const duplicates = [...new Set(list)].filter((name) => list.indexOf(name) !== list.lastIndexOf(name));
+  return { missing, duplicates };
+}
+const REQUIRED_ANCHORS = [
+  'afterGrill',
+  'autoAnswerHeld',
+  'parseGrill',
+  'acceptRecommendations',
+  'maxAutoAnswers',
+  'needsPlanReview',
+  'planReviewAhead',
+  'planReview',
+  'decideApproval',
+  'escalatePaths',
+  'escalateRisk',
+  'autoMerge',
+  'auditRate',
+  'function route(',
+  'routing',
+  'decidePanel',
+  'roundReviewers',
+  'conflictOnly',
+  'afterReviews',
+  'decideBaseCheck',
+  'decideHeadPin',
+  'decideHostMerge',
+  'jobRules',
+  'combineRuleSets',
+  'decideGateBase',
+  'planJob',
+  'specCheck',
+  'specReview',
+  'REVIEW_CONTRACT.md',
+  'missingBoundaryProbes',
+  'missingProbesBeyond',
+  'ruleAnchors',
+  'grillOutline',
+  'grillItem',
+  'grillItems',
+  'grillLabels',
+  'GRILL_HEADINGS',
+  'NONE_LINE',
+  'beyondConflict',
+  'conflictRegions',
+  'hunkInside',
+  'parseBoundaryProbes',
+  'fullPassingRun',
+  'hashFraction',
+  'autoAnswerCount',
+  'path:factory.config.json',
+  'probeTable',
+  'readTag',
+  'probeCoverage',
+  'specAnchors',
+  'diffAnchors',
+  'anchorHits',
+  'codeSpans',
+  'tableCells',
+  'looksLike',
+  'DECLARATION',
+  'EXPECTED',
+  'grillPaths',
+  'probeKey',
+  'INVISIBLE',
+  'NEW_PROBE',
+  'COUNT_NAME',
+  'commentedLines',
+  'GRILL_TITLE',
+  'GRILL_HEADING',
+  'CLAIM_HELD',
+  'ABSOLUTE_PATH',
+  'HEADING_LIKE',
+  'SETEXT',
+  'blankCode',
+  'anchorList',
+  'isIdent',
+  'DIFF_PATH',
+  'MARKS',
+  'lastReviewed',
+  'decideReviewRanges',
+  'reviewRange',
+  'charterFiles',
+  'touchedPaths',
+  'surfacesFromPaths',
+  'decideReroute',
+  'surfacePaths',
+  'GRILL_RESULT',
+  'grillFormatProblems',
+  'specCriteria',
+  'noteItems',
+  'itemEvidence',
+  'sectionLines',
+  'sectionBody',
+  'fenced',
+  'checkReview',
+  'validatePrDescription',
+  'missingIoTrace',
+];
+const REQUIRED_TRACE_ANCHORS = [
+  'tryMerge',
+  'doMerge',
+  'openPr',
+  'commands.verdict',
+  'commands.queue',
+  'commands.split',
+  'commands.gate',
+  'runGate',
+  'blockJob',
+  'comment(',
+];
+
+test('probes.anchors holds every required name once (AC7)', () => {
+  assert.deepEqual(listProblems(DEFAULT_CONFIG.probes.anchors, REQUIRED_ANCHORS), { missing: [], duplicates: [] });
+});
+
+test('probes.traceAnchors holds every required name once (AC7)', () => {
+  assert.deepEqual(listProblems(DEFAULT_CONFIG.probes.traceAnchors, REQUIRED_TRACE_ANCHORS), { missing: [], duplicates: [] });
+});
+
+test('listProblems: missing, repeated, extra and empty lists, compared as exact strings (AC8)', () => {
+  const none = { missing: [], duplicates: [] };
+  assert.deepEqual(listProblems(['autoAnswerHeld', 'b'], ['afterGrill', 'autoAnswerHeld', 'b']), { missing: ['afterGrill'], duplicates: [] });
+  assert.deepEqual(listProblems(['a', 'decideApproval', 'decideApproval'], ['a', 'decideApproval']), { missing: [], duplicates: ['decideApproval'] });
+  assert.deepEqual(listProblems(['autoMerge', 'x', 'autoMerge', 'autoMerge'], ['autoMerge']), { missing: [], duplicates: ['autoMerge'] });
+  assert.deepEqual(listProblems(['b', 'a', 'a', 'b'], ['a', 'b']), { missing: [], duplicates: ['b', 'a'] }, 'first-occurrence order');
+  assert.deepEqual(listProblems(['a', 'decideSomethingNew', 'specCriteria'], ['a', 'specCriteria']), none);
+  assert.deepEqual(listProblems([], ['a', 'b', 'c']), { missing: ['a', 'b', 'c'], duplicates: [] });
+  const odd = ['function route(', 'path:factory.config.json', 'REVIEW_CONTRACT.md'];
+  assert.deepEqual(listProblems(odd, odd), none);
+  assert.deepEqual(listProblems(['function route', 'path:factory', 'REVIEW_CONTRACTxmd'], odd), { missing: odd, duplicates: [] });
+  assert.deepEqual(listProblems(['afterGrill '], ['afterGrill']), { missing: ['afterGrill'], duplicates: [] });
+});
+
+// One name per line, so two jobs that add different names touch different lines and git merges them.
+test('import lists and probes arrays have one name per line (AC10)', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const files = ['factory/bin', 'factory/lib', 'factory/dashboard', 'test', 'bench']
+    .flatMap((dir) => readdirSync(new URL(`../${dir}/`, import.meta.url), { withFileTypes: true })
+      .filter((e) => e.isFile() && e.name.endsWith('.mjs')).map((e) => `${dir}/${e.name}`))
+    .concat('install.mjs');
+  const checked = [];
+  for (const file of files) {
+    for (const [, body, specifier] of read(file).matchAll(/^import \{([^}]*)\} from '((?:\.{1,2}\/)(?:[\w-]+\/)*(?:core|env)\.mjs)';$/gm)) {
+      const names = body.split(',').map((n) => n.trim()).filter(Boolean);
+      if (names.length < 2) continue;
+      checked.push(`${file} ${specifier}`);
+      assert.equal(body, '\n' + names.map((n) => '  ' + n + ',\n').join(''), `${file}: one name per line in the import from ${specifier}`);
+      assert.deepEqual(names, [...names].sort(), `${file}: the import from ${specifier} is sorted`);
+    }
+  }
+  const required = [
+    'bench/adapter.mjs ../factory/lib/core.mjs',
+    'factory/bin/collect.mjs ../lib/env.mjs',
+    'factory/bin/job.mjs ../lib/core.mjs',
+    'factory/bin/job.mjs ../lib/env.mjs',
+    'factory/bin/skills.mjs ../lib/core.mjs',
+    'factory/bin/skills.mjs ../lib/env.mjs',
+    'factory/dashboard/server.mjs ../lib/core.mjs',
+    'factory/dashboard/server.mjs ../lib/env.mjs',
+    'factory/lib/env.mjs ./core.mjs',
+    'test/bench.test.mjs ../factory/lib/core.mjs',
+    'test/core.test.mjs ../factory/lib/core.mjs',
+    'test/job.test.mjs ../factory/lib/core.mjs',
+  ];
+  assert.deepEqual(listProblems(checked, required).missing, [], 'every multi-name core.mjs and env.mjs import was checked');
+
+  const core = read('factory/lib/core.mjs');
+  for (const key of ['anchors', 'traceAnchors']) {
+    const block = core.match(new RegExp(String.raw`^ {4}${key}: \[\n((?: {6}'[^'\n]+',\n)+) {4}\],$`, 'm'));
+    assert.ok(block, `factory/lib/core.mjs: probes.${key} has one quoted name per line`);
+    assert.deepEqual([...block[1].matchAll(/'([^'\n]+)'/g)].map((m) => m[1]), DEFAULT_CONFIG.probes[key], `factory/lib/core.mjs: probes.${key}`);
+  }
+});
+
 test('I/O trace: the default list, and a project that overrides probes.anchors keeps it (AC1)', () => {
-  const ten = ['tryMerge', 'doMerge', 'openPr', 'commands.verdict', 'commands.queue', 'commands.split', 'commands.gate', 'runGate', 'blockJob', 'comment('];
-  assert.deepEqual(cfg.probes.traceAnchors, ten);
-  assert.deepEqual(cfg.probes.anchors.filter((a) => ten.includes(a)), [], 'probes.anchors gains none of them');
-  assert.deepEqual(mergeConfig(cfg, { probes: { anchors: [] } }).probes.traceAnchors, ten);
+  const trace = DEFAULT_CONFIG.probes.traceAnchors;
+  assert.deepEqual(cfg.probes.anchors.filter((a) => trace.includes(a)), [], 'probes.anchors gains none of them');
+  assert.deepEqual(mergeConfig(cfg, { probes: { anchors: [] } }).probes.traceAnchors, trace);
 });
 
 test('I/O trace: no section, a traced spec, and a missing step (AC2 to AC4)', () => {
@@ -3002,15 +3275,6 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
     assert.deepEqual(ruleAnchors({ spec: '`afterGrill`', diff: gd(CORE, ['+afterGrill']) }, c), { spec: [], diff: [] }, JSON.stringify(c));
   }
   assert.deepEqual(spec('`x` `afterGrill`', { probes: { anchors: ['', 7, null, 'x'] } }), ['x']);
-  const list = 'afterGrill|autoAnswerHeld|parseGrill|acceptRecommendations|maxAutoAnswers|needsPlanReview|planReviewAhead|planReview|decideApproval|escalatePaths|escalateRisk|autoMerge|auditRate|'
-    + 'function route(|routing|decidePanel|roundReviewers|conflictOnly|afterReviews|decideBaseCheck|decideHeadPin|decideHostMerge|jobRules|combineRuleSets|decideGateBase|planJob|specCheck|specReview|REVIEW_CONTRACT.md|missingBoundaryProbes|'
-    + 'missingProbesBeyond|ruleAnchors|grillOutline|grillItem|grillItems|grillLabels|GRILL_HEADINGS|NONE_LINE|beyondConflict|conflictRegions|hunkInside|parseBoundaryProbes|'
-    + 'fullPassingRun|hashFraction|autoAnswerCount|path:factory.config.json|probeTable|readTag|probeCoverage|specAnchors|diffAnchors|anchorHits|codeSpans|'
-    + 'tableCells|looksLike|DECLARATION|EXPECTED|grillPaths|probeKey|INVISIBLE|NEW_PROBE|COUNT_NAME|commentedLines|GRILL_TITLE|GRILL_HEADING|CLAIM_HELD|'
-    + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS|lastReviewed|decideReviewRanges|reviewRange|charterFiles|touchedPaths|surfacesFromPaths|decideReroute|surfacePaths|GRILL_RESULT|grillFormatProblems|'
-    + 'specCriteria|noteItems|itemEvidence|sectionLines|sectionBody|fenced|checkReview|validatePrDescription|missingIoTrace';
-  assert.deepEqual(DEFAULT_CONFIG.probes.anchors, list.split('|'));
-  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 93);
 });
 
 test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', () => {
@@ -3018,7 +3282,7 @@ test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', ()
   const anchors = DEFAULT_CONFIG.probes.anchors;
   const OLD = anchors.filter((a) => !READERS.includes(a));
   assert.deepEqual(anchors, [...OLD, ...READERS]);
-  assert.equal(new Set(anchors).size, 93);
+  assert.equal(new Set(anchors).size, anchors.length);
   assert.equal(anchors.filter((a) => a === 'parseBoundaryProbes').length, 1);
   const plan = (line) => `# Spec\n\n## Plan\n\n${line}\n`;
   const span = (name) => `\`${name}\``;
