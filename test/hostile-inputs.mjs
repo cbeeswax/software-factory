@@ -1,16 +1,64 @@
-// Hostile inputs shared by the linear matcher's tests and the config slop rules' tests (spec of job 22).
+// Hostile inputs shared by the linear matcher's tests and the config slop rules' tests (spec of job 22), and the growth
+// check that proves a call runs in linear time on them (job 180).
+import assert from 'node:assert/strict';
 
 /** One call's wall time in milliseconds. */
 export const elapsed = (fn) => { const started = performance.now(); fn(); return performance.now() - started; };
 
-const cjk = Array.from({ length: 100_000 }, (_, i) => String.fromCharCode(0x4e00 + (i % 5000))).join('');
-// Every code unit from 0x80 to 0xFFFF, lone surrogates and U+2028 included.
-const allBmp = Array.from({ length: 100_000 }, (_, i) => String.fromCharCode(0x80 + (i % 0xff80))).join('');
-export const HOSTILE_TAILS = [`${' '.repeat(100_000)}x`, '('.repeat(100_000), 'a'.repeat(100_000), `${'a'.repeat(100_000)}!`,
-  'é'.repeat(100_000), 'éü'.repeat(50_000), cjk, allBmp];
+/**
+ * The eight hostile tails at `size` code units each (the first and fourth have one more). `size` must be even.
+ * The last one walks every code unit from 0x80 to 0xFFFF, lone surrogates and U+2028 included, once size reaches 65,408.
+ */
+export function hostileTails(size) {
+  const run = (unit) => Array.from({ length: size }, (_, i) => String.fromCharCode(unit(i))).join('');
+  return [`${' '.repeat(size)}x`, '('.repeat(size), 'a'.repeat(size), `${'a'.repeat(size)}!`,
+    'é'.repeat(size), 'éü'.repeat(size / 2), run((i) => 0x4e00 + (i % 5000)), run((i) => 0x80 + (i % 0xff80))];
+}
+export const HOSTILE_TAILS = hostileTails(100_000);
 
 // For each code unit from ! to ^, a class of everything else, then y: 64 steps.
 const escapeInClass = (c) => ('\\[]'.includes(c) ? `\\${c}` : c);
 export const CLASS_SHAPE = `${Array.from({ length: 0x5e - 0x21 + 1 }, (_, k) => `[^${escapeInClass(String.fromCharCode(0x21 + k))}]`).join('')}y`;
 export const CAP_SHAPES = ['.{62}y', '.{0,31}y', '(?:(?<!x).){31}y', '(?:.*){20}y', '[^y]{62}y', CLASS_SHAPE];
 export const CATASTROPHIC = ['(a+)+$', '(a|a)*$', '(\\s*)*x', '.*x', 'a+b', '(a|aa|aaa|b)*c'];
+
+/**
+ * Whether the work `make(size)` returns grows linearly from `small` to `big`, measured by the best of `runs` timed
+ * calls at each size. With k = big / small, a pass needs one large run within `limit * k` times the small time
+ * (floored at `floor` ms); a fail needs every attempt to miss. An attempt whose large time reaches k * k / 2 times the
+ * small one is clearly quadratic and stops the retries. `make` builds its input outside the timer; `time` is injectable
+ * so the decision logic can be tested without a clock.
+ */
+export function linearGrowth(make, { small = 12_500, big = 100_000, runs = 3, attempts = 3, limit = 3, floor = 1, time = elapsed } = {}) {
+  const k = big / small;
+  let tSmall;
+  let tBig;
+  let attempt = 0;
+  const result = (ok) => ({ ok, k, small: tSmall, big: tBig, ratio: tBig / Math.max(tSmall, floor), attempts: attempt });
+  while (attempt < attempts) {
+    attempt += 1;
+    const s = make(small);
+    const b = make(big);
+    s();
+    tSmall = Infinity;
+    for (let i = 0; i < runs; i++) tSmall = Math.min(tSmall, time(s));
+    const base = Math.max(tSmall, floor);
+    tBig = Infinity;
+    for (let i = 0; i < runs; i++) {
+      tBig = Math.min(tBig, time(b));
+      if (tBig <= limit * k * base) return result(true);
+    }
+    if (tBig >= ((k * k) / 2) * base) break;
+  }
+  return result(false);
+}
+
+/** The failure message for a growth check: the case, the best small and large times, the ratio and its limit. */
+export const growthMessage = (label, { small, big, ratio, k }, limit = 3) =>
+  `${label}: small ${small} ms, large ${big} ms, ratio ${ratio}, limit ${limit * k}`;
+
+/** Asserts that the work `make(size)` returns grows linearly, with `options` passed to linearGrowth. */
+export function assertLinear(label, make, options) {
+  const g = linearGrowth(make, options);
+  assert.ok(g.ok, growthMessage(label, g));
+}
