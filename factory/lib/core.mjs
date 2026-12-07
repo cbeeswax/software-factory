@@ -1773,11 +1773,18 @@ export function markSeen(lessons, id, job, now = new Date().toISOString()) {
   return { lessons: lessons.map((l) => (l.id !== id ? l : { ...l, seen: l.seen + 1, jobs: job && !l.jobs.includes(job) ? [...l.jobs, job] : l.jobs, updatedAt: now })) };
 }
 
-/** The lessons that apply to one job: matching its type and surfaces, most-repeated first. */
+/** How many of the job's distinct surfaces a lesson names; a lesson with no surfaces counts as one. */
+const matchedSurfaces = (lesson, want) => (lesson.surfaces.length ? [...want].filter((s) => lesson.surfaces.includes(s)).length : 1);
+
+/**
+ * The lessons that apply to one job, matching its type and surfaces, ranked by how many of the job's surfaces
+ * they match (a lesson with no surfaces counts as one), then by how often they were seen, then newest first.
+ */
 export function selectLessons(lessons, { type, surfaces = [] }, limit = 12) {
+  const want = new Set(surfaces);
   return lessons
-    .filter((l) => (!l.types.length || !type || l.types.includes(type)) && (!l.surfaces.length || l.surfaces.some((s) => surfaces.includes(s))))
-    .sort((a, b) => b.seen - a.seen || b.updatedAt.localeCompare(a.updatedAt))
+    .filter((l) => (!l.types.length || !type || l.types.includes(type)) && (!l.surfaces.length || l.surfaces.some((s) => want.has(s))))
+    .sort((a, b) => matchedSurfaces(b, want) - matchedSurfaces(a, want) || b.seen - a.seen || b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, limit);
 }
 

@@ -33,7 +33,8 @@
     },
     "round2Review": { "toldToRead": 148, "round2Delta": 148, "wholeDiff": 2585 },
     "failureLine": { "outputLines": 1000, "kept": true, "gateBytes": 4132 },
-    "failingTest": { "outputLines": 1000, "kept": true, "gateBytes": 3921 }
+    "failingTest": { "outputLines": 1000, "kept": true, "gateBytes": 3921 },
+    "lessonRanking": { "lessons": 15, "cap": 12, "kept": true }
   },
   "replay": { "through": "cc6580fe29cd301f541d474703213f0a3e4b9fdd", "commits": 8, "findings": 3, "byRule": { "diff-too-large": 3 }, "flags": 0, "flagsByRule": {} },
   "results": {
