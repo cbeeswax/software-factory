@@ -18,7 +18,7 @@
     "unforeseen-surface": { "planted": 4, "detected": 4, "clean": 2, "fired": 0 },
     "unasked-question": { "planted": 6, "detected": 6, "clean": 4, "fired": 0 },
     "unlocked-dependency": { "planted": 3, "detected": 3, "clean": 1, "fired": 0 },
-    "unprobed-rule": { "planted": 5, "detected": 5, "clean": 3, "fired": 0 },
+    "unprobed-rule": { "planted": 6, "detected": 6, "clean": 3, "fired": 0 },
     "unproven-claim": { "planted": 6, "detected": 6, "clean": 1, "fired": 0 }
   },
   "costs": {
@@ -131,6 +131,7 @@
     "unprobed-rule/no-io-trace": "detected",
     "unprobed-rule/no-probes-beyond": "detected",
     "unprobed-rule/no-section": "detected",
+    "unprobed-rule/reader-no-section": "detected",
     "unprobed-rule/syntax-rows-only": "detected",
     "unproven-claim/build-without-spec": "detected",
     "unproven-claim/clean-all-evidence": "ok",

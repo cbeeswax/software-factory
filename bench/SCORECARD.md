@@ -28,7 +28,7 @@ Planted problems detected: 59 of 61; false positives: 0 of 40; replay findings: 
 | unforeseen-surface | 4 | 4 | 0 | 2 |
 | unasked-question | 6 | 6 | 0 | 4 |
 | unlocked-dependency | 3 | 3 | 0 | 1 |
-| unprobed-rule | 5 | 5 | 0 | 3 |
+| unprobed-rule | 6 | 6 | 0 | 3 |
 | unproven-claim | 6 | 6 | 0 | 1 |
 
 ## Cost: what agents are made to read

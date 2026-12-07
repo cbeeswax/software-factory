@@ -16,7 +16,7 @@
     "unforeseen-surface": { "detected": 4 },
     "unasked-question": { "detected": 5 },
     "unlocked-dependency": { "detected": 3 },
-    "unprobed-rule": { "detected": 5 },
+    "unprobed-rule": { "detected": 6 },
     "unproven-claim": { "detected": 6 }
   }
 }
