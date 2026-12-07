@@ -56,6 +56,7 @@ import {
   isBlocking,
   isDependencyManifest,
   isFlag,
+  jobFiles,
   jobOnlyFindings,
   jobRules,
   lastReviewed,
@@ -74,6 +75,7 @@ import {
   parseGrill,
   parseTrackerCommand,
   parseTranscriptUsage,
+  pathsIn,
   planJob,
   planReviewAhead,
   planStarts,
@@ -95,6 +97,7 @@ import {
   scanDiff,
   scanSecrets,
   selectLessons,
+  sharedPaths,
   sliceAfterMark,
   slopFinding,
   slugify,
@@ -5181,10 +5184,117 @@ test('planStarts: ready tickets before issues, capped at the free slots (AC10)',
   const readyTickets = [{ parent: BILLING, key: 'api', title: 'A' }, { parent: BILLING, key: 'docs', title: 'D' }];
   const pendingIssues = [{ number: 61, title: 'x' }, { number: 62, title: 'y' }];
   const all = [{ parent: BILLING, key: 'api' }, { parent: BILLING, key: 'docs' }, { number: 61 }, { number: 62 }];
-  assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: 3 }), all.slice(0, 3));
-  assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: 0 }), []);
-  assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: -1 }), []);
-  assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: 10 }), all);
+  assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: 3 }), { starts: all.slice(0, 3), heldBack: [] });
+  assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: 0 }), { starts: [], heldBack: [] });
+  assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: -1 }), { starts: [], heldBack: [] });
+  assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: 10 }), { starts: all, heldBack: [] });
+});
+
+test('pathsIn: names a repository-relative file however it is written (#192 AC1)', () => {
+  const backslash = String.fromCharCode(92);
+  const cases = [
+    ['factory/lib/core.mjs', ['factory/lib/core.mjs']],
+    ['see `factory/lib/core.mjs:2963`.', ['factory/lib/core.mjs']],
+    [['factory', 'lib', 'core.mjs'].join(backslash), ['factory/lib/core.mjs']],
+    ['./README.md', ['README.md']],
+    ['**bench/SCORECARD.md**', ['bench/SCORECARD.md']],
+    ['README.md.', ['README.md']],
+    ['.claude/skills/factory/SKILL.md', ['.claude/skills/factory/SKILL.md']],
+    ['ab.mjs:12:5', ['ab.mjs']],
+    ['ab.abcdefghij', ['ab.abcdefghij']],
+    ['[link](docs/a.md)', ['docs/a.md']],
+    ['.github/workflows/test.yml', ['.github/workflows/test.yml']],
+    ['node factory/bin/job.mjs queue', ['factory/bin/job.mjs']],
+  ];
+  for (const [text, want] of cases) assert.deepEqual(pathsIn(text), want, text);
+});
+
+test('pathsIn: URLs, prose, versions, directories and bare dotfiles are not paths; dotted names are (#192 AC2)', () => {
+  const backslash = String.fromCharCode(92);
+  const none = ['https://github.com/o/r/issues/1', 'and/or', '15/45', '1.2', 'v1.2.3', 'e.g.', 'i.e.', '/factory',
+    ['C:', 'Users', 'x', 'y.md'].join(backslash), '../lib/core.mjs', 'factory/jobs/', 'Makefile', 'bin/tool', '*.md',
+    '.agent.md', '.env', '...job', 'a//b.md', 'ab.abcdefghijk', 'p.tickets', '2.0.1-beta'];
+  for (const text of none) assert.deepEqual(pathsIn(text), [], text);
+  for (const text of ['Node.js', 'example.com', 'commands.queue', 'probes.anchors']) assert.deepEqual(pathsIn(text), [text], text);
+});
+
+test('pathsIn: first spelling, case-insensitive duplicates dropped; anything but a string names nothing (#192 AC3)', () => {
+  assert.deepEqual(pathsIn('a/B.md then a/b.md and x/y.md, then a/B.md'), ['a/B.md', 'x/y.md']);
+  for (const text of [null, undefined, 42, '']) assert.deepEqual(pathsIn(text), [], String(text));
+});
+
+test('pathsIn grows linearly on long runs of dots, slashes and suffixes (#192 AC4)', () => {
+  const runs = {
+    dots: (size) => '.'.repeat(size),
+    slashes: (size) => '/'.repeat(size),
+    segments: (size) => 'a/'.repeat(size / 2),
+    'line suffixes': (size) => `x.md${':1'.repeat(size / 2)}`,
+    'leading ./': (size) => './'.repeat(size / 2),
+  };
+  for (const [name, input] of Object.entries(runs)) {
+    assertLinear(`pathsIn on ${name}`, (size) => { const text = input(size); return () => pathsIn(text); });
+  }
+});
+
+test('jobFiles: the intake\'s "Where it lands" section when it has one, otherwise the issue (#192 AC5)', () => {
+  const issue = 'Something in factory/lib/core.mjs.';
+  const intake = (section, after = '') => `# Intake\n\n## Summary\nSee README.md.\n\n## Where it lands\n${section}\n${after}`;
+  assert.deepEqual(jobFiles({ intake: intake('- `factory/bin/job.mjs`'), issue }), ['factory/bin/job.mjs']);
+  assert.deepEqual(jobFiles({ intake: null, issue }), ['factory/lib/core.mjs']);
+  assert.deepEqual(jobFiles({ intake: '# Intake\n', issue }), ['factory/lib/core.mjs']);
+  assert.deepEqual(jobFiles({ intake: intake('Only the queue command, in prose.'), issue }), []);
+  assert.deepEqual(jobFiles({ intake: intake('- `factory/bin/job.mjs`', '## Risks\n- `test/job.test.mjs`\n'), issue }), ['factory/bin/job.mjs']);
+  assert.deepEqual(jobFiles({ intake: undefined, issue: 'x/y.md' }), ['x/y.md']);
+  assert.deepEqual(jobFiles({}), []);
+  assert.deepEqual(jobFiles({ intake: null, issue: null }), []);
+  assert.deepEqual(jobFiles({ intake: 42, issue }), ['factory/lib/core.mjs']);
+  // The heading counts only outside a fence and at level two; ### sub-headings and fenced lines inside it are read.
+  assert.deepEqual(jobFiles({ intake: '# Intake\n```\n## Where it lands\n- a/b.md\n```\n', issue }), ['factory/lib/core.mjs']);
+  assert.deepEqual(jobFiles({ intake: '# Intake\n### Where it lands\n- a/b.md\n', issue }), ['factory/lib/core.mjs']);
+  assert.deepEqual(jobFiles({ intake: '## where it lands  \n### Code\n```\nc/d.md\n```\n# Next\ne/f.md\n', issue }), ['c/d.md']);
+});
+
+test('sharedPaths: the paths both name, case-insensitively, in the first one\'s order and spelling (#192 AC6)', () => {
+  assert.deepEqual(sharedPaths(['a/X.md', 'b.md', 'c/d.js'], ['c/d.js', 'A/x.md']), ['a/X.md', 'c/d.js']);
+  assert.deepEqual(sharedPaths([], ['a.md']), []);
+  assert.deepEqual(sharedPaths(['a.md'], []), []);
+});
+
+test('planStarts: with no files it plans as before, and with no free slot it examines no candidate (#192 AC7)', () => {
+  const trap = { get files() { throw new Error('examined'); }, number: 9 };
+  assert.deepEqual(planStarts({ readyTickets: [], pendingIssues: [trap], slots: 0, running: [{ id: 'R', files: ['a.md'] }] }), { starts: [], heldBack: [] });
+  assert.deepEqual(planStarts({ readyTickets: [], pendingIssues: [trap], slots: -1 }), { starts: [], heldBack: [] });
+});
+
+test('planStarts: holds a ticket that names a running job\'s file and starts the next one (#192 AC8)', () => {
+  const plan = planStarts({
+    slots: 1,
+    running: [{ id: 'L1-core-work', files: ['factory/lib/core.mjs'] }],
+    readyTickets: [{ parent: 'P', key: 'core', title: 'Core change', files: ['factory/lib/core.mjs'] }, { parent: 'P', key: 'guide', title: 'Guide', files: ['docs/guide.md'] }],
+    pendingIssues: [{ number: 61, title: 'x', files: [] }],
+  });
+  assert.deepEqual(plan, {
+    starts: [{ parent: 'P', key: 'guide' }],
+    heldBack: [{ parent: 'P', key: 'core', title: 'Core change', waitsOn: [{ job: 'L1-core-work', paths: ['factory/lib/core.mjs'] }] }],
+  });
+});
+
+test('planStarts: a start chosen earlier in the plan holds a later candidate; one naming no file is never held (#192 AC9)', () => {
+  const plan = planStarts({ readyTickets: [], slots: 3, pendingIssues: [{ number: 201, files: ['a/x.md'] }, { number: 202, files: ['a/X.md', 'b.md'] }, { number: 203 }] });
+  assert.deepEqual(plan, { starts: [{ number: 201 }, { number: 203 }], heldBack: [{ number: 202, waitsOn: [{ startingNow: { number: 201 }, paths: ['a/X.md'] }] }] });
+});
+
+test('planStarts: waitsOn lists running jobs in order, then chosen starts; jobs without files hold nothing (#192 AC10)', () => {
+  const plan = planStarts({
+    readyTickets: [],
+    slots: 2,
+    running: [{ id: 'R1', files: ['x.md'] }, { id: 'R2', files: ['y.md'] }, { id: 'R3' }, { id: 'R4', files: [] }],
+    pendingIssues: [{ number: 1, files: ['z.md'] }, { number: 2, files: ['y.md', 'x.md', 'z.md'] }],
+  });
+  assert.deepEqual(plan, {
+    starts: [{ number: 1 }],
+    heldBack: [{ number: 2, waitsOn: [{ job: 'R1', paths: ['x.md'] }, { job: 'R2', paths: ['y.md'] }, { startingNow: { number: 1 }, paths: ['z.md'] }] }],
+  });
 });
 
 test('the builder waits for its tests and checks to finish and never starts them in the background (#91)', () => {
