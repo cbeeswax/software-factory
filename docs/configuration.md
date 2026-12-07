@@ -1,0 +1,111 @@
+# Configuration
+
+Everything is in `factory/factory.config.json`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `label` | `factory` | Issues with this label are picked up. |
+| `concurrency` | `3` | Jobs running at once. Jobs waiting on a human do not count. |
+| `maxRounds` | `3` | Review rounds before a job is handed to a human. Rounds opened by a base conflict at merge do not count; `maxBaseRounds` caps those. |
+| `maxBaseRounds` | `3` | Rounds opened because the base branch moved and conflicts at merge, before the next such conflict goes to a human. `0` sends every one to a human. |
+| `maxGateFailures` | `5` | Failed gates before a job is handed to a human, or sooner, when two failures in a row are the same. |
+| `planReview` | `high-pain` | When a human approves the plan: `high-pain`, `always` or `never`. A change can add a plan review to a job whose spec is not yet accepted, but never cancels one intake planned. |
+| `specReview` | `true` | Run the spec check before building. |
+| `maxSpecRounds` | `2` | Times the spec writer may revise on its own before the open gaps go to a human. |
+| `maxAutoAnswers` | `2` | Times per job the factory may accept the spec check's recommended answers itself when no item needs a human. `0` turns this off. |
+| `probes.anchors` | see `factory/lib/core.mjs` (`afterGrill`, `decideApproval`, `REVIEW_CONTRACT.md`, ...) | Names of the functions, config keys and files that decide whether a job skips a human, a reviewer or a stage, and of the Markdown readers those decisions read. A spec or diff that names one needs a `## Boundary probes` section and a probe beyond it (lesson L10). Hand-maintained; `[]` turns the check off. |
+| `probes.traceAnchors` | see `factory/lib/core.mjs` (`tryMerge`, `blockJob`, `comment(`, ...) | Names of the steps of `job.mjs`'s merge and gate flow. A spec that names one outside Out of scope and Assumptions needs a `## I/O trace` section whose numbered steps name each of them (lesson L14); `spec-done` refuses it until then. `[]` opts a project out. |
+| `playbooks` | see `core.mjs` | Per kind of job: whether it is designed and spec-checked, how the builder approaches it, which skills fit. |
+| `routing` | see `core.mjs` | Which reviewers run for which risk levels, kinds of job and areas of code. |
+| `surfacePaths` | see `core.mjs` | Globs per surface (`deps`, `data`, `auth`, `infra`, `ui`, `docs`), case ignored. When the diff touches a surface intake did not flag, the gate adds it and the reviewers it routes, and says so under `## Re-route` in the gate file. A project's list replaces the default for that surface. |
+| `charter` | `PRODUCT.md`, `DESIGN.md`, `CONSTRAINTS.md`, `GLOSSARY.md`, `CONTEXT.md`, `docs/adr/**` | Root files that form the [product charter](#product-charter), case ignored. `[]` turns it off. |
+| `memory.maxLessonsInBrief` | `12` | How many lessons each brief carries, after keeping only its reader's. |
+| `memory.promoteAfter` | `3` | Recurrences after which a lesson is flagged to become a check. |
+| `skills.autoInstall` | `true` | Install missing agent skills automatically. |
+| `skills.sources` | see file | Which skills the factory expects, and the repository each comes from. |
+| `skills.optional` | see file | Skills some agents name and use when present, which the factory never installs. |
+| `checks` | auto-detected | Commands the gate runs in the job's worktree. See [Recommended checks](#recommended-checks) for external tools worth adding. |
+| `setup` | auto-detected | Commands that prepare a fresh worktree, such as `npm ci`. |
+| `models` | see file | Model per stage, and per risk level for reviewers. |
+| `approval.autoMerge` | `false` | Allow merges with no human. Off until you trust the checks and reviews. |
+| `tracker.commandPrefix` | `/factory` | What a ticket comment must start with to be read as an answer to the factory. |
+| `tracker.trusted` | owner, members, collaborators | Whose ticket comments the factory acts on. |
+| `memory.sampleCleanJobs` | `0.1` | Share of cleanly merged jobs that still get a retro. |
+| `approval.auditRate` | `0.2` | Share of auto-mergeable jobs sent to a human anyway. |
+| `approval.escalateRisk` | `["high"]` | Risk levels that always need a human. |
+| `approval.escalatePaths` | see file | Paths that always need a human. |
+| `slop.rules` | `[]` | The project's own slop rules: see [Project slop rules](#project-slop-rules). |
+| `slop.mode` | `fail` | `fail` blocks on slop findings of severity block; `warn` only reports them. Flags never block in either mode, and credentials always block. |
+| `collect.sources` | inbox | Where new work comes from (below). |
+| `pricing` | published rates | `models`: dollars per million tokens for each model id, by kind (`input`, `output`, `cacheRead`, `cacheWrite5m`, `cacheWrite1h`), with the `source` and `asOf` date they were copied from; set one model to override it. A top-level number (`"opus": 15`) prices only legacy single-number records. Used by `job.mjs status`, `job.mjs stats` and the dashboard. |
+
+## Project slop rules
+
+A project adds its own checks to the gate under `slop.rules` in `factory/factory.config.json`, up to 50 of them:
+
+```json
+{ "name": "no-hex-colour", "pattern": "#[0-9a-fA-F]{3,8}\\b", "paths": ["src/**/*.css"], "message": "Use a design token, not a hard-coded colour", "severity": "block" }
+```
+
+- Every key but `paths` is required, and no other key is allowed. `name` matches `^[a-z][a-z0-9-]{0,63}$` and may not repeat a built-in rule's name. `severity` is `block` or `flag`. `paths` is a list of globs, matched case-sensitively; without it the rule reads every file.
+- A rule reads every added line of the files it admits, comments, test files and prose included. It never reads removed or context lines, or `ignorePaths` and `generated` files.
+- `pattern` is a JavaScript regular expression from a subset that runs in linear time: literals, `.`, classes (`[a-z]`, `[^"]`), `\d \D \w \W \s \S \t \n \r`, an escaped punctuation character, `^`, `$`, `\b`, `\B`, groups `(...)` and `(?:...)`, `|`, the quantifiers `* + ? {m} {m,} {m,n}` (lazy or not), and lookarounds `(?=x) (?!x) (?<=x) (?<!x)` around one character. No flags, backreferences or other escapes: write `[Cc]` for case.
+- A pattern is at most 500 characters and 64 steps: a character or assertion is one, `x{m,n}` costs `m` copies of `x` plus `n - m` copies each one more, `x*` costs `x` plus 2, and each `|` costs 2. A pattern that matches an empty line is refused.
+- An entry the gate cannot use is an `invalid-slop-rule` finding, which blocks even in `warn` mode.
+- A job's branch config may add rules too; they add to main's, which always run.
+
+## Product charter
+
+A project's charter is the set of files that say what the product is and how it must be built: by default `PRODUCT.md`, `DESIGN.md`, `CONSTRAINTS.md`, `GLOSSARY.md` and `CONTEXT.md` at the repository root and everything under `docs/adr/`, matched without case. `charter` in the config changes the list; `[]` turns it off. Only root paths match, so the factory's own `factory/DESIGN.md` is not a charter file.
+
+- Every job brief lists the charter files on the base branch as binding. The spec writer, builder, code and UI reviewers and approver read them and report a contradiction instead of making one.
+- A change to a charter file, renaming one away included, always goes to a human, even with auto-merge on.
+- The factory neither runs nor depends on a design linter. A project that keeps a `DESIGN.md` can add `npx -p @google/design.md designmd lint DESIGN.md` (exit 1 on errors) to its own `checks` in `factory/factory.config.json`, as the Design tokens row under [Recommended checks](#recommended-checks) shows; `designmd diff A B` exits 1 on a regression.
+
+## Recommended checks
+
+The gate's built-in scan reads only the diff. It does not look for secrets buried in earlier commits, lint your code, find unused or duplicated code, audit your dependencies or validate design tokens. These external tools cover that ground. The factory does not install or run any of them: you install the ones you want, add them to `checks` in `factory/factory.config.json`, and the gate runs them like any other check. A non-zero exit fails the gate.
+
+| Concern | Command | What it fails on |
+|---|---|---|
+| Secrets in history | `gitleaks git --log-opts="<base>..HEAD"` | Secrets in the commits the change adds. |
+| Lint | `npx @biomejs/biome ci --changed --since=<base>` | Lint and format problems in the files the change touches, including ones those files already had. |
+| Unused code, duplication, cycles (JS and TS only; pin the version, for example `npx fallow@<version> audit ...`) | `npx fallow audit --base <base>` | Findings the change introduces. Existing findings do not fail it. |
+| Duplication in any language | `npx jscpd . --baseline-from-ref <base> --fail-on-new-clones 0` | Clones that are not in `<base>`. Leave `threshold` out of the jscpd config, or old clones fail it too. |
+| Vulnerable dependencies | `osv-scanner scan source -r .` | Every known-vulnerable dependency in the whole tree, new or not. It has no mode limited to the change. |
+| Design tokens | `npx -p @google/design.md designmd lint DESIGN.md` | Errors anywhere in the file, not only the lines the change touched. `DESIGN.md` here is your project's own design-token file in the [`@google/design.md`](https://github.com/google-labs-code/design.md) format, not `factory/DESIGN.md`. |
+
+`<base>` stands for the job's base branch or ref. The gate does not fill it in: it runs each command exactly as written, so write your own ref into the command, for example `origin/main`. That ref must exist in the job's worktree, which it does for a remote branch the worktree's repository has fetched.
+
+Each command runs through the platform shell (`cmd.exe` on Windows, `/bin/sh` elsewhere), so it must work in both. Inside the JSON config, escape the inner double quotes as `\"`:
+
+```json
+"checks": [
+  { "name": "test", "cmd": "npm test" },
+  { "name": "secrets", "cmd": "gitleaks git --log-opts=\"origin/main..HEAD\"" },
+  { "name": "lint", "cmd": "npx @biomejs/biome ci --changed --since=origin/main" },
+  { "name": "duplication", "cmd": "npx jscpd . --baseline-from-ref origin/main --fail-on-new-clones 0" },
+  { "name": "dependencies", "cmd": "osv-scanner scan source -r ." }
+]
+```
+
+## Sources of work
+
+```json
+"collect": {
+  "label": "factory:triage",
+  "autoQueue": false,
+  "sources": [
+    { "type": "sentry", "org": "acme", "project": "web", "minEvents": 5 },
+    { "type": "inbox", "dir": "factory/inbox" },
+    { "type": "command", "name": "posthog", "cmd": "node scripts/posthog-errors.mjs" }
+  ]
+}
+```
+
+- **sentry** reads unresolved issues from the Sentry API. Set `SENTRY_AUTH_TOKEN` in your environment.
+- **inbox** turns each Markdown file in a folder into an issue.
+- **command** runs anything that prints a JSON array of `{ "key", "title", "body" }`. Use it for PostHog, support tickets, a metrics threshold, or any other system.
+- **ratchet** migrates the codebase to a stricter check one file at a time. Turn the new rule on with the failing files on an exception list, then add `{ "type": "ratchet", "name": "strict-types", "listFile": "lint-exceptions.txt", "check": "npm run lint:strict" }`. Each collection files one ticket for the next file on the list, and nothing while one is still open, so review stays cheap and the check only ever gets stricter.
+
+Collected issues are labelled `factory:triage`, not `factory`, so a person chooses what gets built. Each one carries a `Factory-Source:` line that stops the same problem being filed twice. If a problem is reported again after its ticket was closed, the collector reopens that ticket. Set `autoQueue` to `true` only when you trust a source enough to let it start work on its own.

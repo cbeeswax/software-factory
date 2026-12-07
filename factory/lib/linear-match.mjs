@@ -1,5 +1,5 @@
 // A linear-time matcher for the subset of JavaScript regular expressions a project may write in `slop.rules` (listed
-// in README.md, "Project slop rules"). A config pattern is untrusted, so V8's backtracking engine never runs one on a
+// in docs/configuration.md, "Project slop rules"). A config pattern is untrusted, so V8's backtracking engine never runs one on a
 // line: the pattern is parsed to a tree, sized by arithmetic, emitted as instructions and simulated as a Pike VM (a
 // Thompson NFA, no captures) in O(text length x steps). Native regexes run only at load and compile time, each on one
 // code unit, so every one-character atom keeps V8's own meaning. No imports and no factory knowledge.

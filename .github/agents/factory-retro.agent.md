@@ -56,7 +56,7 @@ Write `factory/retro-proposals.md` with changes to the factory itself. For each:
 
 - **Every lesson in `lessonsToPromote` needs a proposal** to enforce it in code: a lint rule, a check in `factory.config.json`, a pattern in the slop scan, a required section in the spec. Advice that has failed three times will fail a fourth.
   - When a pattern on added lines can catch the lesson, propose a complete `slop.rules` entry for `factory.config.json` (`name`, `pattern`, optional `paths`, `message`, `severity`) instead of a change to `core.mjs`.
-  - Write the pattern within the subset README.md lists under "Project slop rules", and keep it under 64 steps (a literal character is one step).
+  - Write the pattern within the subset `docs/configuration.md` lists under "Project slop rules", and keep it under 64 steps (a literal character is one step).
   - Pick `flag` when the pattern can also match correct code. Never use a built-in rule's name.
 - **Friction comes before features.** If agents keep working around the same obstacle, propose removing the obstacle: constrain the interface, add the lint rule, give them the log or the browser, fix the convention. For a TypeScript codebase where module boundaries keep being crossed, propose enforcing them with a dependency rule (the `setup-ts-deep-modules` skill sets this up) and adding it to the gate's checks.
 - A reviewer that fails far more than the others, or whose failures are resolved next round with no real code change, needs its instructions or its model changed.
