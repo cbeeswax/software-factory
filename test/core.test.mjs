@@ -3598,6 +3598,13 @@ test('parseGrill and the template: absolute paths, the normalised text, and the 
   assert.deepEqual([grill.unread, grill.items.map((it) => [it.absolute, it.text])], [[], [[false, 'a, because ...\na ... / b ...'], [false, 'what it should say.']]]);
 });
 
+test('factory-grill.md tells the grill to ask for the whole class in one gap (#95)', () => {
+  const agent = readFileSync(new URL('../.claude/agents/factory-grill.md', import.meta.url), 'utf8');
+  for (const phrase of ['**Ask for the whole class in one gap.**', "a reader's input forms", "a flow's call paths", 'the fields that reach a public sink']) {
+    assert.ok(agent.includes(phrase), phrase);
+  }
+});
+
 test('renderEvidence writes one table line per criterion whatever breaks a line in a cell (#47)', () => {
   const render = (byHand, id = 'AC1') => renderEvidence({ problems: [], rows: [{ id, status: 'by-hand', files: [], byHand }], anchors: null }, 1);
   const lines = (s) => s.split(/\r\n|[\n\r\x85\u2028\u2029]/).filter((l) => l.startsWith('|'));
