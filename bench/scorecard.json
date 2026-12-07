@@ -1,9 +1,9 @@
 {
   "version": 1,
   "config": "DEFAULT_CONFIG + autoMerge on, audit rate 0",
-  "cases": { "total": 94, "planted": 58, "clean": 36 },
-  "detection": { "detected": 56, "planted": 58, "rate": 0.966 },
-  "falsePositives": { "fired": 0, "clean": 36, "rate": 0 },
+  "cases": { "total": 96, "planted": 59, "clean": 37 },
+  "detection": { "detected": 57, "planted": 59, "rate": 0.966 },
+  "falsePositives": { "fired": 0, "clean": 37, "rate": 0 },
   "unsupportedProbes": [],
   "byClass": {
     "charter-edit": { "planted": 3, "detected": 3, "clean": 2, "fired": 0 },
@@ -16,7 +16,7 @@
     "stall": { "planted": 4, "detected": 4, "clean": 4, "fired": 0 },
     "stub": { "planted": 3, "detected": 3, "clean": 2, "fired": 0 },
     "unforeseen-surface": { "planted": 4, "detected": 4, "clean": 2, "fired": 0 },
-    "unasked-question": { "planted": 4, "detected": 4, "clean": 2, "fired": 0 },
+    "unasked-question": { "planted": 5, "detected": 5, "clean": 3, "fired": 0 },
     "unlocked-dependency": { "planted": 3, "detected": 3, "clean": 1, "fired": 0 },
     "unprobed-rule": { "planted": 4, "detected": 4, "clean": 1, "fired": 0 },
     "unproven-claim": { "planted": 6, "detected": 6, "clean": 1, "fired": 0 }
@@ -108,6 +108,8 @@
     "unasked-question/clean-answered": "ok",
     "unasked-question/closing-result": "ok",
     "unasked-question/loose-marker": "detected",
+    "unasked-question/protected-no-plan-review": "detected",
+    "unasked-question/protected-plan-pending": "ok",
     "unasked-question/windows-path": "detected",
     "unforeseen-surface/auth-module": "detected",
     "unforeseen-surface/clean-foreseen-dependency": "ok",

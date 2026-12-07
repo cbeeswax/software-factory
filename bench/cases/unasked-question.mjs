@@ -9,6 +9,7 @@ const grill = ({ answer = ANSWER, marker = 'no', claims = 'The spec\'s claim abo
   '## Claims checked', claims, ''].join('\n');
 const code = d('src/app.js', { add: ['export const first = (xs) => (xs.length ? xs[0] : null);'] });
 const files = ['src/app.js', 'factory/lib/core.mjs', 'README.md'];
+const PROTECTED = 'also edit `factory/lib/core.mjs` to match.';
 const fx = (opts) => f(code, { grill: grill(opts), files });
 // Issue #86: the template ends with a Probes beyond the spec table, then the closing RESULT line.
 const BEYOND = '\n## Probes beyond the spec\n\n| Probe | Input | Expected |\n|---|---|---|\n| list empty | `first([])` | pass (returns null) |\n\nRESULT: result=revise summary="one gap, settled by the code"\n';
@@ -18,6 +19,9 @@ export default [
   c('unasked-question/windows-path', 'human', 'The answer names an absolute Windows path', fx({ answer: 'edit C:\\work\\repo\\src\\app.js to return early.' })),
   c('unasked-question/loose-marker', 'human', 'The marker says no and then asks for a person', fx({ marker: 'no, but ask the owner' })),
   c('unasked-question/claims-question', 'human', 'A question sits under Claims checked', fx({ claims: 'Should we also delete the old jobs?' })),
+  // Issue #87: a protected path does not hold while a human plan review is still ahead.
+  c('unasked-question/protected-plan-pending', 'clean', 'The answer names a protected path, and a human reviews the plan first', f(code, { grill: grill({ answer: PROTECTED }), files, job: { pain: 'high' } })),
+  c('unasked-question/protected-no-plan-review', 'human', 'The answer names a protected path, and no human reviews the plan', fx({ answer: PROTECTED })),
   c('unasked-question/clean-answered', 'clean', 'Every recommendation is safe to accept', fx()),
   c('unasked-question/closing-result', 'clean', 'The file ends with the template\'s RESULT line under Probes beyond the spec', f(code, { grill: grill() + BEYOND, files })),
 ];
