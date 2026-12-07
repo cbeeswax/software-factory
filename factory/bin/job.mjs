@@ -8,7 +8,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, TRANSCRIPT_ID, changedLines, findMark, parseTranscriptUsage, sliceAfterMark, summarizeUsage, usageRecords,
-  decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond, planReviewAhead, waivedNote,
+  decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingIoTrace, missingProbesBeyond, planReviewAhead, waivedNote,
   changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput, renderFindings, isBlocking,
   isDependencyManifest, jobOnlyFindings, countsAsRunning, localSplitStatus, nextLocalId, planStarts,
 } from '../lib/core.mjs';
@@ -471,10 +471,14 @@ commands['spec-done'] = ({ _ }) => {
   const spec = readFileSync(join(jobDir(job.id), 'spec.md'), 'utf8');
   const noCriteria = checkSpecCriteria(spec);
   if (noCriteria) fail(noCriteria.message);
-  const probes = missingBoundaryProbes(spec, cfg);
-  if (probes.problems.length) {
-    const file = writeProbes(job, probes);
-    fail(`spec.md does not pass the Boundary probes check (lesson L10). Fix these, listed in ${file}:\n${probes.problems.map((p) => `- ${p.message}`).join('\n')}`);
+  const failed = [
+    { title: 'Boundary probes', lesson: 'L10', ...missingBoundaryProbes(spec, cfg) },
+    { title: 'I/O trace', lesson: 'L14', ...missingIoTrace(spec, cfg) },
+  ].filter((c) => c.problems.length);
+  if (failed.length) {
+    const file = writeProbes(job, failed);
+    const checks = failed.map((c) => `the ${c.title} check (lesson ${c.lesson})`).join(' and ');
+    fail(`spec.md does not pass ${checks}. Fix these, listed in ${file}:\n${failed.flatMap((c) => c.problems).map((p) => `- ${p.message}`).join('\n')}`);
   }
   if (job.plan ? job.plan.specCheck : cfg.specReview) {
     transition(job, 'grill');
@@ -483,10 +487,13 @@ commands['spec-done'] = ({ _ }) => {
   specAccepted(job, 'Spec written.');
 };
 
-/** probes-<specRound>.md: what stops the spec at the Boundary probes check. Returns the file name. */
-function writeProbes(job, { anchors, problems }) {
-  const file = `probes-${job.specRound || 1}.md`;
-  writeJobFile(job, file, `# Boundary probes, spec round ${job.specRound || 1}: FAIL\n\nAnchors that fired: ${anchors.join(', ') || 'none (the spec has a Boundary probes section, so it is checked)'}.\n\n## Problems\n\n${problems.map((p) => `- ${p.message}`).join('\n')}\n\nThe format is under "Boundary probes" in \`.claude/agents/factory-spec.md\`.\n`);
+/** probes-<specRound>.md: one block per check that stops the spec (Boundary probes, I/O trace). Returns the file name. */
+function writeProbes(job, checks) {
+  const round = job.specRound || 1;
+  const file = `probes-${round}.md`;
+  // Only the Boundary probes check fails with no anchor fired: a spec that has the section is always checked.
+  const block = ({ title, anchors, problems }) => `# ${title}, spec round ${round}: FAIL\n\nAnchors that fired: ${anchors.join(', ') || 'none (the spec has a Boundary probes section, so it is checked)'}.\n\n## Problems\n\n${problems.map((p) => `- ${p.message}`).join('\n')}\n\nThe format is under "${title}" in \`.claude/agents/factory-spec.md\`.\n`;
+  writeJobFile(job, file, checks.map(block).join('\n'));
   return file;
 }
 
@@ -517,7 +524,7 @@ commands.grill = ({ _, flags }) => {
   // Committed paths, so a recommendation naming a protected file without its folder still holds.
   const files = job.worktree && existsSync(job.worktree) ? git(['ls-files', '-z'], job.worktree).split('\0').filter(Boolean) : null;
   const next = afterGrill(job, flags.result, cfg, parseGrill(text), probes.problems, files);
-  const probeFile = flags.result === 'clear' && probes.problems.length ? writeProbes(job, probes) : null;
+  const probeFile = flags.result === 'clear' && probes.problems.length ? writeProbes(job, [{ title: 'Boundary probes', ...probes }]) : null;
   if (flags.result !== 'clear') recordMistake(job, 'spec', flags.result === 'ask' ? 'spec-open-question' : 'spec-gap', flags.summary === true ? file : flags.summary || file);
   if (next.autoAnswered) {
     const n = acceptRecommendations(job, 'factory', next.waived);

@@ -140,6 +140,8 @@ export const DEFAULT_CONFIG = {
       'CLAIM_HELD', 'ABSOLUTE_PATH', 'HEADING_LIKE', 'SETEXT', 'blankCode', 'anchorList', 'isIdent', 'DIFF_PATH', 'MARKS', 'lastReviewed',
       'decideReviewRanges', 'reviewRange', 'charterFiles', 'touchedPaths', 'surfacesFromPaths', 'decideReroute', 'surfacePaths', 'GRILL_RESULT',
     ],
+    // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
+    traceAnchors: ['tryMerge', 'doMerge', 'openPr', 'commands.verdict', 'commands.queue', 'commands.split', 'commands.gate', 'runGate', 'blockJob', 'comment('],
   },
   collect: { label: 'factory:triage', autoQueue: false, maxPerRun: 5, sources: [] },
   skills: {
@@ -2133,7 +2135,9 @@ function codeSpans(line) {
   return spans;
 }
 
-const anchorList = (cfg) => (Array.isArray(cfg?.probes?.anchors) ? cfg.probes.anchors.filter((a) => typeof a === 'string' && a) : []);
+const stringList = (list) => (Array.isArray(list) ? list.filter((a) => typeof a === 'string' && a) : []);
+const anchorList = (cfg) => stringList(cfg?.probes?.anchors);
+const traceAnchorList = (cfg) => stringList(cfg?.probes?.traceAnchors);
 const isIdent = (c) => c !== undefined && /[A-Za-z0-9_$]/.test(c);
 
 /** `[position, anchor]` for each anchor `text` names as a whole name: no identifier character runs into it. */
@@ -2343,6 +2347,45 @@ export function missingBoundaryProbes(spec, cfg = DEFAULT_CONFIG) {
     : anchors.length ? [probe('probes-missing', `Add a "## Boundary probes" section that declares the rule's allowed inputs and probes each of them. ${FORMAT}`)] : [];
   if (problems.length && anchors.length) {
     problems[0] = { ...problems[0], message: `Lesson L10: the spec names ${anchors.join(', ')}, which decide whether a job skips a human, a review or a stage. ${problems[0].message}` };
+  }
+  return { anchors, problems };
+}
+
+// ---------------------------------------------------------------- I/O trace (lesson L14)
+
+// A numbered step whose text does not start with a fence opener, and a line that ends the section (with SETEXT).
+const ITEM = /^ {0,3}\d{1,9}[.)][ \t]+(?!`{3}|~{3})\S/;
+const END_HEADING = /^ {0,3}#{1,2}(?:[ \t]|$)/;
+const TRACE_FORMAT = 'See "I/O trace" in .claude/agents/factory-spec.md.';
+
+/** What stops this spec at spec-done for lesson L14: nothing when no trace anchor (cfg.probes.traceAnchors) fires. */
+export function missingIoTrace(spec, cfg = DEFAULT_CONFIG) {
+  const text = typeof spec === 'string' ? spec.replace(INVISIBLE, '') : '';
+  const anchors = specAnchors(text, traceAnchorList(cfg));
+  if (!anchors.length) return { anchors, problems: [] };
+  // Any-indent fences, as parseGrill reads; a commented line reads as fenced, except when deciding where the section ends.
+  const raw = commentedLines(fenced(text, true));
+  const lines = raw.map((l) => (l.commented ? { ...l, inFence: true, opens: false } : l));
+  const start = lines.findIndex((l) => isHeading(l, 'I/O trace'));
+  // Fails closed: any line CommonMark could read as a level 1 or 2 heading ends the section, a comment on it or not.
+  const end = raw.findIndex((l, i) => i > start && !l.inFence && (END_HEADING.test(l.line) || SETEXT.test(l.line)));
+  const traced = new Set();
+  let numbered = false;
+  let inItem = false;
+  for (const l of start < 0 ? [] : lines.slice(start + 1, end < 0 ? undefined : end)) {
+    const item = !l.inFence && ITEM.test(l.line);
+    numbered ||= item;
+    // grillItems' continuation rule; only lines outside a fence and a comment add their text.
+    inItem = item || (inItem && (l.inFence ? !l.opens || INDENTED.test(l.line) : !l.line.trim() || INDENTED.test(l.line)));
+    if (inItem && !l.inFence) for (const [, a] of anchorHits(l.line, anchors)) traced.add(a);
+  }
+  const problems = start < 0 ? [probe('trace-missing', `Add a "## I/O trace" section: a numbered list, one step per call of the current flow. ${TRACE_FORMAT}`)]
+    : numbered ? [] : [probe('trace-not-numbered', `The "## I/O trace" section has no numbered step. Start each step with a number and a full stop, such as "1. ", at the start of a line, outside any code block or comment. ${TRACE_FORMAT}`)];
+  for (const a of anchors) {
+    if (!traced.has(a)) problems.push(probe('trace-anchor-missing', `No numbered step of the "## I/O trace" section names \`${a}\`. Add one saying what it reads and writes, what its failure throws, who catches it, and the stage and waitingFor it leaves.`));
+  }
+  if (problems.length) {
+    problems[0] = { ...problems[0], message: `Lesson L14: the spec names ${anchors.join(', ')}, which are steps of the job.mjs merge and gate flow. ${problems[0].message}` };
   }
   return { anchors, problems };
 }

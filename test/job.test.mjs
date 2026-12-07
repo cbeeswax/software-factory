@@ -1324,6 +1324,33 @@ test('Boundary probes: spec-done refuses until the probes pass, grill needs a ne
   } finally { r.cleanup(); }
 });
 
+test('I/O trace: spec-done refuses a spec naming tryMerge without a trace, then with both checks failing, then passes', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Change the merge flow', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const before = readFileSync(join(dir, 'job.json'), 'utf8');
+    const TRACE = '\n## I/O trace\n\n1. `tryMerge` pushes the branch.\n';
+    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`tryMerge\`.\n${CRITERIA}`);
+    const traceOnly = r.job('spec-done', id);
+    assert.deepEqual([traceOnly.code, readFileSync(join(dir, 'job.json'), 'utf8')], [1, before], 'refused, no state change');
+    assert.match(traceOnly.out, /spec\.md does not pass the I\/O trace check \(lesson L14\)\. Fix these, listed in probes-1\.md:\n- Lesson L14: the spec names tryMerge[^\n]*"## I\/O trace" section[^\n]*\n- No numbered step [^\n]*`tryMerge`/);
+    assert.match(readFileSync(join(dir, 'probes-1.md'), 'utf8'), /^# I\/O trace, spec round 1: FAIL\n\nAnchors that fired: tryMerge\.\n\n## Problems\n\n- Lesson L14[^\n]*\n- No numbered step[^\n]*\n\nThe format is under "I\/O trace" in `\.claude\/agents\/factory-spec\.md`\.\n$/);
+    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`tryMerge\` and \`afterGrill\`.\n${CRITERIA}`);
+    const both = r.job('spec-done', id);
+    assert.deepEqual([both.code, readFileSync(join(dir, 'job.json'), 'utf8')], [1, before]);
+    assert.match(both.out, /does not pass the Boundary probes check \(lesson L10\) and the I\/O trace check \(lesson L14\)\. Fix these, listed in probes-1\.md:\n- Lesson L10[^\n]*\n- Lesson L14[^\n]*\n- No numbered step/);
+    assert.match(readFileSync(join(dir, 'probes-1.md'), 'utf8'), /^# Boundary probes, spec round 1: FAIL\n[\s\S]*\n\n# I\/O trace, spec round 1: FAIL\n\nAnchors that fired: tryMerge\./);
+    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`tryMerge\` and \`afterGrill\`.\n${TRACE}${CRITERIA}`);
+    const probesOnly = r.job('spec-done', id);
+    assert.match(probesOnly.out, /spec\.md does not pass the Boundary probes check \(lesson L10\)\. Fix these/);
+    assert.doesNotMatch(probesOnly.out + readFileSync(join(dir, 'probes-1.md'), 'utf8'), /I\/O trace|L14/);
+    r.jobFile(id, 'spec.md', PROBED_SPEC.replace('Change `afterGrill`.', `Change \`afterGrill\` and \`tryMerge\`.\n${TRACE}`));
+    assert.equal(r.job('spec-done', id).code, 0);
+    assert.equal(r.state(id).stage, 'grill', 'moves on as today');
+  } finally { r.cleanup(); }
+});
+
 test('Boundary probes: a diff that edits a skip rule fails the gate until the build note adds a probe', () => {
   const r = makeRepo();
   try {
