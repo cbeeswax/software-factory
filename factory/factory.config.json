@@ -11,7 +11,7 @@
   "checks": [
     {
       "name": "test",
-      "cmd": "node --test test/"
+      "cmd": "npm test"
     }
   ],
   "models": {
