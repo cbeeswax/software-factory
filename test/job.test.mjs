@@ -1275,6 +1275,34 @@ test('intake can reject, and the queue reports free slots', () => {
   } finally { r.cleanup(); }
 });
 
+test('list and queue flag a job whose current build visit has run past three typical visits (#91)', () => {
+  const r = makeRepo();
+  try {
+    const a = toBuild(r, 'Stuck in build');
+    specDone(r, a);
+    const b = toBuild(r, 'Building fine');
+    specDone(r, b);
+    assert.deepEqual([r.state(a).stage, r.state(b).stage], ['build', 'build']);
+    // A's three closed build visits are 10 min each, and its current one is 200 min 30 s old.
+    const t = Date.now();
+    const ago = (stage, minutes) => ({ stage, at: new Date(t - minutes * 60_000).toISOString() });
+    const stuck = r.state(a);
+    stuck.history = [ago('intake', 260), ago('build', 240), ago('gate', 230), ago('build', 228), ago('gate', 218), ago('build', 216), ago('gate', 206), ago('build', 200.5)];
+    writeFileSync(join(r.root, 'factory', 'jobs', a, 'job.json'), JSON.stringify(stuck));
+    const lines = r.job('list').out.split(/\r?\n/);
+    const lineOf = (id) => lines.find((l) => l.includes(` ${id} `));
+    assert.ok(lineOf(a).endsWith('  stalled? 3h 20m in build, typical 10m 0s'), lineOf(a));
+    assert.ok(!lineOf(b).includes('stalled?'), lineOf(b));
+
+    const { running } = JSON.parse(r.job('queue').out);
+    const entryOf = (id) => running.find((j) => j.id === id);
+    assert.deepEqual(Object.keys(entryOf(a)), ['id', 'stage', 'round', 'next', 'stalled']);
+    assert.deepEqual(entryOf(a), { id: a, stage: 'build', round: stuck.round, next: entryOf(a).next, stalled: true });
+    assert.equal(typeof entryOf(a).next, 'string');
+    assert.equal(entryOf(b).stalled, false);
+  } finally { r.cleanup(); }
+});
+
 test('spec check: gaps go back to the spec writer, then to a human when they persist', () => {
   const r = makeRepo();
   try {
