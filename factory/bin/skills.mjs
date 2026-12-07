@@ -10,8 +10,15 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { installCommand, missingSkills } from '../lib/core.mjs';
-import { ROOT, loadConfig, sh } from '../lib/env.mjs';
+import {
+  installCommand,
+  missingSkills,
+} from '../lib/core.mjs';
+import {
+  ROOT,
+  loadConfig,
+  sh,
+} from '../lib/env.mjs';
 
 const cfg = loadConfig().skills;
 const mode = process.argv[2] || 'check';

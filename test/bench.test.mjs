@@ -5,7 +5,13 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_CONFIG, mergeConfig, parseDiff, scanDiff, scanSecrets } from '../factory/lib/core.mjs';
+import {
+  DEFAULT_CONFIG,
+  mergeConfig,
+  parseDiff,
+  scanDiff,
+  scanSecrets,
+} from '../factory/lib/core.mjs';
 import { credential, defineCase, fileDiff, fixture, pattern } from '../bench/fixture.mjs';
 import { BENCH_CONFIG, evaluate, scanCommit } from '../bench/adapter.mjs';
 import { buildScorecard, compareToFloor, loadCases, measureCosts, readCommitted, renderFloor, renderJson, replayHistory, runBench, scoreCase, staleProblems, validateCases } from '../bench/bench.mjs';

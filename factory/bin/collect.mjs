@@ -20,7 +20,13 @@
 //   node factory/bin/collect.mjs [--dry-run]
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { ROOT, gh, ghTry, loadConfig, sh } from '../lib/env.mjs';
+import {
+  ROOT,
+  gh,
+  ghTry,
+  loadConfig,
+  sh,
+} from '../lib/env.mjs';
 
 const cfg = loadConfig();
 const dryRun = process.argv.includes('--dry-run');

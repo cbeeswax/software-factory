@@ -3,14 +3,110 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import {
-  AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, grillFormatProblems, checkBuildNote, checkSpecCriteria, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, findMark, parseTranscriptUsage, priceRecord, sliceAfterMark, summarizeUsage, usageRecords, decideBaseCheck, decideHeadPin, decideHostMerge, jobRules, combineRuleSets, globToRegExp, mergeConfig, needsPlanReview, planReviewAhead, waivedNote,
-  parseDiff, route, scanDiff, scanSecrets, slugify, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
-  ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingIoTrace, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
-  matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
-  CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings, isBlocking, isFlag,
-  checkSlopScopes, SCAN_PATTERNS, addedDependencies, isDependencyManifest, BUILTIN_RULES, MAX_SLOP_RULES, compileSlopRules, jobOnlyFindings,
-  STAGES, countsAsRunning, localSplitStatus, nextLocalId, planStarts, stageDurations, blankRoots, editLesson,
-  STALL_STAGES, STALL_FACTOR, STALL_MIN_VISITS, STALL_FLOOR_MS, stalledJobs,
+  AUTO_ANSWER_NOTE,
+  BRIEF_ROLES,
+  BUILTIN_RULES,
+  CHECK_OUTPUT_LINES,
+  DEFAULT_CONFIG,
+  LESSON_AGENTS,
+  MAX_SLOP_RULES,
+  PR_SECTIONS,
+  SCAN_PATTERNS,
+  STAGES,
+  STALL_FACTOR,
+  STALL_FLOOR_MS,
+  STALL_MIN_VISITS,
+  STALL_STAGES,
+  addLesson,
+  addedDependencies,
+  afterGrill,
+  afterReviews,
+  autoAnswerCount,
+  blankRoots,
+  changedPaths,
+  charterFiles,
+  charterGlobs,
+  checkBuildNote,
+  checkLogNames,
+  checkReview,
+  checkSlopScopes,
+  checkSpecCriteria,
+  combineRuleSets,
+  compileSlopRules,
+  computeStats,
+  conflictRegions,
+  countsAsRunning,
+  decideApproval,
+  decideBaseCheck,
+  decideGateBase,
+  decideGateFailure,
+  decideHeadPin,
+  decideHostMerge,
+  decidePanel,
+  decideReroute,
+  decideReviewRanges,
+  editLesson,
+  failureSignature,
+  findMark,
+  finishPrDescription,
+  globToRegExp,
+  grillFormatProblems,
+  headAndTail,
+  installCommand,
+  isBlocking,
+  isDependencyManifest,
+  isFlag,
+  jobOnlyFindings,
+  jobRules,
+  lastReviewed,
+  localSplitStatus,
+  matchesAny,
+  mergeConfig,
+  missingBoundaryProbes,
+  missingIoTrace,
+  missingProbesBeyond,
+  missingSkills,
+  needsPlanReview,
+  nextLocalId,
+  parseBoundaryProbes,
+  parseDependencies,
+  parseDiff,
+  parseGrill,
+  parseTrackerCommand,
+  parseTranscriptUsage,
+  planJob,
+  planReviewAhead,
+  planStarts,
+  priceRecord,
+  renderBrief,
+  renderBriefs,
+  renderCheck,
+  renderCheckOutput,
+  renderEvidence,
+  renderFindings,
+  renderLessons,
+  renderReroute,
+  renderStall,
+  reviewRange,
+  roundReviewers,
+  route,
+  ruleAnchors,
+  sampled,
+  scanDiff,
+  scanSecrets,
+  selectLessons,
+  sliceAfterMark,
+  slopFinding,
+  slugify,
+  stageDurations,
+  stalledJobs,
+  summarizeTestOutput,
+  summarizeUsage,
+  surfacesFromPaths,
+  usageRecords,
+  validatePrDescription,
+  validateTickets,
+  waivedNote,
 } from '../factory/lib/core.mjs';
 import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, HOSTILE_TAILS } from './hostile-inputs.mjs';
 
@@ -3062,6 +3158,47 @@ test('listProblems: missing, repeated, extra and empty lists, compared as exact 
   assert.deepEqual(listProblems(odd, odd), none);
   assert.deepEqual(listProblems(['function route', 'path:factory', 'REVIEW_CONTRACTxmd'], odd), { missing: odd, duplicates: [] });
   assert.deepEqual(listProblems(['afterGrill '], ['afterGrill']), { missing: ['afterGrill'], duplicates: [] });
+});
+
+// One name per line, so two jobs that add different names touch different lines and git merges them.
+test('import lists and probes arrays have one name per line (AC10)', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const files = ['factory/bin', 'factory/lib', 'factory/dashboard', 'test', 'bench']
+    .flatMap((dir) => readdirSync(new URL(`../${dir}/`, import.meta.url), { withFileTypes: true })
+      .filter((e) => e.isFile() && e.name.endsWith('.mjs')).map((e) => `${dir}/${e.name}`))
+    .concat('install.mjs');
+  const checked = [];
+  for (const file of files) {
+    for (const [, body, specifier] of read(file).matchAll(/^import \{([^}]*)\} from '((?:\.{1,2}\/)(?:[\w-]+\/)*(?:core|env)\.mjs)';$/gm)) {
+      const names = body.split(',').map((n) => n.trim()).filter(Boolean);
+      if (names.length < 2) continue;
+      checked.push(`${file} ${specifier}`);
+      assert.equal(body, '\n' + names.map((n) => '  ' + n + ',\n').join(''), `${file}: one name per line in the import from ${specifier}`);
+      assert.deepEqual(names, [...names].sort(), `${file}: the import from ${specifier} is sorted`);
+    }
+  }
+  const required = [
+    'bench/adapter.mjs ../factory/lib/core.mjs',
+    'factory/bin/collect.mjs ../lib/env.mjs',
+    'factory/bin/job.mjs ../lib/core.mjs',
+    'factory/bin/job.mjs ../lib/env.mjs',
+    'factory/bin/skills.mjs ../lib/core.mjs',
+    'factory/bin/skills.mjs ../lib/env.mjs',
+    'factory/dashboard/server.mjs ../lib/core.mjs',
+    'factory/dashboard/server.mjs ../lib/env.mjs',
+    'factory/lib/env.mjs ./core.mjs',
+    'test/bench.test.mjs ../factory/lib/core.mjs',
+    'test/core.test.mjs ../factory/lib/core.mjs',
+    'test/job.test.mjs ../factory/lib/core.mjs',
+  ];
+  assert.deepEqual(listProblems(checked, required).missing, [], 'every multi-name core.mjs and env.mjs import was checked');
+
+  const core = read('factory/lib/core.mjs');
+  for (const key of ['anchors', 'traceAnchors']) {
+    const block = core.match(new RegExp(String.raw`^ {4}${key}: \[\n((?: {6}'[^'\n]+',\n)+) {4}\],$`, 'm'));
+    assert.ok(block, `factory/lib/core.mjs: probes.${key} has one quoted name per line`);
+    assert.deepEqual([...block[1].matchAll(/'([^'\n]+)'/g)].map((m) => m[1]), DEFAULT_CONFIG.probes[key], `factory/lib/core.mjs: probes.${key}`);
+  }
 });
 
 test('I/O trace: the default list, and a project that overrides probes.anchors keeps it (AC1)', () => {
