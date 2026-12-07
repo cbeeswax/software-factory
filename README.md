@@ -1,5 +1,16 @@
 # Software Factory
 
+An agentic software factory for Claude Code and GitHub Copilot: GitHub issues go in, reviewed pull requests come out, and its brakes are scored against planted problems in a [benchmark](#benchmark):
+
+Planted problems detected: 53 of 55; false positives: 0 of 34; replay findings: 3
+
+```bash
+git clone https://github.com/cbeeswax/software-factory.git
+node software-factory/install.mjs /path/to/your/project
+```
+
+## Overview
+
 An agentic software factory for Claude Code and GitHub Copilot. GitHub issues go in; reviewed pull requests come out. A team of specialist agents does the work, a small deterministic program decides what happens next, and a human is asked only when the stakes call for it. The pipeline is chosen for each task, and the factory remembers its mistakes so the next job does not repeat them.
 
 ```
@@ -108,12 +119,7 @@ There are no npm dependencies.
 
 ## Install it into a project
 
-```bash
-git clone https://github.com/cbeeswax/software-factory.git
-node software-factory/install.mjs /path/to/your/project
-```
-
-This copies the skill, the agents (for both Claude Code and Copilot) and the `factory/` folder into your project, adds a section to your `CLAUDE.md` and `AGENTS.md`, adds the ignore rules, installs any agent skills that are missing, registers a Claude Code hook that blocks credentials from being written, and creates the `factory` and `factory:triage` labels on GitHub. Run it again to upgrade; it never overwrites your config or lessons.
+The two commands at the top of this page clone the factory and run `install.mjs`, which copies the skill, the agents (for both Claude Code and Copilot) and the `factory/` folder into your project, adds a section to your `CLAUDE.md` and `AGENTS.md`, adds the ignore rules, installs any agent skills that are missing, registers a Claude Code hook that blocks credentials from being written, and creates the `factory` and `factory:triage` labels on GitHub. Run it again to upgrade; it never overwrites your config or lessons.
 
 Then:
 
@@ -365,9 +371,7 @@ This project implements the ideas in four talks and that skill, and says so wher
 
 ## Benchmark
 
-Planted problems detected: 53 of 55; false positives: 0 of 34; replay findings: 3
-
-That line is the head of [bench/SCORECARD.md](bench/SCORECARD.md): 89 small fixtures, most with one planted problem (a skipped test, a committed key, a stub), the rest near-misses that must not fire, scored against what the gate, the approval rules and the base check do with them today, plus a replay of the gate over this repository's accepted commits and what agents are made to read. `npm run bench` regenerates it. `npm test` fails when the committed scorecard is stale or a number is worse than `bench/floor.json`, so a change to the gate, routing, approval rules or briefs shows its effect in its own diff.
+The headline at the top of this page is the head of [bench/SCORECARD.md](bench/SCORECARD.md): 89 small fixtures, most with one planted problem (a skipped test, a committed key, a stub), the rest near-misses that must not fire, scored against what the gate, the approval rules and the base check do with them today, plus a replay of the gate over this repository's accepted commits and what agents are made to read. `npm run bench` regenerates it. `npm test` fails when the committed scorecard is stale or a number is worse than `bench/floor.json`, so a change to the gate, routing, approval rules or briefs shows its effect in its own diff.
 
 It measures how well the brakes catch bad work and what agents are made to read. It does not measure the quality of the software the factory builds. Real-job numbers (rework rounds, gate failures, tokens, from `node factory/bin/job.mjs stats`) are a separate measure, and need many jobs to mean anything.
 
