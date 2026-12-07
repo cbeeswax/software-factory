@@ -2,7 +2,7 @@
 
 An agentic software factory for Claude Code and GitHub Copilot: GitHub issues go in, reviewed pull requests come out, and its brakes are scored against planted problems in a [benchmark](#benchmark):
 
-Planted problems detected: 60 of 62; false positives: 0 of 40; replay findings: 3
+Planted problems detected: 64 of 66; false positives: 0 of 42; replay findings: 3
 
 ```text
 /plugin marketplace add cbeeswax/software-factory

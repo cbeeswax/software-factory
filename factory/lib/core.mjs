@@ -2091,6 +2091,11 @@ const mermaidBlocks = (body) => [...body.matchAll(/```mermaid\n([\s\S]*?)```/g)]
 // Longest first, so the first one found at a position is the longest arrow there.
 const SEQUENCE_ARROWS = ['<<-->>', '<<->>', '-->>', '->>', '-->', '--x', '--)', '->', '-x', '-)'];
 const SEQUENCE_KEYWORDS = new Set('participant actor Note note loop alt else opt par and end rect critical option break box activate deactivate autonumber create destroy title link links'.split(' '));
+// Mermaid 11's sequence lexer reads these as keywords wherever a participant name starts, in any case.
+const KEYWORD_NAME = /^(?:participant|actor|create|destroy|box|loop|rect|opt|alt|else|par_over|par|and|critical|option|break|end|left of|right of|links|link|properties|details|over|note|activate|deactivate|autonumber|off|sequenceDiagram)\b|^title(?:\s|$)/i;
+const ENTITY = /#\w+;/g; // the form mermaid's encodeEntities protects; use only with replace or matchAll
+const SEMICOLON_FIX = 'mermaid reads ";" as the end of a statement, so the rest of the line breaks the diagram. Write a comma instead, or #59; where a semicolon is really meant.';
+const HASH_FIX = 'mermaid reads "#" as the start of a comment and drops the rest of the text. Write #35; for a "#", and end an entity code with ";" as in #59;.';
 
 /** The participant names on either side of the first arrow in a message's head, or null when it has none. */
 function sequenceEnds(head) {
@@ -2103,29 +2108,62 @@ function sequenceEnds(head) {
   return null;
 }
 
+/** How mermaid misreads a participant name in a message, or null when it reads it as a name. */
+function misreadName(name) {
+  const part = ['--', '<', '>', ';'].find((s) => name.includes(s)) ?? (name.endsWith('-') ? '-' : null);
+  if (part === ';') return '";" as the end of a statement';
+  if (part) return `"${part}" as part of an arrow`;
+  const keyword = name.match(KEYWORD_NAME);
+  return keyword ? `"${keyword[0].trimEnd()}" as a keyword` : null;
+}
+
 /**
  * The parse errors GitHub's mermaid renderer is known to hit in a sequence diagram, one message each.
  * Lines count from the first line inside the fence, as GitHub's "Parse error on line N" does. A line it cannot read passes.
+ * The rules are read from mermaid 11.17.2's lexer; "Known gaps" in factory/DESIGN.md lists what they miss and over-report.
  */
 function lintSequence(body) {
   const problems = [];
   for (const [i, raw] of body.split('\n').entries()) {
     const line = raw.trim();
-    const colon = line.indexOf(':');
-    if (colon < 0 || line.startsWith('%%') || SEQUENCE_KEYWORDS.has(line.split(/\s/, 1)[0])) continue;
+    if (!line || line.startsWith('%%')) continue;
     const at = `Sequence diagram, line ${i + 1}: `;
-    const head = line.slice(0, colon);
-    const ends = sequenceEnds(head);
-    if (!ends) {
-      if (head.includes('>')) problems.push(`${at}"${head.trim()}" has no arrow mermaid knows. Use one of ->>, -->>, ->, -->.`);
-      continue;
+    const colon = line.indexOf(':');
+    const first = line.split(/\s/, 1)[0];
+    const head = colon < 0 ? '' : line.slice(0, colon);
+    const mayBeMessage = colon >= 0 && !SEQUENCE_KEYWORDS.has(first);
+    const ends = mayBeMessage ? sequenceEnds(head) : null;
+    if (ends) {
+      for (const name of ends) {
+        const reads = misreadName(name);
+        if (!reads) continue;
+        const id = name.split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join('') || 'Participant';
+        const safeId = KEYWORD_NAME.test(id) ? `${id}Participant` : id;
+        problems.push(`${at}"${name}" is a participant name in a message, and mermaid reads ${reads}. Declare it once as "participant ${safeId} as ${name}" and use ${safeId} in messages.`);
+      }
+    } else if (mayBeMessage && head.includes('>')) {
+      problems.push(`${at}"${head.trim()}" has no arrow mermaid knows. Use one of ->>, -->>, ->, -->.`);
     }
-    for (const name of ends) {
-      const part = ['--', '<', '>', ';'].find((s) => name.includes(s)) ?? (name.endsWith('-') ? '-' : null);
-      if (!part) continue;
-      const id = name.split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join('') || 'Participant';
-      const reads = part === ';' ? '";" as the end of a statement' : `"${part}" as part of an arrow`;
-      problems.push(`${at}"${name}" is a participant name in a message, and mermaid reads ${reads}. Declare it once as "participant ${id} as ${name}" and use ${id} in messages.`);
+    // Only a message's text is read for ";": a ";" in its names is reported above.
+    if ((ends ? line.slice(colon + 1) : line).replace(ENTITY, '').includes(';')) problems.push(at + SEMICOLON_FIX);
+    const text = ends || (colon >= 0 && first.toLowerCase() === 'note') ? line.slice(colon + 1) : '';
+    if (text.replace(ENTITY, '').includes('#')) problems.push(at + HASH_FIX);
+  }
+  return problems;
+}
+
+// A lowercase end as a flowchart node id: at the start of a line, or right after an arrow.
+const FLOW_END_START = /^end(?=\s*(?:[-[({>&@]|:::|==|~~~))/;
+const FLOW_END_AFTER = /(?:-->|---|===|==>|\.->|-\.+-|--[ox]|~~~)\s*(?:\|[^|]*\|\s*)?end(?!\w)/;
+
+/** The flowchart lines mermaid 11 cannot parse that a line-by-line reading can find, one message each. */
+function lintFlowchart(body) {
+  const problems = [];
+  for (const [i, raw] of body.split('\n').entries()) {
+    const line = raw.trim();
+    if (line.startsWith('%%') || line === 'end') continue;
+    if (FLOW_END_START.test(line) || FLOW_END_AFTER.test(line)) {
+      problems.push(`Component diagram, line ${i + 1}: "end" is a node id, and mermaid reads a lowercase end as the close of a subgraph. Rename the node, or write its id as End.`);
     }
   }
   return problems;
@@ -2149,9 +2187,11 @@ export function validatePrDescription(text) {
   const comp = mermaidBlocks(sectionBody(t, '## Component diagram'))[0];
   if (!comp) problems.push('"## Component diagram" needs a mermaid code block.');
   else {
-    if (!/^\s*(flowchart|graph)\b/m.test(comp)) problems.push('The component diagram must be a mermaid flowchart.');
+    const flowchart = /^\s*(flowchart|graph)\b/m.test(comp);
+    if (!flowchart) problems.push('The component diagram must be a mermaid flowchart.');
     if (!/:::(added|changed)\b/.test(comp)) problems.push('The component diagram marks nothing as added or changed. Tag each component with :::added, :::changed or :::unchanged.');
     if (!/:::unchanged\b/.test(comp)) problems.push('The component diagram shows no unchanged component. Include the existing parts the change connects to, tagged :::unchanged, so a reader sees where it fits.');
+    if (flowchart) problems.push(...lintFlowchart(comp));
   }
   const seq = mermaidBlocks(sectionBody(t, '## Sequence diagram'))[0];
   if (!seq) problems.push('"## Sequence diagram" needs a mermaid code block.');
