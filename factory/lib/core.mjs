@@ -2646,10 +2646,14 @@ function noteItems(lines) {
   return items;
 }
 
-/** A backticked span read as a committed file's path, or null when it is not a citation. */
+/**
+ * A backticked span read as a committed file's path, or null when it is not a citation.
+ * A span that names no file (empty, or only `/`, once normalized, such as `./` or `/:12`) is not a citation.
+ */
 function citedPath(span) {
   if (/\s/.test(span) || !span.includes('/') || /^[a-z][a-z0-9+.-]*:\/\//.test(span) || /[*?{[]/.test(span)) return null;
-  return span.replace(/^\.\//, '').replace(/\\/g, '/').replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, '');
+  const path = span.replace(/^\.\//, '').replace(/\\/g, '/').replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, '');
+  return path === '' || path === '/' ? null : path;
 }
 
 /** What one criterion's items prove: cited paths, the by-hand how, and whether it is marked not met. */
