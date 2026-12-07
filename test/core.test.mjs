@@ -4476,3 +4476,11 @@ test('planStarts: ready tickets before issues, capped at the free slots (AC10)',
   assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: -1 }), []);
   assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: 10 }), all);
 });
+
+test('the builder waits for its tests and checks to finish and never starts them in the background (#91)', () => {
+  const agent = readFileSync(new URL('../.claude/agents/factory-builder.md', import.meta.url), 'utf8');
+  assert.ok(agent.includes('1. Take the plan one task at a time. For each: failing test first, then the code, then run the tests and wait for the command to finish before you go on. Never start a test run or `node factory/bin/checks.mjs` as a background task: if you go on or hand back before it ends, nobody acts on its result, and the job sits in build until someone notices.'));
+  assert.ok(agent.includes('4. **Run the gate\'s checks** and fix what fails: `node factory/bin/checks.mjs "<worktree>"`. Wait for the command to finish and read its result before you go on; never start it as a background task.'));
+  assert.ok(!agent.includes('npm test'));
+  assert.ok(!agent.includes('run_in_background'));
+});
