@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRIEF_ROLES, renderBriefs } from '../factory/lib/core.mjs';
@@ -66,12 +66,23 @@ function toBuild(r, title, intake = ['--risk', 'low', '--surfaces', 'logic'], ty
   return id;
 }
 
+// A spec check file in the template's format, with a Probes beyond table and the closing line.
+const READABLE_GRILL = '# Spec check, round 1: REVISE\n\n## Verdict\nOne gap, settled by the code.\n\n## Questions for a human\nNone.\n\n'
+  + '## Gaps the spec writer should close\n- **Gap:** what an empty list returns.\n  **Answer:** return null.\n  **Needs a human:** no\n\n'
+  + '## Claims checked\nThe claim about `src/app.js` holds.\n\n## Probes beyond the spec\n\n| Probe | Input | Expected |\n|---|---|---|\n'
+  + '| list empty | `first([])` | pass |\n\nRESULT: result=revise summary="one gap"\n';
+// Job 30's shape: `gap:` under Claims checked reads as a field label, so the factory cannot read the file.
+const UNREADABLE_CLAIM = 'Accepted limit, not a gap: old jobs keep their files.';
+const UNREADABLE_GRILL = READABLE_GRILL.replace('The claim about `src/app.js` holds.', UNREADABLE_CLAIM);
+// Readable, with one gap only a person can settle.
+const HUMAN_GRILL = READABLE_GRILL.replace('**Needs a human:** no', '**Needs a human:** yes, scope');
+
 // The spec is written; pass the spec check so the job moves on.
 function specDone(r, id, result = 'clear') {
   let out = { out: '' };
   if (r.state(id).stage === 'spec') { out = r.job('spec-done', id); assert.equal(out.code, 0); }
   if (r.state(id).stage !== 'grill') return out;
-  r.jobFile(id, `grill-${r.state(id).specRound}.md`, 'checked\n');
+  r.jobFile(id, `grill-${r.state(id).specRound}.md`, HUMAN_GRILL);
   return r.job('grill', id, '--result', result, '--summary', 'checked');
 }
 
@@ -1383,6 +1394,51 @@ test('Boundary probes: spec-done refuses until the probes pass, grill needs a ne
     assert.deepEqual([r.state(id).stage, r.state(id).waitingFor], ['needs-human', 'answers']);
     assert.match(r.state(id).blockedReason, /probes-2\.md/);
     assert.doesNotMatch(r.state(id).blockedReason, /grill-2\.md|Answer the questions/);
+  } finally { r.cleanup(); }
+});
+
+test('spec check: grill refuses a revise or ask file the factory cannot read, and accepts it as clear', () => {
+  const r = makeRepo();
+  try {
+    const header = 'grill-1.md is not in the format the factory reads (see "Output" in .claude/agents/factory-grill.md). Rewrite it; it has:';
+    const problem = `- the spec check file has content the factory does not read under "## Claims checked": "${UNREADABLE_CLAIM}"`;
+    const id = toBuild(r, 'Unreadable spec check', undefined, 'feature');
+    assert.equal(r.job('spec-done', id).code, 0);
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const before = readFileSync(join(dir, 'job.json'), 'utf8');
+    r.jobFile(id, 'grill-1.md', UNREADABLE_GRILL);
+    for (const result of ['revise', 'ask']) {
+      const g = r.job('grill', id, '--result', result);
+      assert.deepEqual([g.code, readFileSync(join(dir, 'job.json'), 'utf8')], [1, before], `${result}: refused, no state change`);
+      assert.ok(g.out.includes(`ERROR: ${header}\n${problem}\n`), `${result}: ${g.out}`);
+      assert.deepEqual(g.out.split('\n').filter((l) => l.startsWith('- ')), [problem], `${result}: one problem`);
+      for (const root of [r.root, tmpdir(), homedir()]) assert.ok(!g.out.includes(root), `${result}: no local root`);
+    }
+    assert.match(r.job('grill', id, '--result', 'clear').out, /Spec check passed/, 'a clear file is not read');
+
+    const ok = toBuild(r, 'Readable spec check', undefined, 'feature');
+    assert.equal(r.job('spec-done', ok).code, 0);
+    r.jobFile(ok, 'grill-1.md', READABLE_GRILL);
+    const g = r.job('grill', ok, '--result', 'revise');
+    assert.equal(g.code, 0, g.out);
+    assert.match(g.out, /gaps the spec writer can close/);
+    assert.deepEqual([r.state(ok).stage, r.state(ok).specRound], ['spec', 2]);
+
+    const probed = toBuild(r, 'Readable spec check with probes', undefined, 'feature');
+    r.jobFile(probed, 'spec.md', PROBED_SPEC);
+    assert.equal(r.job('spec-done', probed).code, 0);
+    r.jobFile(probed, 'grill-1.md', READABLE_GRILL);
+    assert.equal(r.job('grill', probed, '--result', 'revise').code, 0, 'the Probes beyond row first([]) is new to PROBED_SPEC');
+
+    const both = toBuild(r, 'Unreadable spec check without probes', undefined, 'feature');
+    r.jobFile(both, 'spec.md', PROBED_SPEC);
+    assert.equal(r.job('spec-done', both).code, 0);
+    const bothDir = join(r.root, 'factory', 'jobs', both);
+    const bothBefore = readFileSync(join(bothDir, 'job.json'), 'utf8');
+    r.jobFile(both, 'grill-1.md', UNREADABLE_GRILL.slice(0, UNREADABLE_GRILL.indexOf('## Probes beyond the spec')));
+    const refused = r.job('grill', both, '--result', 'revise');
+    assert.deepEqual([refused.code, readFileSync(join(bothDir, 'job.json'), 'utf8')], [1, bothBefore], 'refused, no state change');
+    assert.match(refused.out, new RegExp(`^ERROR: grill-1\\.md needs a "## Probes beyond the spec"[^\\n]*\\n${header.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n- [^\\n]+\\n$`));
   } finally { r.cleanup(); }
 });
 

@@ -2,7 +2,7 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { BRIEF_ROLES, DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, changedPaths, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateFailure, failureSignature, decideGateBase, decideHeadPin, decidePanel, decideReroute, decideReviewRanges, isFlag, mergeConfig, missingBoundaryProbes, missingIoTrace, parseGrill, planJob, renderBrief, renderCheck, renderCheckOutput, route, scanDiff, scanSecrets, validatePrDescription } from '../factory/lib/core.mjs';
+import { BRIEF_ROLES, DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, changedPaths, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateFailure, failureSignature, grillFormatProblems, decideGateBase, decideHeadPin, decidePanel, decideReroute, decideReviewRanges, isFlag, mergeConfig, missingBoundaryProbes, missingIoTrace, parseGrill, planJob, renderBrief, renderCheck, renderCheckOutput, route, scanDiff, scanSecrets, validatePrDescription } from '../factory/lib/core.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
 export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, { approval: { autoMerge: true, auditRate: 0 } });
@@ -36,6 +36,8 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     for (const p of evidence) signals.push({ probe: 'evidence', outcome: 'block', rule: p.rule });
     // A fixture without a gate record is about something else, so its gate counts as one that ran checks.
     const job = { id: 'bench', title: 'bench', ...fixture.job, lastGate: fixture.gate ?? { none: false, checks: [] }, plan: { autoMerge: true } };
+    // The spec check's write-time refusal: every grill fixture is a REVISE file, so each format problem blocks it.
+    if (fixture.grill !== undefined) signals.push(...grillFormatProblems(parseGrill(fixture.grill)).map(() => ({ probe: 'grill', outcome: 'block', rule: 'grill-format' })));
     // The spec check's auto-answer: each reason the factory would not accept the recommendations itself.
     if (fixture.grill !== undefined) for (const h of afterGrill(job, 'ask', cfg, parseGrill(fixture.grill), [], fixture.files ?? files).held ?? []) signals.push({ probe: 'grill', outcome: 'human', rule: 'auto-answer-held' });
     for (const r of decideApproval({ job, recommendation: 'merge', files: touched }, cfg).reasons) signals.push({ probe: 'approval', outcome: 'human', rule: approvalRule(r) });

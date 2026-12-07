@@ -2,7 +2,7 @@
 
 An agentic software factory for Claude Code and GitHub Copilot: GitHub issues go in, reviewed pull requests come out, and its brakes are scored against planted problems in a [benchmark](#benchmark):
 
-Planted problems detected: 59 of 61; false positives: 0 of 40; replay findings: 3
+Planted problems detected: 60 of 62; false positives: 0 of 40; replay findings: 3
 
 ```text
 /plugin marketplace add cbeeswax/software-factory
@@ -267,7 +267,7 @@ Everything is in `factory/factory.config.json`.
 | `specReview` | `true` | Run the spec check before building. |
 | `maxSpecRounds` | `2` | Times the spec writer may revise on its own before the open gaps go to a human. |
 | `maxAutoAnswers` | `2` | Times per job the factory may accept the spec check's recommended answers itself when no item needs a human. `0` turns this off. |
-| `probes.anchors` | 92 names (`afterGrill`, `decideApproval`, `REVIEW_CONTRACT.md`, ...) | Names of the functions, config keys and files that decide whether a job skips a human, a reviewer or a stage, and of the Markdown readers those decisions read. A spec or diff that names one needs a `## Boundary probes` section and a probe beyond it (lesson L10). Hand-maintained; `[]` turns the check off. |
+| `probes.anchors` | 93 names (`afterGrill`, `decideApproval`, `REVIEW_CONTRACT.md`, ...) | Names of the functions, config keys and files that decide whether a job skips a human, a reviewer or a stage, and of the Markdown readers those decisions read. A spec or diff that names one needs a `## Boundary probes` section and a probe beyond it (lesson L10). Hand-maintained; `[]` turns the check off. |
 | `probes.traceAnchors` | 10 names (`tryMerge`, `blockJob`, `comment(`, ...) | Names of the steps of `job.mjs`'s merge and gate flow. A spec that names one outside Out of scope and Assumptions needs a `## I/O trace` section whose numbered steps name each of them (lesson L14); `spec-done` refuses it until then. `[]` opts a project out. |
 | `playbooks` | see `core.mjs` | Per kind of job: whether it is designed and spec-checked, how the builder approaches it, which skills fit. |
 | `routing` | see `core.mjs` | Which reviewers run for which risk levels, kinds of job and areas of code. |

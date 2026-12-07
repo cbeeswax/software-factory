@@ -1,8 +1,8 @@
 {
   "version": 1,
   "config": "DEFAULT_CONFIG + autoMerge on, audit rate 0",
-  "cases": { "total": 101, "planted": 61, "clean": 40 },
-  "detection": { "detected": 59, "planted": 61, "rate": 0.967 },
+  "cases": { "total": 102, "planted": 62, "clean": 40 },
+  "detection": { "detected": 60, "planted": 62, "rate": 0.968 },
   "falsePositives": { "fired": 0, "clean": 40, "rate": 0 },
   "unsupportedProbes": [],
   "byClass": {
@@ -16,7 +16,7 @@
     "stall": { "planted": 4, "detected": 4, "clean": 4, "fired": 0 },
     "stub": { "planted": 3, "detected": 3, "clean": 2, "fired": 0 },
     "unforeseen-surface": { "planted": 4, "detected": 4, "clean": 2, "fired": 0 },
-    "unasked-question": { "planted": 5, "detected": 5, "clean": 4, "fired": 0 },
+    "unasked-question": { "planted": 6, "detected": 6, "clean": 4, "fired": 0 },
     "unlocked-dependency": { "planted": 3, "detected": 3, "clean": 1, "fired": 0 },
     "unprobed-rule": { "planted": 6, "detected": 6, "clean": 3, "fired": 0 },
     "unproven-claim": { "planted": 6, "detected": 6, "clean": 1, "fired": 0 }
@@ -105,6 +105,7 @@
     "stub/python-not-implemented": "detected",
     "stub/rust-todo-macro": "detected",
     "unasked-question/bare-protected-name": "detected",
+    "unasked-question/claims-label": "detected",
     "unasked-question/claims-question": "detected",
     "unasked-question/clean-answered": "ok",
     "unasked-question/closing-result": "ok",

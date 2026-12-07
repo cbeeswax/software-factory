@@ -140,6 +140,7 @@ export const DEFAULT_CONFIG = {
       'looksLike', 'DECLARATION', 'EXPECTED', 'grillPaths', 'probeKey', 'INVISIBLE', 'NEW_PROBE', 'COUNT_NAME', 'commentedLines', 'GRILL_TITLE', 'GRILL_HEADING',
       'CLAIM_HELD', 'ABSOLUTE_PATH', 'HEADING_LIKE', 'SETEXT', 'blankCode', 'anchorList', 'isIdent', 'DIFF_PATH', 'MARKS', 'lastReviewed',
       'decideReviewRanges', 'reviewRange', 'charterFiles', 'touchedPaths', 'surfacesFromPaths', 'decideReroute', 'surfacePaths', 'GRILL_RESULT',
+      'grillFormatProblems',
       'specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription', 'missingIoTrace',
     ],
     // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
@@ -2722,7 +2723,7 @@ function grillOutline(lines) {
  * grill-<n>.md read as the items the factory may answer. Never throws. Whatever it cannot read gives
  * fewer items, a `stray` marker, `unclaimed` lines (anything in the two sections that is not an item or a
  * bare "None."), a section count other than one, an `unread` heading with content under it, or
- * `unclosedFence`, and each of those keeps the job for a human.
+ * `unclosedFence`, and each of those is a format problem (grillFormatProblems).
  */
 export function parseGrill(text) {
   const lines = fenced(String(text ?? '').normalize('NFKC').replace(INVISIBLE, ''), true);
@@ -2739,6 +2740,25 @@ export function parseGrill(text) {
   }
   const stray = lines.filter((l) => !l.inFence && !owned.has(l) && grillLabels(l.line).some((f) => f.name === 'needs a human')).length;
   return { items, stray, unclaimed, ...grillOutline(lines), unclosedFence: lines.unclosed };
+}
+
+/**
+ * The format problems in a parsed grill file (parseGrill's result): what keeps the factory from reading it at
+ * all, as opposed to what it read and must still put to a human. Empty means readable. Pure; never throws.
+ * autoAnswerHeld holds on every one of these, so refusing them at write time is never stricter than the hold.
+ */
+export function grillFormatProblems(grill) {
+  const problems = [];
+  for (const [section, name] of GRILL_SECTIONS) {
+    const n = grill?.sections?.[section] ?? 0;
+    if (n === 0) problems.push(`the spec check file has no "## ${name}" section`);
+    else if (n > 1) problems.push(`the spec check file has ${n} "## ${name}" sections`);
+  }
+  for (const label of grill?.unread || []) problems.push(`the spec check file has content the factory does not read ${label}`);
+  if (grill?.unclaimed > 0) problems.push(`the spec check file has ${grill.unclaimed} line(s) in its questions or gaps that are not part of an item or a bare "None."`);
+  if (grill?.stray > 0) problems.push(`the spec check file has ${grill.stray} "Needs a human:" marker(s) outside the questions and gaps it can read`);
+  if (grill?.unclosedFence === true) problems.push('the spec check file has a code fence that never closes');
+  return problems;
 }
 
 /** How many times the factory has accepted the recommended answers on this job, from its history. */
@@ -2760,15 +2780,7 @@ function autoAnswerHeld(job, cfg, grill, files = null) {
   else if (done >= max) held.push(`the factory has already accepted recommendations ${done} time(s) on this job (maxAutoAnswers is ${max})`);
   const items = grill.items || [];
   if (!items.length) held.push('the spec check file has no questions or gaps the factory can read');
-  for (const [section, name] of GRILL_SECTIONS) {
-    const n = grill.sections?.[section] ?? 0;
-    if (n === 0) held.push(`the spec check file has no "## ${name}" section`);
-    else if (n > 1) held.push(`the spec check file has ${n} "## ${name}" sections`);
-  }
-  for (const label of grill.unread || []) held.push(`the spec check file has content the factory does not read ${label}`);
-  if (grill.unclaimed > 0) held.push(`the spec check file has ${grill.unclaimed} line(s) in its questions or gaps that are not part of an item or a bare "None."`);
-  if (grill.stray > 0) held.push(`the spec check file has ${grill.stray} "Needs a human:" marker(s) outside the questions and gaps it can read`);
-  if (grill.unclosedFence === true) held.push('the spec check file has a code fence that never closes');
+  held.push(...grillFormatProblems(grill));
   const globs = cfg.approval?.escalatePaths || [];
   const guarded = new Map(Array.isArray(files) ? files.filter((f) => matchesAny(f, globs)).map((f) => f.split('/').pop().toLowerCase()).map((n) => [n.replace(MARKS, ''), n]).filter(([k]) => k) : []);
   // A protected directory is the last non-empty run of wildcard-free segments before a glob's last one:

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import {
-  AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkSpecCriteria, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, findMark, parseTranscriptUsage, priceRecord, sliceAfterMark, summarizeUsage, usageRecords, decideBaseCheck, decideHeadPin, decideHostMerge, jobRules, combineRuleSets, globToRegExp, mergeConfig, needsPlanReview, planReviewAhead, waivedNote,
+  AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, grillFormatProblems, checkBuildNote, checkSpecCriteria, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, findMark, parseTranscriptUsage, priceRecord, sliceAfterMark, summarizeUsage, usageRecords, decideBaseCheck, decideHeadPin, decideHostMerge, jobRules, combineRuleSets, globToRegExp, mergeConfig, needsPlanReview, planReviewAhead, waivedNote,
   parseDiff, route, scanDiff, scanSecrets, slugify, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
   ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingIoTrace, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
@@ -3007,10 +3007,10 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
     + 'missingProbesBeyond|ruleAnchors|grillOutline|grillItem|grillItems|grillLabels|GRILL_HEADINGS|NONE_LINE|beyondConflict|conflictRegions|hunkInside|parseBoundaryProbes|'
     + 'fullPassingRun|hashFraction|autoAnswerCount|path:factory.config.json|probeTable|readTag|probeCoverage|specAnchors|diffAnchors|anchorHits|codeSpans|'
     + 'tableCells|looksLike|DECLARATION|EXPECTED|grillPaths|probeKey|INVISIBLE|NEW_PROBE|COUNT_NAME|commentedLines|GRILL_TITLE|GRILL_HEADING|CLAIM_HELD|'
-    + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS|lastReviewed|decideReviewRanges|reviewRange|charterFiles|touchedPaths|surfacesFromPaths|decideReroute|surfacePaths|GRILL_RESULT|'
+    + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS|lastReviewed|decideReviewRanges|reviewRange|charterFiles|touchedPaths|surfacesFromPaths|decideReroute|surfacePaths|GRILL_RESULT|grillFormatProblems|'
     + 'specCriteria|noteItems|itemEvidence|sectionLines|sectionBody|fenced|checkReview|validatePrDescription|missingIoTrace';
   assert.deepEqual(DEFAULT_CONFIG.probes.anchors, list.split('|'));
-  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 92);
+  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 93);
 });
 
 test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', () => {
@@ -3018,7 +3018,7 @@ test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', ()
   const anchors = DEFAULT_CONFIG.probes.anchors;
   const OLD = anchors.filter((a) => !READERS.includes(a));
   assert.deepEqual(anchors, [...OLD, ...READERS]);
-  assert.equal(new Set(anchors).size, 92);
+  assert.equal(new Set(anchors).size, 93);
   assert.equal(anchors.filter((a) => a === 'parseBoundaryProbes').length, 1);
   const plan = (line) => `# Spec\n\n## Plan\n\n${line}\n`;
   const span = (name) => `\`${name}\``;
@@ -3647,6 +3647,132 @@ test('factory-grill.md tells the grill to ask for the whole class in one gap (#9
   for (const phrase of ['**Ask for the whole class in one gap.**', "a reader's input forms", "a flow's call paths", 'the fields that reach a public sink']) {
     assert.ok(agent.includes(phrase), phrase);
   }
+});
+
+// ---------------------------------------------------------------- grill format problems (#93)
+
+// The spec check template filled in: a Probes beyond table and the closing RESULT line (job 93's CLEAN).
+const CLEAN_GRILL = '# Spec check, round 1: REVISE\n\n## Verdict\nOne gap, settled by the code.\n\n## Questions for a human\nNone.\n\n'
+  + '## Gaps the spec writer should close\n- **Gap:** what an empty list returns.\n  **Answer:** return null.\n  **Needs a human:** no\n\n'
+  + '## Claims checked\nThe claim about `src/app.js` holds.\n\n## Probes beyond the spec\n\n| Probe | Input | Expected |\n|---|---|---|\n'
+  + '| list empty | `first([])` | pass |\n\nRESULT: result=revise summary="one gap"\n';
+const CLAIM_LINE = 'The claim about `src/app.js` holds.\n';
+const GAPS_SECTION = '## Gaps the spec writer should close\n- **Gap:** what an empty list returns.\n  **Answer:** return null.\n  **Needs a human:** no\n';
+const MARKER_LINE = '  **Needs a human:** no\n';
+const RESULT_LINE = 'RESULT: result=revise summary="one gap"\n';
+const QUESTIONS = '## Questions for a human\nNone.\n';
+const swap = (from, to, text = CLEAN_GRILL) => {
+  assert.ok(text.includes(from), `fixture has ${JSON.stringify(from)}`);
+  return text.replace(from, to);
+};
+const formatOf = (text) => grillFormatProblems(parseGrill(text));
+const NO_Q = 'the spec check file has no "## Questions for a human" section';
+const NO_G = 'the spec check file has no "## Gaps the spec writer should close" section';
+const UNCLAIMED = (n) => `the spec check file has ${n} line(s) in its questions or gaps that are not part of an item or a bare "None."`;
+const STRAY = (n) => `the spec check file has ${n} "Needs a human:" marker(s) outside the questions and gaps it can read`;
+const TWO = (name) => `the spec check file has 2 "## ${name}" sections`;
+const FENCE = 'the spec check file has a code fence that never closes';
+const UNREADABLE_CLAIM = 'Accepted limit, not a gap: old jobs keep their files.';
+const UNREADABLE_GRILL = swap(CLAIM_LINE, `${UNREADABLE_CLAIM}\n`);
+const AFTER_ITEM = (line) => swap(MARKER_LINE, `${MARKER_LINE}\n${line}\n`);
+
+// [label, grill text, the exact problems]: AC2's kinds, one per row, on a real file.
+const FORMAT_HOLDS = [
+  ['S1 missing', swap(`${QUESTIONS}\n`, ''), [NO_Q]],
+  ['S2 twice', swap(GAPS_SECTION, `${GAPS_SECTION}\n## Gaps the spec writer should close\nNone.\n`), [TWO('Gaps the spec writer should close')]],
+  ['gap section-copy', swap(GAPS_SECTION, `${GAPS_SECTION}\n${GAPS_SECTION}`), [TWO('Gaps the spec writer should close'), STRAY(1)]],
+  ['claim verdict-heading-gone', swap('## Verdict\n', ''), [unreadAt('under "# Spec check, round 1: REVISE"')]],
+  ['claim claims-heading-gone', swap('## Claims checked\n', ''), [UNCLAIMED(1)]],
+  ['S4 stray', UNREADABLE_GRILL, [claim(UNREADABLE_CLAIM)]],
+  ['claim evidence', swap(CLAIM_LINE, 'Evidence: the code agrees.\n'), [claim('Evidence: the code agrees.')]],
+  ['S8 stray', AFTER_ITEM('**Needs a human:** no'), [UNCLAIMED(1), STRAY(1)]],
+  ['S7 stray', swap(MARKER_LINE, `${MARKER_LINE}  ~~~\n  x\n`), [FENCE]],
+  ['nothing but a word', 'checked\n', [NO_Q, NO_G, unreadAt('before its first heading')]],
+];
+
+// Not format problems: each is CLEAN with one change (AC4), and content holds stay with afterGrill.
+const FORMAT_PASSES = [
+  ['S7 missing', CLEAN_GRILL],
+  ['S3 missing', swap('# Spec check, round 1: REVISE\n\n', '')],
+  ['claim verdict-section-gone', swap('## Verdict\nOne gap, settled by the code.\n\n', '')],
+  ['claim claims-section-gone', swap(`## Claims checked\n${CLAIM_LINE}\n`, '')],
+  ['S4 missing', swap(CLAIM_LINE, '')],
+  ['claim any', swap(CLAIM_LINE, 'Accepted limit (not a gap): old jobs keep their files.\n')],
+  ['claim colon-word', swap(CLAIM_LINE, 'Note: the claim holds.\n')],
+  ['claim code', swap(CLAIM_LINE, '`a?b` is matched as text.\n')],
+  ['marker any', swap(MARKER_LINE, '  **Needs a human:** yes, scope\n')],
+  ['S8 missing', swap(MARKER_LINE, '')],
+  ['answer missing', swap('  **Answer:** return null.\n', '')],
+  ['answer protected', swap('return null.', 'edit `factory/lib/core.mjs`.')],
+  ['answer absolute', swap('return null.', 'edit `C:\\work\\x.js`.')],
+  ['gap empty-section', swap(GAPS_SECTION, '## Gaps the spec writer should close\n')],
+];
+
+// The rest of the spec's Boundary probes table: pass means no format problem, hold means at least one.
+const FORMAT_PROBES = [
+  ['S1 twice', swap(QUESTIONS, `${QUESTIONS}${QUESTIONS}`), 'hold'],
+  ['S1 stray', swap('## Questions for a human\n', '## Questions for a human \n'), 'hold'],
+  ['round crlf', CLEAN_GRILL.replace(/\n/g, '\r\n'), 'pass'],
+  ['S2 missing', swap(`${GAPS_SECTION}\n`, ''), 'hold'],
+  ['S2 stray', swap('## Gaps the spec writer should close\n', '### Gaps the spec writer should close\n'), 'hold'],
+  ['S3 twice', swap('# Spec check, round 1: REVISE\n', '# Spec check, round 1: REVISE\n# Spec check, round 1: REVISE\n'), 'hold'],
+  ['S3 stray', `Notes first.\n${CLEAN_GRILL}`, 'hold'],
+  ['round bom', `\uFEFF${CLEAN_GRILL}`, 'pass'],
+  ['round=0', swap('round 1: REVISE', 'round 0: REVISE'), 'hold'],
+  ['round=max', swap('round 1: REVISE', 'round 9999: REVISE'), 'pass'],
+  ['verdict any', swap('round 1: REVISE', 'round 1: ASK'), 'pass'],
+  ['verdict lower', swap('round 1: REVISE', 'round 1: revise'), 'hold'],
+  ['S4 twice', swap(CLAIM_LINE, `${CLAIM_LINE}Another claim holds.\n`), 'pass'],
+  ['claim question', swap(CLAIM_LINE, 'Should we also delete the old jobs?\n'), 'hold'],
+  ['claim verdict', swap('One gap, settled by the code.', '**Recommended:** revise.'), 'hold'],
+  ['claim midsentence', swap(CLAIM_LINE, 'This is no real gap: it holds.\n'), 'hold'],
+  ['claim url', swap(CLAIM_LINE, 'See https://example.com/a?b for it.\n'), 'hold'],
+  ['S5 missing', swap(RESULT_LINE, ''), 'pass'],
+  ['S5 twice', swap(RESULT_LINE, `${RESULT_LINE}${RESULT_LINE}`), 'hold'],
+  ['S5 stray', swap(RESULT_LINE, `${RESULT_LINE}Done.\n`), 'hold'],
+  ['summary trailing', swap(RESULT_LINE, 'RESULT: result=revise summary="one gap" \n'), 'hold'],
+  ['result under-claims', CLEAN_GRILL.slice(0, CLEAN_GRILL.indexOf('## Probes beyond the spec')) + RESULT_LINE + RESULT_LINE, 'pass'],
+  ['result any', swap('result=revise', 'result=ask'), 'pass'],
+  ['result other', swap('result=revise', 'result=maybe'), 'hold'],
+  ['summary any', swap('summary="one gap"', 'summary=""'), 'pass'],
+  ['summary marker', swap('summary="one gap"', 'summary="Needs a human: no"'), 'hold'],
+  ['S6 missing', swap(GAPS_SECTION, '## Gaps the spec writer should close\nNone.\n'), 'pass'],
+  ['S6 twice', swap(GAPS_SECTION, `${GAPS_SECTION}- **Gap:** a second.\n  **Answer:** a.\n  **Needs a human:** no\n`), 'pass'],
+  ['S6 stray', AFTER_ITEM('Also check the docs.'), 'hold'],
+  ['gap any', swap('what an empty list returns.', 'anything at all'), 'pass'],
+  ['S7 twice', swap(MARKER_LINE, `${MARKER_LINE}  ~~~\n  x\n  ~~~\n`), 'pass'],
+  ['S8 twice', swap(MARKER_LINE, `${MARKER_LINE}  **Needs a human:** yes, scope\n`), 'pass'],
+  ['marker loose', swap(MARKER_LINE, '  **Needs a human:** no, but ask the owner\n'), 'pass'],
+];
+
+test('grillFormatProblems: a template file is readable, and each kind of format problem gives its message (#93, AC1, AC2)', () => {
+  for (const [label, text, want] of FORMAT_HOLDS) assert.deepEqual(formatOf(text), want, label);
+});
+
+test('grillFormatProblems: partial input never throws and lacks both sections (#93, AC3)', () => {
+  for (const grill of [null, undefined, {}, { items: [] }]) assert.deepEqual(grillFormatProblems(grill), [NO_Q, NO_G], String(grill));
+});
+
+test('grillFormatProblems: optional sections, field-like words and content holds are not format problems (#93, AC4)', () => {
+  for (const [label, text] of FORMAT_PASSES) assert.deepEqual(formatOf(text), [], label);
+});
+
+test('grillFormatProblems: every row of job 93\'s Boundary probes table', () => {
+  for (const [label, text, want] of FORMAT_PROBES) {
+    const problems = formatOf(text);
+    if (want === 'pass') assert.deepEqual(problems, [], label);
+    else assert.ok(problems.length > 0, `${label}: no problem`);
+  }
+});
+
+test('grillFormatProblems is never stricter than the hold before the auto-answer (#93, AC5)', () => {
+  const job = { id: 'x', specRound: 2 };
+  const within = (label, text, c, files) => {
+    const held = afterGrill(job, 'ask', c, parseGrill(text), [], files).held ?? [];
+    for (const m of formatOf(text)) assert.ok(held.includes(m), `${label}: ${m} not in ${JSON.stringify(held)}`);
+  };
+  for (const [label, text] of [...FORMAT_HOLDS, ...FORMAT_PASSES, ...FORMAT_PROBES]) within(label, text, DEFAULT_CONFIG, null);
+  for (const [label, text, , files = FILES51, c] of GRILL_ROWS) within(label, text, c ?? DEFAULT_CONFIG, files);
 });
 
 test('renderEvidence writes one table line per criterion whatever breaks a line in a cell (#47)', () => {
