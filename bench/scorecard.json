@@ -1,8 +1,8 @@
 {
   "version": 1,
   "config": "DEFAULT_CONFIG + autoMerge on, audit rate 0",
-  "cases": { "total": 97, "planted": 59, "clean": 38 },
-  "detection": { "detected": 57, "planted": 59, "rate": 0.966 },
+  "cases": { "total": 98, "planted": 60, "clean": 38 },
+  "detection": { "detected": 58, "planted": 60, "rate": 0.967 },
   "falsePositives": { "fired": 0, "clean": 38, "rate": 0 },
   "unsupportedProbes": [],
   "byClass": {
@@ -18,7 +18,7 @@
     "unforeseen-surface": { "planted": 4, "detected": 4, "clean": 2, "fired": 0 },
     "unasked-question": { "planted": 4, "detected": 4, "clean": 2, "fired": 0 },
     "unlocked-dependency": { "planted": 3, "detected": 3, "clean": 1, "fired": 0 },
-    "unprobed-rule": { "planted": 5, "detected": 5, "clean": 3, "fired": 0 },
+    "unprobed-rule": { "planted": 6, "detected": 6, "clean": 3, "fired": 0 },
     "unproven-claim": { "planted": 6, "detected": 6, "clean": 1, "fired": 0 }
   },
   "costs": {
@@ -127,6 +127,7 @@
     "unprobed-rule/no-io-trace": "detected",
     "unprobed-rule/no-probes-beyond": "detected",
     "unprobed-rule/no-section": "detected",
+    "unprobed-rule/reader-no-section": "detected",
     "unprobed-rule/syntax-rows-only": "detected",
     "unproven-claim/build-without-spec": "detected",
     "unproven-claim/clean-all-evidence": "ok",
