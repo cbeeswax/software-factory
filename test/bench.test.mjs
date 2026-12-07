@@ -60,10 +60,11 @@ test('each unprobed-rule case fires only its intended rules, and the clean twins
   assert.deepEqual([fired('no-io-trace'), fired('clean-traced')], [['spec:block:trace-missing', 'spec:block:trace-anchor-missing'], []]);
 });
 
-test('each unasked-question case keeps the job for a human through the auto-answer only, and the clean twin fires nothing', () => {
+test('each unasked-question case keeps the job for a human, and the clean twin fires nothing', () => {
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `unasked-question/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
-  for (const id of ['bare-protected-name', 'windows-path', 'loose-marker', 'claims-question']) assert.deepEqual(fired(id), ['grill:human:auto-answer-held'], id);
-  assert.deepEqual(fired('clean-answered'), []);
+  for (const id of ['bare-protected-name', 'windows-path', 'loose-marker']) assert.deepEqual(fired(id), ['grill:human:auto-answer-held'], id);
+  for (const id of ['claims-question', 'claims-label']) assert.deepEqual(fired(id), ['grill:block:grill-format', 'grill:human:auto-answer-held'], id);
+  for (const id of ['clean-answered', 'closing-result']) assert.deepEqual(fired(id), [], id);
 });
 
 test('each pr-diagram case blocks once per problem in its description, through the pr probe only, and the clean twins fire nothing', () => {

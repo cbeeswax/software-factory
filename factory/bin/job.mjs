@@ -7,7 +7,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, blankRoots, editLesson, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
-  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, stalledJobs, TRANSCRIPT_ID, changedLines, findMark, parseTranscriptUsage, sliceAfterMark, summarizeUsage, usageRecords,
+  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, grillFormatProblems, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, stalledJobs, TRANSCRIPT_ID, changedLines, findMark, parseTranscriptUsage, sliceAfterMark, summarizeUsage, usageRecords,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingIoTrace, missingProbesBeyond, planReviewAhead, waivedNote,
   changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput, renderFindings, isBlocking,
   isDependencyManifest, jobOnlyFindings, countsAsRunning, localSplitStatus, nextLocalId, planStarts,
@@ -522,13 +522,17 @@ commands.grill = ({ _, flags }) => {
   if (!existsSync(join(jobDir(job.id), 'spec.md'))) fail('spec.md is missing from ' + jobDir(job.id) + '. The spec check has nothing to check.');
   const text = readFileSync(join(jobDir(job.id), file), 'utf8');
   const spec = readFileSync(join(jobDir(job.id), 'spec.md'), 'utf8');
+  const grill = parseGrill(text);
   const beyond = missingProbesBeyond({ spec, text, file }, cfg);
-  if (beyond.length) fail(beyond.map((p) => p.message).join('\n'));
+  // A clear file's sections are never read; a revise or ask file the factory cannot read goes back to the agent now.
+  const format = flags.result === 'clear' ? [] : grillFormatProblems(grill);
+  const rewrite = format.length ? [`${file} is not in the format the factory reads (see "Output" in .claude/agents/factory-grill.md). Rewrite it; it has:`, ...format.map((p) => `- ${p}`)] : [];
+  if (beyond.length || format.length) fail([...beyond.map((p) => p.message), ...rewrite].join('\n'));
   // Backstop: spec.md edited after spec-done no longer passes its Boundary probes.
   const probes = missingBoundaryProbes(spec, cfg);
   // Committed paths, so a recommendation naming a protected file without its folder still holds.
   const files = job.worktree && existsSync(job.worktree) ? git(['ls-files', '-z'], job.worktree).split('\0').filter(Boolean) : null;
-  const next = afterGrill(job, flags.result, cfg, parseGrill(text), probes.problems, files);
+  const next = afterGrill(job, flags.result, cfg, grill, probes.problems, files);
   const probeFile = flags.result === 'clear' && probes.problems.length ? writeProbes(job, [{ title: 'Boundary probes', ...probes }]) : null;
   if (flags.result !== 'clear') recordMistake(job, 'spec', flags.result === 'ask' ? 'spec-open-question' : 'spec-gap', flags.summary === true ? file : flags.summary || file);
   if (next.autoAnswered) {
