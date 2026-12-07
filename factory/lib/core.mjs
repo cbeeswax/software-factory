@@ -2038,7 +2038,8 @@ function lintSequence(body) {
     const colon = line.indexOf(':');
     const first = line.split(/\s/, 1)[0];
     const head = colon < 0 ? '' : line.slice(0, colon);
-    const ends = colon < 0 || SEQUENCE_KEYWORDS.has(first) ? null : sequenceEnds(head);
+    const mayBeMessage = colon >= 0 && !SEQUENCE_KEYWORDS.has(first);
+    const ends = mayBeMessage ? sequenceEnds(head) : null;
     if (ends) {
       for (const name of ends) {
         const reads = misreadName(name);
@@ -2047,7 +2048,7 @@ function lintSequence(body) {
         const safeId = KEYWORD_NAME.test(id) ? `${id}Participant` : id;
         problems.push(`${at}"${name}" is a participant name in a message, and mermaid reads ${reads}. Declare it once as "participant ${safeId} as ${name}" and use ${safeId} in messages.`);
       }
-    } else if (colon >= 0 && !SEQUENCE_KEYWORDS.has(first) && head.includes('>')) {
+    } else if (mayBeMessage && head.includes('>')) {
       problems.push(`${at}"${head.trim()}" has no arrow mermaid knows. Use one of ->>, -->>, ->, -->.`);
     }
     // Only a message's text is read for ";": a ";" in its names is reported above.
