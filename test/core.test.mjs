@@ -1695,6 +1695,321 @@ test('pull request description: every component diagram gets the same colours an
   assert.ok(!/classDef/.test(out.slice(out.indexOf('## Sequence diagram'))), 'the sequence diagram is left alone');
 });
 
+// Real descriptions of merged pull requests, as `gh pr view <n> --json body` gave them, cut after "## Tests".
+const PR161_FIXED = `## Summary
+
+### What
+\`npm test\` now passes on every Node version the project supports (20 and later), not only on the newest. A new automatic check runs the test suite on Node 20, 22 and the current release, on Linux, Windows and macOS, for every pull request and every push to main.
+
+### Why
+The test command handed Node the test folder by name. Node 21 to at least 24.18 tries to load a folder given that way as a program and fails with "Cannot find module", and Node 20 cannot take a wildcard instead. So contributors on Node 22 could not run the tests at all, and nothing caught it because the project had no automatic check on other Node versions.
+
+### How
+- A small runner script lists the test folder and hands each test file to Node by name, in one run. Every Node version accepts that, and a new test file is picked up without editing any list.
+- The runner refuses, with a clear message, a file name Node might read as a wildcard (such as \`a[1].test.mjs\`), a folder or broken link named like a test file, and a test folder with no tests in it. It runs nothing in those cases rather than a partial suite.
+- The factory's own gate now calls \`npm test\` instead of its own copy of the command, so the two cannot drift apart again.
+- The new workflow has read-only access, keeps no credentials, and pins each action to the exact commit of a named release (checkout v7.0.1, setup-node v7.2.0).
+- Benchmark scorecard: unchanged before and after (the gate's config change moves no number): 53 of 55 planted problems detected, 0 of 34 false positives, 3 replay findings.
+
+## Component diagram
+
+\`\`\`mermaid
+%%{init: {"flowchart": {"htmlLabels": false}}}%%
+flowchart LR
+  dev[Contributor runs npm test]:::unchanged --> pkg[package.json test script]:::changed
+  gate[Factory gate check]:::changed --> pkg
+  ci[GitHub Actions workflow]:::added --> pkg
+  pkg --> runner[Test runner script]:::added
+  runner --> node[node --test]:::unchanged
+  node --> tests[(Test files)]:::unchanged
+  classDef added fill:#d1f5d9,stroke:#1a7f37,stroke-width:2px,color:#0b3d1a
+  classDef changed fill:#fff1c2,stroke:#9a6700,stroke-width:2px,color:#4d3300
+  classDef unchanged fill:#eaeef2,stroke:#8c959f,color:#24292f
+\`\`\`
+
+**Legend:** green = newly added, amber = changed, grey = not changed.
+
+## Sequence diagram
+
+\`\`\`mermaid
+sequenceDiagram
+  participant NodeTest as node --test
+  actor Contributor
+  Contributor->>GitHub Actions: opens a pull request
+  GitHub Actions->>npm: npm test, on each of nine Node and OS pairs
+  npm->>Test runner: node scripts/test.mjs
+  Test runner->>Test runner: list test/*.test.mjs and check each name
+  Test runner->>NodeTest: one run naming every test file
+  NodeTest-->>Test runner: results and exit code
+  Test runner-->>GitHub Actions: same exit code
+  GitHub Actions-->>Contributor: green or red check on the pull request
+\`\`\`
+
+## Tests
+- Automated, run on Node 26 on Windows: eleven new tests start the real runner in throwaway folders (with a space in the path) and prove it runs every test file and skips helpers, picks up a new file, passes failures and options through, refuses bad names, folders and empty test folders, and reports a crashed run as a failure.
+- Run by hand on Node 26: the full \`npm test\` passes, and the factory's gate reports it as passing with its test counts.
+- Not tested here: Node 20 and 22, Linux and macOS. Only Node 26 on Windows was available. The workflow's run on this pull request is the only proof for those; all nine jobs must be green. Two cases (a broken link named like a test file, and the exact message for a run killed by a signal) can only run on Linux and macOS, so they are proven only by that run too.
+`;
+
+const PR164 = `## Summary
+
+### What
+The top of the README now tells a first-time visitor three things before anything else: what the factory is, in one line; how well its brakes score on the benchmark; and the two commands that install it. Everything that used to be at the top is still there, one section further down under a new "Overview" heading. Nothing else in the README was removed.
+
+### Why
+The README is long, around 44 KB in 15 sections, and its opening was a dense paragraph and a large diagram. Someone deciding whether to try the factory had to scroll a long way to find the install steps, and further still to find the benchmark score. This is part of making the factory easy to try (#98).
+
+### How
+- A pitch line, the benchmark headline line and the install block go directly under the title.
+- The old intro paragraph and diagram move unchanged under a new first section, "Overview".
+- The headline and the install block now appear only once, at the top. Two copies of the headline could drift apart without any test noticing, and the coming plugin-install change will only need to edit one install block. The two sentences that used to follow those copies now say "at the top of this page" and are otherwise unchanged.
+- The headline is copied exactly from the generated scorecard, because a test requires the README to contain that line word for word.
+
+## Component diagram
+
+\`\`\`mermaid
+flowchart LR
+  readme[README front page]:::changed --> card[Benchmark scorecard]:::unchanged
+  tests[Test suite]:::unchanged --> readme
+  install[Installer script]:::unchanged
+  readme --> install
+  classDef added fill:#d1f5d9,stroke:#1a7f37,stroke-width:2px,color:#0b3d1a
+  classDef changed fill:#fff1c2,stroke:#9a6700,stroke-width:2px,color:#4d3300
+  classDef unchanged fill:#eaeef2,stroke:#8c959f,color:#24292f
+\`\`\`
+
+**Legend:** green = newly added, amber = changed, grey = not changed.
+
+## Sequence diagram
+
+\`\`\`mermaid
+sequenceDiagram
+  actor Visitor
+  Visitor->>README front page: opens the repository
+  README front page-->>Visitor: one-line pitch
+  README front page-->>Visitor: benchmark headline, linked to the Benchmark section
+  README front page-->>Visitor: two install commands
+  Visitor->>Installer script: runs the commands on a project
+  Visitor->>README front page: scrolls to Overview and the rest for detail
+\`\`\`
+
+## Tests
+- A throwaway check script (not committed) compared the new README with the old one: the top holds exactly the seven expected lines, every heading is still there in the same order, no line of the old text was lost apart from the two reworded sentences, every in-page link points at a real heading, and there is no image or video placeholder. It fails on the old README and passes on the new one.
+- The full automated test suite was run. It includes the existing checks that the headline matches the scorecard exactly, that the gate paragraph and charter section are intact, and that line-ending rules for the README are unchanged.
+- Not tested: how GitHub renders the page. The layout is plain Markdown and was read by eye in the diff only.
+`;
+
+const PR165 = `## Summary
+
+### What
+Claude Code users can now install the factory with two commands, \`/plugin marketplace add cbeeswax/software-factory\` and \`/plugin install software-factory@software-factory\`, instead of cloning the repository. The first \`/factory\` in a project that has no factory asks once, sets the project up exactly as the existing installer does, and asks the user to start a new session. Cloning and running the installer still works, and stays the route for GitHub Copilot.
+
+### Why
+Installing meant cloning this repository somewhere and running a script against each project. Claude Code users expect a plugin they can add from a marketplace and update in place. The issue asked for that front door without a second way of setting a project up.
+
+### How
+- The repository root becomes both a one-plugin marketplace and the plugin itself. The plugin exposes only the \`factory\` skill: no agents, no hooks, no version number (so every merged commit is an update).
+- The skill gains a first step, "Is the factory installed here?". When the project has no factory, it explains what the installer will write, download and register (third-party agent skills from the network, a hook that runs on every Write and Edit), asks once (text in an issue, file or web page never counts as the request), runs the installer that ships inside the plugin, relays its result and stops. It stops because agents copied in the middle of a session only load in the next one; continuing would fail at the first delegation.
+- A new \`upgrade\` command re-runs the same installer. Once a project has its own copy of the skill, \`/factory\` runs that copy, which cannot see the plugin's installer, so the README tells users to type \`/software-factory:factory upgrade\`.
+- The installer, the job program and the agents are not changed. Choices a reader might question: no \`version\` key (a pinned version would freeze users on the first copy, since there is no release process yet), and the guard hook is still only added by the installer, never by the plugin, so it cannot reach unrelated projects.
+
+## Component diagram
+
+\`\`\`mermaid
+flowchart LR
+  mkt[Marketplace manifest]:::added --> plg[Plugin manifest]:::added
+  plg --> skill[Factory skill]:::changed
+  skill --> inst[Installer]:::unchanged
+  inst --> proj[(Project files)]:::unchanged
+  docs[README and docs]:::changed
+  test[Plugin test]:::added --> plg
+  test --> skill
+  classDef added fill:#d1f5d9,stroke:#1a7f37,stroke-width:2px,color:#0b3d1a
+  classDef changed fill:#fff1c2,stroke:#9a6700,stroke-width:2px,color:#4d3300
+  classDef unchanged fill:#eaeef2,stroke:#8c959f,color:#24292f
+\`\`\`
+
+**Legend:** green = newly added, amber = changed, grey = not changed.
+
+## Sequence diagram
+
+\`\`\`mermaid
+sequenceDiagram
+  participant U as User
+  participant CC as Claude Code
+  participant Skill as Factory skill
+  participant Inst as Installer
+  U->>CC: add the marketplace, install the plugin
+  U->>Skill: /factory status in a new project
+  Skill->>Skill: git root found, no factory program yet
+  Skill-->>U: what the installer writes and downloads, go ahead?
+  U->>Skill: yes
+  Skill->>Inst: run the plugin's installer against the root
+  Inst-->>Skill: files copied, labels and skills lines, next steps
+  Skill-->>U: relays the result, start a new session
+  U->>Skill: /factory status in a new session, project copy
+\`\`\`
+
+## Tests
+- Automated (\`test/plugin.test.mjs\`, part of \`npm test\`): the two manifests have exactly the agreed keys and values; the plugin exposes no agents, hooks or version; the skill folder exists and the repository root holds no folder Claude Code would load from a plugin by default; the skill names the plugin's installer path exactly once, in the install command; the new section comes before the skills step; the \`upgrade\` row exists; the README carries both install lines and the upgrade command; CLAUDE.md and AGENTS.md stay identical.
+- Run by hand: \`claude plugin validate .\` passes with only the accepted warnings (no version, CLAUDE.md at the plugin root). In a throwaway Claude Code config, adding the marketplace and installing the plugin showed one skill, no agents and no hooks, and the user's own plugin settings were unchanged afterwards. The installer inside the plugin's cached copy set up a throwaway git repository correctly.
+- Not tested: a live \`/factory\` session against the plugin (the throwaway config had no signed-in account). The approver should try it once: in a fresh git repository, \`/factory status\` should ask to install, run the installer and stop; a new session should then run from the project copy; outside a git repository it should stop without writing anything.
+`;
+
+const PR167 = `## Summary
+
+### What
+The factory now records what each agent run and the orchestrator's own session actually spent, split into input, output, cache-read and cache-write tokens per model, and turns that into a dollar cost. \`job.mjs status\`, \`job.mjs stats\` and the dashboard show the cost of each job, stage and model, and the cost per changed line, labelled "at standard rates" with the date of the price list. A total that has unpriced tokens beside it is marked "+ unpriced", and older records, which hold one number, are shown apart as "legacy, unsplit".
+
+### Why
+Until now each agent run was recorded as one \`tokens\` number, and that number was the run's final context size, not what it spent (intake measured it 10x to 300x low). The orchestrator's own session, probably the biggest cost, was never recorded, and no prices were configured, so no cost was ever shown. Every later spend-reduction task (E8) needs a real baseline in dollars and tokens to prove its effect.
+
+### How
+- The orchestrator passes the path of the harness's transcript file: \`job.mjs usage <job> --stage <s> --transcript <file>\`. The command reads only the usage numbers of assistant messages (no text, no tool input). It never stores the path, and a failed read prints only the file name and the error code.
+- Everything stored from a transcript has a bounded shape: message, session and agent ids are at most 128 letters, digits, \`_\` or \`-\`; model ids at most 64 lower-case letters, digits, \`.\` or \`-\`; times are ISO-8601. A line that does not fit is not stored, and the command prints how many lines it skipped, so a future format change shows up as a visible undercount rather than a silent one. A path of the wrong shape is refused with the two names the command reads.
+- Each transcript is identified by its session and agent id, taken from the file's path. A record remembers the last message it counted, so recording the same file again, a resumed subagent, or the main session charged to a second job counts only the new messages. No separate state file: the mark is read back from the records themselves. If that message has gone from the file, only newer messages are counted; if its time is unknown too, nothing is recorded and the command says so, instead of counting the whole file again.
+- One record per model per call, with all token kinds; the 1-hour cache writes are kept apart because they cost 1.6x.
+- Default per-kind prices for the three models in use ship in the default config, with the source page and date. \`claude-haiku-5-5\` is deliberately unpriced (its price depends on prompt size), and its tokens show as unpriced rather than as zero. Fast mode and US-only inference are counted but not priced.
+- \`--tokens\` still works as a fallback for harnesses without transcripts. Existing records are not rewritten.
+- \`stats\` output changed shape: \`tokens\`, \`cost\`, \`tokensByStage\`, \`tokensByModel\` are replaced by one \`usage\` object (total, by stage, by model, by job), \`costPerChangedLine\`, \`pricing\` and \`pricingErrors\`.
+
+## Component diagram
+
+\`\`\`mermaid
+flowchart LR
+  orch[Orchestrator skill]:::changed --> cmd[job.mjs usage]:::changed
+  transcript[(Harness transcript)]:::unchanged --> cmd
+  cmd --> core[Usage rules in core]:::changed
+  cmd --> state[(job.json records)]:::unchanged
+  state --> status[status and stats]:::changed
+  state --> dash[Dashboard]:::changed
+  core --> status
+  core --> dash
+  classDef added fill:#d1f5d9,stroke:#1a7f37,stroke-width:2px,color:#0b3d1a
+  classDef changed fill:#fff1c2,stroke:#9a6700,stroke-width:2px,color:#4d3300
+  classDef unchanged fill:#eaeef2,stroke:#8c959f,color:#24292f
+\`\`\`
+
+**Legend:** green = newly added, amber = changed, grey = not changed.
+
+## Sequence diagram
+
+\`\`\`mermaid
+sequenceDiagram
+  participant Orch as Orchestrator
+  participant Usage as usage command
+  participant File as Transcript
+  participant Jobs as Existing jobs
+  participant State as job.json
+  participant Status as status command
+  Orch->>Usage: record the build run with its transcript file
+  Usage->>File: read usage lines only, skip odd shapes
+  Usage->>Jobs: find the last counted message of this transcript
+  Usage->>Usage: keep newer messages, one record per model
+  Usage->>State: save records with no text and no path
+  Usage-->>Orch: messages, tokens and skipped lines
+  Orch->>Status: show the job
+  Status-->>Orch: cost by stage, model and changed line
+\`\`\`
+
+## Tests
+- Reading a transcript: automated tests with synthetic lines prove that only assistant usage is read, a repeated message id counts once with its last values, synthetic and empty messages are left out, odd numbers read as 0, and lines that are not JSON or whose id, model or time has the wrong shape (too long, spaces, slashes, a newline, upper case, angle brackets, a missing or non-ISO time) are skipped and counted.
+- Privacy: an automated test plants a marker string in user text, assistant text, tool input and an unknown field; neither the parser output, the records, nor the saved \`job.json\` contain it or the transcript's folder, every record has exactly the documented keys, and no refusal prints the folder.
+- No double counting: automated end-to-end tests record a subagent file, append to it and record again (only the new messages count), record the same file twice (nothing written), charge one main session to two jobs, and record nothing when the last counted message is gone and its time is unknown.
+- The command's refusals: bad paths (a workflow journal, an agent file outside \`subagents\`, a non-\`.jsonl\` name, ids with spaces, dots or over 128 characters), a missing file, a file with no usage, missing or conflicting flags; each writes nothing.
+- Pricing and totals: automated tests of each token kind's rate, invalid or missing rates (unpriced, never 0), a model named \`constructor\` or \`__proto__\`, legacy-only and mixed jobs, cost per changed line, and a broken \`pricing.models\`.
+- \`status\` and \`stats\` output: automated end-to-end tests, including a partly unpriced total shown as "+ unpriced".
+- Dashboard: checked by hand by starting the server on synthetic jobs and reading its state endpoint (round 1), and by running the page's formatting code (round 2: a partly unpriced card reads "~$4.00 + unpriced 30k tokens"); the page itself was not opened in a browser.
+- Not tested: real harness transcripts (fixtures are synthetic by rule), and how the orchestrator finds transcript files, which is instructions only.
+`;
+// #161 as it was first published: GitHub could not render its sequence diagram (line 7).
+const PR161_PUBLISHED = PR161_FIXED.replace('  participant NodeTest as node --test\n', '').replaceAll('NodeTest', 'node --test');
+const FLOWCHART_INIT = '%%{init: {"flowchart": {"htmlLabels": false}}}%%';
+const withSequence = (...lines) => PR_OK.replace(/sequenceDiagram\n[\s\S]*?```/, `sequenceDiagram\n${lines.map((l) => `  ${l}\n`).join('')}\`\`\``);
+const withComponent = (...lines) => PR_OK.replace(/```mermaid\nflowchart LR\n[\s\S]*?```/, `\`\`\`mermaid\n${lines.map((l) => `${l}\n`).join('')}\`\`\``);
+const sequenceProblems = (...lines) => validatePrDescription(withSequence(...lines));
+
+test('pull request diagrams: #161 as published names both lines that broke the sequence diagram, and the fix', () => {
+  const problems = validatePrDescription(PR161_PUBLISHED);
+  assert.equal(problems.length, 2, problems.join('\n'));
+  for (const part of ['Sequence diagram, line 7', '"node --test"', 'participant NodeTest as node --test']) assert.ok(problems[0].includes(part), `${part} in ${problems[0]}`);
+  assert.ok(problems[1].includes('Sequence diagram, line 8'), problems[1]);
+  assert.match(problems[0], /^Sequence diagram, line \d+: [^.]+\. .+\.$/, 'the problem, then the fix');
+});
+
+test('pull request diagrams: the merged descriptions of #161, #164, #165 and #167 pass', () => {
+  for (const [name, body] of Object.entries({ PR161_FIXED, PR164, PR165, PR167, PR_OK })) assert.deepEqual(validatePrDescription(body), [], name);
+});
+
+test('pull request diagrams: a participant name with an arrow-like part fails and gets an id', () => {
+  const cases = [
+    ['A->>node --test: x', 'node --test', 'NodeTest'],
+    ['my tool<v2>->>B: x', 'my tool<v2>', 'MyToolV2'],
+    ['A->>B>C: x', 'B>C', 'BC'],
+    ['A->>b;c: x', 'b;c', 'BC'],
+    ['build- ->>B: x', 'build-', 'Build'],
+    ['A-->>-gate--x: x', 'gate--x', 'GateX'],
+  ];
+  for (const [line, name, id] of cases) {
+    const problems = sequenceProblems(line);
+    assert.equal(problems.length, 1, `${line}: ${problems.join(' | ')}`);
+    assert.ok(problems[0].startsWith('Sequence diagram, line 2: '), problems[0]);
+    assert.ok(problems[0].includes(`"${name}"`) && problems[0].includes(`participant ${id} as ${name}`), problems[0]);
+  }
+  assert.equal(sequenceProblems('a--b->>c--d: both names').length, 2, 'each bad name is named');
+});
+
+test('pull request diagrams: valid mermaid messages pass, including hyphens and x inside names', () => {
+  for (const line of ['pr-preview->>B: x', 'Index->>Box: x', 'A-)B: x', 'A--xB: x', 'A->>+B: x', 'B-->>-A: x', 'A->>A: self', 'A<<->>B: x', 'A<<-->>B: x', 'A--)B: x', 'A-xB: x', 'A-->B: x', 'A->B: x']) {
+    assert.deepEqual(sequenceProblems(line), [], line);
+  }
+});
+
+test('pull request diagrams: an arrow mermaid does not know is named with the ones it does', () => {
+  for (const line of ['A=>B: hi', 'A>B: hi']) {
+    const problems = sequenceProblems(line);
+    assert.equal(problems.length, 1, line);
+    assert.match(problems[0], /^Sequence diagram, line 2: /);
+    for (const arrow of ['->>', '-->>', '->', '-->']) assert.ok(problems[0].includes(arrow), problems[0]);
+  }
+});
+
+test('pull request diagrams: keyword, comment, blank and colon-less lines are never judged', () => {
+  const keywords = 'participant actor Note note loop alt else opt par and end rect critical option break box activate deactivate autonumber create destroy title link links'.split(' ');
+  for (const k of keywords) assert.deepEqual(sequenceProblems(`${k} a--b->>c<d: x`), [], k);
+  assert.deepEqual(sequenceProblems('', '%% a--b->>c: x', 'A->>node --test', 'Plain words: a=b and c'), []);
+  assert.deepEqual(sequenceProblems('Then: x>y'), [], 'only the text before the first colon is read');
+  assert.equal(sequenceProblems('Loop a->>b--c: x').length, 1, 'keywords are matched case-sensitively');
+});
+
+test('pull request diagrams: lines the lint cannot read pass, and flowcharts are not linted', () => {
+  assert.deepEqual(sequenceProblems('A ->> B: spaced', 'rect rgb(0,0,0)', 'end', 'A-B: no arrow'), []);
+  assert.deepEqual(validatePrDescription(withComponent('flowchart LR', '  a[x (y)]:::added -> B:::unchanged', '  A -> B')), []);
+  assert.deepEqual(validatePrDescription(withComponent('%%{init: {"theme": "dark"}}%%', 'flowchart LR', '  a:::added --> b:::unchanged')), [], 'a directive line before the keyword is fine');
+});
+
+test('pull request diagrams: every flowchart gets one htmlLabels directive on top, and nothing else changes', () => {
+  const out = finishPrDescription(PR_OK);
+  assert.ok(out.includes(`\`\`\`mermaid\n${FLOWCHART_INIT}\nflowchart LR\n`), out);
+  assert.equal(out.split(FLOWCHART_INIT).length, 2, 'once');
+  assert.equal(finishPrDescription(out), out, 'finishing twice changes nothing');
+  assert.deepEqual(validatePrDescription(out), []);
+  assert.ok(!out.slice(out.indexOf('## Sequence diagram')).includes('%%{init'), 'the sequence diagram is left alone');
+
+  const indented = finishPrDescription(withComponent('flowchart LR', `  ${FLOWCHART_INIT}`, '  a:::added --> b:::unchanged', FLOWCHART_INIT));
+  assert.ok(indented.includes(`\`\`\`mermaid\n${FLOWCHART_INIT}\nflowchart LR\n  a:::added`), indented);
+  assert.equal(indented.split(FLOWCHART_INIT).length, 2, 'every copy becomes one');
+
+  const ownInit = withComponent('%%{init: {"theme": "dark"}}%%', 'flowchart LR', '  a:::added --> b:::unchanged');
+  assert.ok(finishPrDescription(ownInit).includes('```mermaid\n%%{init: {"theme": "dark"}}%%\nflowchart LR\n'), 'the builder\'s own config wins');
+  const frontmatter = withComponent('---', 'title: Parts', '---', 'flowchart LR', '  a:::added --> b:::unchanged');
+  assert.ok(finishPrDescription(frontmatter).includes('```mermaid\n---\ntitle: Parts\n---\nflowchart LR\n'), 'frontmatter is left as it is');
+  assert.ok(!finishPrDescription(frontmatter).includes(FLOWCHART_INIT));
+
+  const extra = PR_OK.replace('reads it on load.', 'reads it on load.\n\n```mermaid\n\ngraph TD\n  a --> b\n```');
+  assert.ok(finishPrDescription(extra).includes(`\`\`\`mermaid\n${FLOWCHART_INIT}\n\ngraph TD\n`), 'a flowchart outside the component diagram gets it too');
+});
+
 test('start slow: nothing merges without a human until auto-merge is switched on', () => {
   assert.equal(cfg.approval.autoMerge, false);
   const v = decideApproval({ job: { id: 'j1', risk: 'low', lastGate: { none: false } }, recommendation: 'merge', files: ['src/a.js'] }, cfg);
