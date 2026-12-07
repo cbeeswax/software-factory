@@ -36,7 +36,7 @@ When the spec names a function, config key or file that decides whether a job sk
 - Then a `| Probe | Input | Expected |` table. Probe holds comma-separated tags; Expected is `pass` or `hold`, with an optional note in parentheses. Rows end at the first line that does not start with `|`.
 - Coverage: per shape the tags `S1 missing`, `S1 twice` and `S1 stray`; per placeholder one tag naming it (`cmd any`); per number `run=0` and `run=max`, where max is the largest value the rule should accept or could see; per relation `R1 edge` and `R1 past`. Where a bound exists, add a `run=max+1` row as well. One row cannot hold both ends of a value or both sides of a relation.
 
-A change that adds a function or config key deciding a skip must add its name to `probes.anchors` in `DEFAULT_CONFIG`; the list is hand-maintained. An anchor written `path:<file>`, such as `path:factory.config.json`, fires only when the diff changes a file of that name, never on text.
+A change that adds a function or config key deciding a skip, or a new reader of the factory's Markdown, must add its name to `probes.anchors` in `DEFAULT_CONFIG`; the list is hand-maintained. An anchor written `path:<file>`, such as `path:factory.config.json`, fires only when the diff changes a file of that name, never on text.
 
 ## I/O trace
 

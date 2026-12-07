@@ -126,8 +126,9 @@ export const DEFAULT_CONFIG = {
     // A project's own rules on added lines (compileSlopRules); patterns run on the linear matcher, never on V8's engine.
     rules: [],
   },
-  // Names that decide whether a job skips a human, a reviewer or a stage (lesson L10). A spec or diff naming one
-  // needs Boundary probes. Hand-maintained: a new function or config key that decides a skip must be added here.
+  // Names that decide whether a job skips a human, a reviewer or a stage (lesson L10), and the Markdown readers
+  // whose output those decisions read (this replaces lesson L8). A spec or diff naming one needs Boundary probes.
+  // Hand-maintained: a new function or config key that decides a skip, or a new reader of the factory's Markdown, must be added here.
   probes: {
     anchors: [
       'afterGrill', 'autoAnswerHeld', 'parseGrill', 'acceptRecommendations', 'maxAutoAnswers', 'needsPlanReview', 'planReviewAhead', 'planReview', 'decideApproval',
@@ -139,6 +140,7 @@ export const DEFAULT_CONFIG = {
       'looksLike', 'DECLARATION', 'EXPECTED', 'grillPaths', 'probeKey', 'INVISIBLE', 'NEW_PROBE', 'COUNT_NAME', 'commentedLines', 'GRILL_TITLE', 'GRILL_HEADING',
       'CLAIM_HELD', 'ABSOLUTE_PATH', 'HEADING_LIKE', 'SETEXT', 'blankCode', 'anchorList', 'isIdent', 'DIFF_PATH', 'MARKS', 'lastReviewed',
       'decideReviewRanges', 'reviewRange', 'charterFiles', 'touchedPaths', 'surfacesFromPaths', 'decideReroute', 'surfacePaths', 'GRILL_RESULT',
+      'specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription', 'missingIoTrace',
     ],
     // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
     traceAnchors: ['tryMerge', 'doMerge', 'openPr', 'commands.verdict', 'commands.queue', 'commands.split', 'commands.gate', 'runGate', 'blockJob', 'comment('],
