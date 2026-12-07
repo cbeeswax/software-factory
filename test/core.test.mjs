@@ -2929,17 +2929,17 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
     + 'fullPassingRun|hashFraction|autoAnswerCount|path:factory.config.json|probeTable|readTag|probeCoverage|specAnchors|diffAnchors|anchorHits|codeSpans|'
     + 'tableCells|looksLike|DECLARATION|EXPECTED|grillPaths|probeKey|INVISIBLE|NEW_PROBE|COUNT_NAME|commentedLines|GRILL_TITLE|GRILL_HEADING|CLAIM_HELD|'
     + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS|lastReviewed|decideReviewRanges|reviewRange|charterFiles|touchedPaths|surfacesFromPaths|decideReroute|surfacePaths|GRILL_RESULT|'
-    + 'specCriteria|noteItems|itemEvidence|sectionLines|sectionBody|fenced|checkReview|validatePrDescription';
+    + 'specCriteria|noteItems|itemEvidence|sectionLines|sectionBody|fenced|checkReview|validatePrDescription|missingIoTrace';
   assert.deepEqual(DEFAULT_CONFIG.probes.anchors, list.split('|'));
-  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 90);
+  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 91);
 });
 
 test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', () => {
-  const READERS = ['specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription'];
+  const READERS = ['specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription', 'missingIoTrace'];
   const anchors = DEFAULT_CONFIG.probes.anchors;
   const OLD = anchors.filter((a) => !READERS.includes(a));
   assert.deepEqual(anchors, [...OLD, ...READERS]);
-  assert.equal(new Set(anchors).size, 90);
+  assert.equal(new Set(anchors).size, 91);
   assert.equal(anchors.filter((a) => a === 'parseBoundaryProbes').length, 1);
   const plan = (line) => `# Spec\n\n## Plan\n\n${line}\n`;
   const span = (name) => `\`${name}\``;
