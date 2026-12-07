@@ -1516,6 +1516,48 @@ test('spec check: the factory accepts recommendations at most maxAutoAnswers tim
   } finally { off.cleanup(); }
 });
 
+test('spec check: a protected path does not hold while a plan review is ahead, and the job then stops for the plan', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Pending plan', ['--risk', 'low', '--pain', 'high', '--surfaces', 'logic'], 'feature');
+    const out = grillWith(r, id, markedGrill('Edit `factory/lib/core.mjs`.'));
+    assert.match(out, /The factory accepted/);
+    assert.match(out, /Not held for these, because a human reviews the plan before any code is written:\n(- .*\n)*- gap 1 names a protected path: factory\/lib\/core\.mjs/);
+    const feedback = jobText(r, id, 'feedback-1.md');
+    assert.ok(feedback.startsWith('# Factory feedback 1\n\nThe factory accepted every recommended answer in grill-2.md, because no item needed a human. Write them into the spec as decisions.'));
+    assert.match(feedback, /^- gap 1 names a protected path: factory\/lib\/core\.mjs$/m);
+    assert.match(feedback, /^Name each change to these paths in the spec's "Decisions that are hard to reverse" table\.$/m);
+    specDone(r, id);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.blockedReason], ['needs-human', 'plan', 'Plan review: read spec.md and approve it, or give feedback, before any code is written.']);
+    assert.ok(!s.history.some((h) => h.stage === 'build'), 'never builds before the plan is approved');
+  } finally { r.cleanup(); }
+});
+
+test('spec accepted: a config set to never later does not cancel the plan review intake planned', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Planned review', ['--risk', 'low', '--pain', 'high', '--surfaces', 'logic'], 'feature');
+    assert.equal(r.state(id).planReview, true);
+    const file = join(r.root, 'factory', 'factory.config.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), planReview: 'never' }));
+    assert.match(specDone(r, id).out, /Waiting for a human to approve the plan/);
+    assert.deepEqual([r.state(id).stage, r.state(id).waitingFor], ['needs-human', 'plan']);
+  } finally { r.cleanup(); }
+});
+
+test('spec accepted: a config set to always later adds a plan review intake did not plan', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Config changed later', undefined, 'feature');
+    assert.equal(r.state(id).planReview, false);
+    const file = join(r.root, 'factory', 'factory.config.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), planReview: 'always' }));
+    assert.match(specDone(r, id).out, /Waiting for a human to approve the plan/);
+    assert.deepEqual([r.state(id).stage, r.state(id).waitingFor, r.state(id).planReview], ['needs-human', 'plan', false]);
+  } finally { r.cleanup(); }
+});
+
 test('the spec check can be turned off', () => {
   const r = makeRepo({ specReview: false });
   try {

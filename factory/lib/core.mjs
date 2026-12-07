@@ -130,7 +130,7 @@ export const DEFAULT_CONFIG = {
   // needs Boundary probes. Hand-maintained: a new function or config key that decides a skip must be added here.
   probes: {
     anchors: [
-      'afterGrill', 'autoAnswerHeld', 'parseGrill', 'acceptRecommendations', 'maxAutoAnswers', 'needsPlanReview', 'planReview', 'decideApproval',
+      'afterGrill', 'autoAnswerHeld', 'parseGrill', 'acceptRecommendations', 'maxAutoAnswers', 'needsPlanReview', 'planReviewAhead', 'planReview', 'decideApproval',
       'escalatePaths', 'escalateRisk', 'autoMerge', 'auditRate', 'function route(', 'routing', 'decidePanel', 'roundReviewers', 'conflictOnly',
       'afterReviews', 'decideBaseCheck', 'decideHeadPin', 'decideHostMerge', 'jobRules', 'combineRuleSets', 'decideGateBase', 'planJob', 'specCheck', 'specReview', 'REVIEW_CONTRACT.md', 'missingBoundaryProbes',
       'missingProbesBeyond', 'ruleAnchors', 'grillOutline', 'grillItem', 'grillItems', 'grillLabels', 'GRILL_HEADINGS', 'NONE_LINE', 'beyondConflict',
@@ -383,22 +383,49 @@ export function needsPlanReview({ risk, pain }, cfg = DEFAULT_CONFIG) {
 }
 
 /**
+ * Is a human plan review still ahead of this job: intake planned one (`job.planReview`) or the config now asks for one,
+ * and nobody has approved the plan yet? A later config change can add a plan review but never cancel a planned one.
+ */
+export function planReviewAhead(job, cfg = DEFAULT_CONFIG) {
+  return (job.planReview || needsPlanReview(job, cfg)) && !job.planApproved;
+}
+
+const BEFORE_CODE = 'because a human reviews the plan before any code is written';
+/**
+ * What the factory says about the protected-path reasons it did not hold for (afterGrill's `waived`): `comment` (public
+ * issue) gives only their count, since a reason quotes grill text that can hold a local path; `report` (console) and
+ * `feedback` (the local feedback file the spec writer folds into the spec) list them. All empty when nothing was waived.
+ */
+export function waivedNote(waived, grillFile, feedbackFile) {
+  if (!waived?.length) return { comment: '', report: '', feedback: '' };
+  const list = waived.map((h) => `- ${h}`).join('\n');
+  return {
+    comment: `\n${waived.length} protected-path reason(s) were not held, ${BEFORE_CODE}. They are listed in ${grillFile} and ${feedbackFile}.`,
+    report: `\nNot held for these, ${BEFORE_CODE}:\n${list}`,
+    feedback: `\n\nThese recommendations name protected paths. The factory did not hold for them, ${BEFORE_CODE}:\n${list}`
+      + '\n\nName each change to these paths in the spec\'s "Decisions that are hard to reverse" table.',
+  };
+}
+
+/**
  * The spec critic has reported. `clear` moves on, `revise` sends the gaps back to the spec
  * writer (a limited number of times), `ask` stops for answers only a human can give.
  * With `grill` (parseGrill's result), the factory accepts the recommended answers itself
- * instead of stopping, when no item needs a human; otherwise `held` says why it did not.
+ * instead of stopping, when no item needs a human; otherwise `held` says why it did not. While a plan review is
+ * ahead, an auto-answer lists in `waived` (only when non-empty) the protected-path reasons it did not hold for.
  * `probes` (missingBoundaryProbes' problems) turns a `clear` into a gap: the spec's Boundary probes do not pass.
  */
 export function afterGrill(job, result, cfg = DEFAULT_CONFIG, grill = null, probes = [], files = null) {
   const probed = result === 'clear' && probes?.length > 0;
-  if (result === 'clear' && !probed) return needsPlanReview(job, cfg) && !job.planApproved ? { stage: 'needs-human', waitingFor: 'plan' } : { stage: 'build' };
+  if (result === 'clear' && !probed) return planReviewAhead(job, cfg) ? { stage: 'needs-human', waitingFor: 'plan' } : { stage: 'build' };
   const exhausted = result !== 'ask';
   if (exhausted && (job.specRound || 1) < cfg.maxSpecRounds) return { stage: 'spec', specRound: (job.specRound || 1) + 1 };
   if (probed) return { stage: 'needs-human', waitingFor: 'answers', exhausted: true, held: probes.map((p) => p.message) };
   const stop = { stage: 'needs-human', waitingFor: 'answers', ...(exhausted ? { exhausted: true } : {}) };
   if (!grill) return stop;
-  const held = autoAnswerHeld(job, cfg, grill, files);
-  return held.length ? { ...stop, held } : { stage: 'spec', specRound: (job.specRound || 1) + 1, autoAnswered: true };
+  const { held, waived } = autoAnswerHeld(job, cfg, grill, files);
+  if (held.length) return { ...stop, held };
+  return { stage: 'spec', specRound: (job.specRound || 1) + 1, autoAnswered: true, ...(waived.length ? { waived } : {}) };
 }
 
 /** Which configured skills are not installed, grouped by the source that provides them. */
@@ -2708,9 +2735,14 @@ export function autoAnswerCount(job) {
   return (job.history || []).filter((h) => h.note === AUTO_ANSWER_NOTE).length;
 }
 
-/** Why the factory may not accept this spec check's recommendations itself. Empty means it may. */
+/**
+ * Why the factory may not accept this spec check's recommendations itself: `held`, empty when it may. A protected path
+ * does not hold while a plan review is ahead (a human reads the plan before any code); it goes to `waived` instead.
+ */
 function autoAnswerHeld(job, cfg, grill, files = null) {
   const held = [];
+  const waived = [];
+  const guard = planReviewAhead(job, cfg) ? waived : held;
   const max = cfg.maxAutoAnswers;
   const done = autoAnswerCount(job);
   if (!(max > 0)) held.push('automatic answers are off (maxAutoAnswers is 0)');
@@ -2731,14 +2763,14 @@ function autoAnswerHeld(job, cfg, grill, files = null) {
     const text = it.text || '';
     if (it.absolute) held.push(`${label} names an absolute path`);
     // A full stop after the name still counts (`edit core.mjs.`); a longer name (`core.mjs.bak`) does not.
-    for (const [key, name] of guarded) if (named(key, String.raw`(?!\.?[a-z0-9_-])`).test(text)) held.push(`${label} names a protected file without its folder: ${name}`);
-    for (const dir of dirs) if (named(dir).test(text)) held.push(`${label} names a protected path: ${dir}`);
+    for (const [key, name] of guarded) if (named(key, String.raw`(?!\.?[a-z0-9_-])`).test(text)) guard.push(`${label} names a protected file without its folder: ${name}`);
+    for (const dir of dirs) if (named(dir).test(text)) guard.push(`${label} names a protected path: ${dir}`);
     if (it.recommendation == null) held.push(`${label} has no recommended answer`);
     if (it.needsHuman !== true && it.needsHuman !== false) held.push(`${label} has no readable "Needs a human:" marker`);
     if (it.needsHuman === true) held.push(`${label} needs a human: ${it.reason || 'no reason given'}`);
-    for (const p of it.paths || []) if (matchesAny(p, globs) || matchesAny(`${p}/`, globs)) held.push(`${label} names a protected path: ${p}`);
+    for (const p of it.paths || []) if (matchesAny(p, globs) || matchesAny(`${p}/`, globs)) guard.push(`${label} names a protected path: ${p}`);
   }
-  return held;
+  return { held, waived };
 }
 
 // ---------------------------------------------------------------- tickets, dependencies and the tracker

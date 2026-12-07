@@ -8,7 +8,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, grillFormatProblems, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, stalledJobs, TRANSCRIPT_ID, changedLines, findMark, parseTranscriptUsage, sliceAfterMark, summarizeUsage, usageRecords,
-  decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingIoTrace, missingProbesBeyond,
+  decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingIoTrace, missingProbesBeyond, planReviewAhead, waivedNote,
   changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput, renderFindings, isBlocking,
   isDependencyManifest, jobOnlyFindings, countsAsRunning, localSplitStatus, nextLocalId, planStarts,
 } from '../lib/core.mjs';
@@ -501,7 +501,7 @@ function writeProbes(job, checks) {
 const PLAN_REASON = 'Plan review: read spec.md and approve it, or give feedback, before any code is written.';
 
 function specAccepted(job, headline) {
-  if (job.planReview && !job.planApproved) {
+  if (planReviewAhead(job, cfg)) {
     blockJob(job, PLAN_REASON, 'plan');
     return report(job, headline + ' Waiting for a human to approve the plan.');
   }
@@ -532,9 +532,10 @@ commands.grill = ({ _, flags }) => {
   const probeFile = flags.result === 'clear' && probes.problems.length ? writeProbes(job, [{ title: 'Boundary probes', ...probes }]) : null;
   if (flags.result !== 'clear') recordMistake(job, 'spec', flags.result === 'ask' ? 'spec-open-question' : 'spec-gap', flags.summary === true ? file : flags.summary || file);
   if (next.autoAnswered) {
-    const n = acceptRecommendations(job, 'factory');
-    comment(job, "accepted the spec check's recommended answers in " + file + ' itself; no item needed a human. Plan review and approval still apply.');
-    return report(job, "The factory accepted the spec check's recommended answers (no item needed a human). The spec writer will fold them in from feedback-" + n + '.md.');
+    const n = acceptRecommendations(job, 'factory', next.waived);
+    const note = waivedNote(next.waived, file, 'feedback-' + n + '.md');
+    comment(job, "accepted the spec check's recommended answers in " + file + ' itself; no item needed a human. Plan review and approval still apply.' + note.comment);
+    return report(job, "The factory accepted the spec check's recommended answers (no item needed a human). The spec writer will fold them in from feedback-" + n + '.md.' + note.report);
   }
   const see = probeFile || file;
   if (next.stage === 'spec') {
@@ -1144,14 +1145,16 @@ commands.approve = ({ _, flags }) => {
 
 /**
  * The spec check's recommended answers are accepted, by a human (`by` is 'human') or by the factory
- * itself ('factory'): the spec writer gets them as feedback-<n>.md. Returns n.
+ * itself ('factory'): the spec writer gets them as feedback-<n>.md, with the protected-path reasons the factory
+ * `waived` listed for the spec's decisions table. Returns n.
  */
-function acceptRecommendations(job, by) {
+function acceptRecommendations(job, by, waived) {
   const n = jobFiles(job.id).filter((f) => f.startsWith('feedback-')).length + 1;
   const grill = 'grill-' + job.specRound + '.md';
   writeJobFile(job, 'feedback-' + n + '.md', by === 'human'
     ? '# Human feedback ' + n + '\n\nThe human accepted every recommended answer in ' + grill + '. Write them into the spec as decisions.'
-    : '# Factory feedback ' + n + '\n\nThe factory accepted every recommended answer in ' + grill + ', because no item needed a human. Write them into the spec as decisions.');
+    : '# Factory feedback ' + n + '\n\nThe factory accepted every recommended answer in ' + grill + ', because no item needed a human. Write them into the spec as decisions.'
+      + waivedNote(waived, grill, 'feedback-' + n + '.md').feedback);
   job.specRound += 1;
   job.blockedReason = null;
   job.waitingFor = null;
