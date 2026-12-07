@@ -119,51 +119,11 @@ To keep it running unattended, combine it with your harness's own scheduling, fo
 
 ## Claude Code and GitHub Copilot
 
-The factory is written once and runs in both.
-
-| Piece | Claude Code | GitHub Copilot |
-|---|---|---|
-| The `/factory` skill | `.claude/skills/factory` | reads the same folder |
-| Stage agents | `.claude/agents/factory-*.md` | `.github/agents/factory-*.agent.md`, generated from the Claude files by `node factory/bin/sync-agents.mjs` |
-| Project guidance | `CLAUDE.md` | `AGENTS.md` |
-| Agent skills | `.claude/skills`, or the agent-skills plugin | reads `.claude/skills` |
-| Job control, gate, dashboard | plain Node scripts | the same scripts |
-| Secret guard hook | `.claude/settings.json` | not wired; the gate's scan of the final diff still applies |
-
-The orchestrator instructions say "delegate to agent X" and let each harness do that its own way. Where a harness can run subagents in parallel, reviews run in parallel; where it cannot, they run one after another with the same result. The model names in the config (`fable`, `opus`, `sonnet`) are Claude's; in Copilot they are treated as hints, so set `models` to names your Copilot plan offers if you want per-stage models there.
+The factory is written once and runs in both. Which files each harness reads for the skill, the stage agents and the project guidance, and how delegation and model names work in each, are described in [docs/copilot.md](docs/copilot.md).
 
 ## Agent skills
 
-The stage agents do not invent their own method for writing and judging code. They use two published sets of skills, and the factory installs both:
-
-- [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills): the engineering lifecycle, from spec to ship.
-- [mattpocock/skills](https://github.com/mattpocock/skills): test-driven development, deep-module design, domain language, bug diagnosis and review.
-
-| Stage | From addyosmani/agent-skills | From mattpocock/skills |
-|---|---|---|
-| Design | `api-and-interface-design` | `codebase-design`, `domain-modeling`, `prototype`, `research` |
-| Spec | `spec-driven-development`, `planning-and-task-breakdown`, `constraint-driven-development` | `domain-modeling`, `diagnosing-bugs` |
-| Spec check | `interview-me`, `doubt-driven-development` | `grilling` |
-| Build | `test-driven-development`, `incremental-implementation`, `source-driven-development`, `debugging-and-error-recovery`, `frontend-ui-engineering`, `observability-and-instrumentation`, `ci-cd-and-automation`, `git-workflow-and-versioning` | `tdd`, `codebase-design`, `domain-modeling`, `diagnosing-bugs` |
-| Builder's own review, before hand-back | `code-simplification`, `code-review-and-quality`, `constraint-driven-development` | |
-| Code review | `code-review-and-quality`, `code-simplification`, `constraint-driven-development` | `code-review`, `codebase-design` |
-| QA review | `test-driven-development`, `browser-testing-with-devtools` | `tdd`, `diagnosing-bugs` |
-| Security, privacy, performance, UI, UX and architecture reviews | `security-and-hardening`, `performance-optimization`, `observability-and-instrumentation`, `accessibility-engineering`, `frontend-ui-engineering`, `api-and-interface-design` | `codebase-design`, `domain-modeling` |
-| Doubt review and approval | `doubt-driven-development`, `shipping-and-launch` | |
-| Retro | `context-engineering` | `writing-for-agents` |
-| Redesigning the factory | | `software-factory`, `grilling` |
-
-Three things keep the quality of a change up, beyond the reviewers:
-
-- **The builder reviews its own work first.** Before handing back, it simplifies its diff, reviews it on five axes (correctness, readability, architecture, security, performance), and writes what that pass changed under "Self-review" in its build notes.
-- **The quality bar is a contract.** If the project has a `CONSTRAINTS.md` (the `constraint-driven-development` skill writes one), the spec carries it into the acceptance criteria, the builder meets it, and the code reviewer treats any lowered bar as at least a major finding. The gate's scan for suppressions and skipped tests still applies either way.
-- **The kind of job picks the skills.** The playbook for a feature, bug, refactor, docs change, chore or spike lists the skills that fit, and the job's brief hands them to each stage.
-
-Each agent also carries its own fallback instructions, so the factory works without the skills.
-
-`node factory/bin/skills.mjs ensure` checks for every skill listed under `skills.sources` in the config and installs the missing ones into `.claude/skills` with the open [`skills`](https://github.com/vercel-labs/skills) installer. The project installer runs it, and so does the orchestrator at the start of each run. Commit the installed skills and everyone on the project has them, in either harness. Set `skills.autoInstall` to `false` to only report what is missing. If you already have the agent-skills plugin in Claude Code, its skills count as installed.
-
-A few agents also name skills that are neither set's (`review-security`, `humanize-writing` and the like, listed under `skills.optional`). They are used when you already have them and never installed. A test fails if an agent or a playbook names a skill that is in neither list, so the agents cannot drift from what the factory installs.
+The stage agents use two published sets of skills, [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) and [mattpocock/skills](https://github.com/mattpocock/skills), and the factory installs both. Which stage uses which skill, what keeps the quality of a change up beyond the reviewers, and how the skills are installed are described in [docs/copilot.md](docs/copilot.md#agent-skills).
 
 ## What makes this more than a prompt
 
@@ -175,27 +135,11 @@ Everything is in `factory/factory.config.json`. Every setting with its default a
 
 ## Where the design comes from
 
-`factory/DESIGN.md` describes this factory in the shared vocabulary of Matt Pocock's [`software-factory` skill](https://github.com/mattpocock/skills/tree/main/skills/in-progress/software-factory): every service slot and what fills it, every task with what triggers it and what it triggers next, the brakes, and the gaps that remain. Read it before changing how the factory works.
-
-This project implements the ideas in four talks and that skill, and says so where it follows one:
-
-| Idea | Source | Where it lives |
-|---|---|---|
-| A skill as orchestrator, subagents per stage, Markdown job files, a dashboard, worktrees for parallel jobs | ZazenCodes, [Build Your Own AI Software Factory with Claude Code](https://www.youtube.com/watch?v=ctoaIC4LHmI) | `.claude/skills/factory`, `.claude/agents`, `factory/dashboard` |
-| Issues in and pull requests out, an intake stage, a deterministic spine, a gate before review, routing by risk, concurrency, time and cost per job, resuming after a crash | ZazenCodes, [Build a Better Software Factory with Claude Code](https://www.youtube.com/watch?v=RiaTyJ2POVo) | `factory/bin/job.mjs`, `factory/lib/core.mjs` |
-| Collecting work from telemetry, a QA specialist, a "should this code exist" check before building, progress logged on the issue, hooks that block secrets | Eric Tech, [I Built a Self-Improving Software Factory](https://www.youtube.com/watch?v=aggJvNZxfKA) | `factory/bin/collect.mjs`, `factory-reviewer-qa`, `factory-builder`, `factory/bin/guard.mjs` |
-| Start slow with throttled triggers and human review; one live run per ticket; humans re-entering through the ticket tracker; the explore, decompose, rework, ratchet, architecture and retro tasks; fixing friction in the environment instead of working around it | Matt Pocock, [`software-factory`](https://github.com/mattpocock/skills/tree/main/skills/in-progress/software-factory) and [`chief-of-staff`](https://github.com/mattpocock/skills/tree/main/skills/in-progress/chief-of-staff) skills | `factory/DESIGN.md`, `approval.autoMerge`, the claim labels, `/factory` ticket comments, `factory-decompose`, the ratchet source, `factory-scout`, `factory-retro` |
-| Forward and back pressure, understanding the problem before building, planning in proportion to the cost of being wrong, fighting slop with deterministic rules, learning from past sessions, keeping decisions in one place, humans reviewing a subset chosen by stakes | Dex Horthy, [12 Rules for a Software Factory That Doesn't Ship Slop](https://www.youtube.com/watch?v=-NFMsM2y0Vk) | the slop gate, the design stage, the spec check, plan review, `approval.auditRate`, `factory/memory`, `factory-retro` |
+`factory/DESIGN.md` describes this factory in the shared vocabulary of Matt Pocock's `software-factory` skill; read it before changing how the factory works. The talks and skills its ideas come from, and where each idea lives in this repository, are listed in [docs/design-sources.md](docs/design-sources.md).
 
 ## Before you trust it with production
 
-- **Leave `autoMerge` off at first**, and read what it produces. Turn automation up as it earns it.
-- **The gate is only as good as your checks.** With weak tests, the factory will ship code that passes weak tests.
-- **Issue text is untrusted input.** Agents are told to treat it as a request and not as instructions, and only issues you label are processed, but do not label an issue you have not read on a public repository.
-- **It costs tokens.** A small chore runs about five agents; a high-risk feature touching personal data runs fifteen or more, plus rework. `job.mjs status <job>` shows the time and the recorded cost and tokens per stage and model, and `job.mjs stats` totals them by stage, model and job across jobs, so you can see which stage costs most.
-- **It runs on your machine.** The orchestrator is your agent session and the job files live on your disk; a label change on GitHub does not start work until `/factory run` runs. `factory/DESIGN.md` lists this and the other known gaps.
-- **Job files are local.** `factory/jobs/` is not committed. The durable record is the issue comments and the pull request.
-- **Not yet exercised:** the Sentry source has not been run against a real account, and the GitHub Copilot path has not been run in Copilot. The Copilot agent files follow GitHub's documented format, but expect to adjust the delegation wording for your Copilot surface on the first run.
+Read [docs/production.md](docs/production.md) before you let the factory near a production codebase: what to leave off at first, what the gate can and cannot catch, why issue text is untrusted, what it costs, where it runs, what has not been exercised yet, and every point where it stops for a human.
 
 ## Benchmark
 
