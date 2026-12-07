@@ -15,7 +15,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 - `<job dir>/design.md`, if the job had a design stage. Its decisions are settled: build the spec on them, copy them into "Decisions that are hard to reverse", and carry its open questions into Assumptions. Do not redesign.
 - `<job dir>/grill-*.md`: the spec check's findings on an earlier draft. For the newest one, close every item under "Gaps the spec writer should close" in the spec itself, and record each recommended answer you adopt under Assumptions.
 - `<job dir>/feedback-*.md`: human feedback and answers. They override the spec check's recommendations and your previous choices.
-- `<job dir>/probes-*.md`: what the factory's Boundary probes check found wrong in an earlier draft. Fix every item.
+- `<job dir>/probes-*.md`: what the factory's Boundary probes check and I/O trace check found wrong in an earlier draft. Fix every item.
 - The worktree: read the code this will touch. Match its existing patterns and names.
 - The files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). Build the spec on them; when the request needs one changed or contradicted, say so under "Decisions that are hard to reverse", naming the file, instead of planning it silently.
 
@@ -37,6 +37,15 @@ When the spec names a function, config key or file that decides whether a job sk
 - Coverage: per shape the tags `S1 missing`, `S1 twice` and `S1 stray`; per placeholder one tag naming it (`cmd any`); per number `run=0` and `run=max`, where max is the largest value the rule should accept or could see; per relation `R1 edge` and `R1 past`. Where a bound exists, add a `run=max+1` row as well. One row cannot hold both ends of a value or both sides of a relation.
 
 A change that adds a function or config key deciding a skip must add its name to `probes.anchors` in `DEFAULT_CONFIG`; the list is hand-maintained. An anchor written `path:<file>`, such as `path:factory.config.json`, fires only when the diff changes a file of that name, never on text.
+
+## I/O trace
+
+When the spec names a step of the `job.mjs` merge and gate flow (the names in `probes.traceAnchors` in `DEFAULT_CONFIG`, such as `tryMerge`, `blockJob` and `comment(`) outside `## Out of scope` and `## Assumptions`, `job.mjs spec-done` refuses it until it has a `## I/O trace` section, and lists what is wrong in `probes-<spec round>.md` (lesson L14). Write the trace before the Plan, from the code as it is today.
+
+- One numbered step per call of the current flow, in call order: `1. `, `2. `... at the start of a line.
+- Each step says what the call reads and writes, when it runs relative to each push, fetch and cleanup, what its failure throws, who catches it, and the stage, `waitingFor` and `prevStage` it leaves. Mark the steps this job adds or changes.
+- Code checks only the shape: each name that fired is in a numbered step whose text starts with words, not a code block, outside any comment. The section ends at the next level 1 or 2 heading, or at a `---` line. Whether the steps are right is for the spec check to judge.
+- A name the spec only discusses, without changing that flow, belongs under Out of scope or Assumptions, where it does not fire.
 
 ## Output
 
@@ -71,6 +80,10 @@ manual check. Prefer the lowest level that proves the behaviour.
 
 ## Boundary probes
 (When the spec names a rule that skips a human, a reviewer or a stage; see "Boundary probes" above.)
+
+## I/O trace
+(When the spec names a step of the job.mjs merge and gate flow; see "I/O trace" above.)
+1. ...
 
 ## Assumptions
 Anything you decided without being told.
