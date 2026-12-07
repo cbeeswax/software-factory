@@ -3189,6 +3189,21 @@ test('afterGrill waives protected-path holds only while a plan review is ahead (
   }
 });
 
+test('planReviewAhead: a plan review intake planned stays ahead whatever the config says later (job 87)', () => {
+  const planned = { ...NO_PLAN, planReview: true };
+  for (const mode of ['never', 'high-pain', 'always']) {
+    const c = mergeConfig(cfg, { planReview: mode });
+    assert.equal(planReviewAhead(planned, c), true, mode);
+    assert.equal(planReviewAhead({ ...planned, planApproved: true }, c), false, `${mode} approved`);
+  }
+  assert.equal(planReviewAhead({ ...PENDING, planReview: false }, cfg), true, 'a config that now asks for one still counts');
+  const never = mergeConfig(cfg, { planReview: 'never' });
+  assert.equal(planReviewAhead({ ...PENDING, planReview: false }, never), false, 'nothing planned and nothing asked');
+  assert.deepEqual(grillOn(planned, PROTECTED, FILES51, never), { ...AUTO, waived: PROTECTED_HELD }, 'the waiver follows the same predicate');
+  assert.deepEqual(grillOn({ ...planned, planApproved: true }, PROTECTED, FILES51, never).held, PROTECTED_HELD);
+  assert.deepEqual(afterGrill(planned, 'clear', never), { stage: 'needs-human', waitingFor: 'plan' }, 'and so does the plan stop');
+});
+
 test('afterGrill: every other hold is the same whether a plan review is ahead or not (job 87)', () => {
   const clean = parseGrill(answer('edit `src/app.js`.'));
   const fixtures = [

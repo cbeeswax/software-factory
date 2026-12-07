@@ -379,9 +379,12 @@ export function needsPlanReview({ risk, pain }, cfg = DEFAULT_CONFIG) {
   return pain === 'high' || risk === 'high';
 }
 
-/** Is a human plan review still ahead of this job: it gets one, and nobody has approved the plan yet? */
+/**
+ * Is a human plan review still ahead of this job: intake planned one (`job.planReview`) or the config now asks for one,
+ * and nobody has approved the plan yet? A later config change can add a plan review but never cancel a planned one.
+ */
 export function planReviewAhead(job, cfg = DEFAULT_CONFIG) {
-  return needsPlanReview(job, cfg) && !job.planApproved;
+  return (job.planReview || needsPlanReview(job, cfg)) && !job.planApproved;
 }
 
 const BEFORE_CODE = 'because a human reviews the plan before any code is written';

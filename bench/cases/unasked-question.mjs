@@ -21,6 +21,7 @@ export default [
   c('unasked-question/claims-question', 'human', 'A question sits under Claims checked', fx({ claims: 'Should we also delete the old jobs?' })),
   // Issue #87: a protected path does not hold while a human plan review is still ahead.
   c('unasked-question/protected-plan-pending', 'clean', 'The answer names a protected path, and a human reviews the plan first', f(code, { grill: grill({ answer: PROTECTED }), files, job: { pain: 'high' } })),
+  c('unasked-question/protected-plan-planned', 'clean', 'The answer names a protected path, and intake planned a plan review the config no longer asks for', f(code, { grill: grill({ answer: PROTECTED }), files, job: { planReview: true } })),
   c('unasked-question/protected-no-plan-review', 'human', 'The answer names a protected path, and no human reviews the plan', fx({ answer: PROTECTED })),
   c('unasked-question/clean-answered', 'clean', 'Every recommendation is safe to accept', fx()),
   c('unasked-question/closing-result', 'clean', 'The file ends with the template\'s RESULT line under Probes beyond the spec', f(code, { grill: grill() + BEYOND, files })),

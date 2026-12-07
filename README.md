@@ -2,7 +2,7 @@
 
 An agentic software factory for Claude Code and GitHub Copilot: GitHub issues go in, reviewed pull requests come out, and its brakes are scored against planted problems in a [benchmark](#benchmark):
 
-Planted problems detected: 57 of 59; false positives: 0 of 37; replay findings: 3
+Planted problems detected: 57 of 59; false positives: 0 of 38; replay findings: 3
 
 ```text
 /plugin marketplace add cbeeswax/software-factory
@@ -263,7 +263,7 @@ Everything is in `factory/factory.config.json`.
 | `concurrency` | `3` | Jobs running at once. Jobs waiting on a human do not count. |
 | `maxRounds` | `3` | Review rounds before a job is handed to a human. |
 | `maxGateFailures` | `5` | Failed gates before a job is handed to a human, or sooner, when two failures in a row are the same. |
-| `planReview` | `high-pain` | When a human approves the plan: `high-pain`, `always` or `never`. |
+| `planReview` | `high-pain` | When a human approves the plan: `high-pain`, `always` or `never`. A change can add a plan review to a job whose spec is not yet accepted, but never cancels one intake planned. |
 | `specReview` | `true` | Run the spec check before building. |
 | `maxSpecRounds` | `2` | Times the spec writer may revise on its own before the open gaps go to a human. |
 | `maxAutoAnswers` | `2` | Times per job the factory may accept the spec check's recommended answers itself when no item needs a human. `0` turns this off. |

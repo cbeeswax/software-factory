@@ -1423,7 +1423,19 @@ test('spec check: a protected path does not hold while a plan review is ahead, a
   } finally { r.cleanup(); }
 });
 
-test('spec accepted: plan review follows the live config, not what intake recorded', () => {
+test('spec accepted: a config set to never later does not cancel the plan review intake planned', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Planned review', ['--risk', 'low', '--pain', 'high', '--surfaces', 'logic'], 'feature');
+    assert.equal(r.state(id).planReview, true);
+    const file = join(r.root, 'factory', 'factory.config.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), planReview: 'never' }));
+    assert.match(specDone(r, id).out, /Waiting for a human to approve the plan/);
+    assert.deepEqual([r.state(id).stage, r.state(id).waitingFor], ['needs-human', 'plan']);
+  } finally { r.cleanup(); }
+});
+
+test('spec accepted: a config set to always later adds a plan review intake did not plan', () => {
   const r = makeRepo();
   try {
     const id = toBuild(r, 'Config changed later', undefined, 'feature');
