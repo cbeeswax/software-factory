@@ -2154,7 +2154,8 @@ function diffAnchors(diff, anchors, text, testPaths) {
     if (prose) continue;
     // A context line (leading space) is read only through its declaration head, so a rule name that merely
     // sits beside the change does not fire; changed lines, `@@` headers and any other line are read whole.
-    for (const line of f.hunk || []) addHits(found, anchorHits(line.startsWith(' ') ? line.match(DECL)?.[0] || '' : line, text));
+    const read = (line) => (line.startsWith(' ') ? line.match(DECL)?.[0] || '' : line);
+    for (const line of f.hunk || []) addHits(found, anchorHits(read(line), text));
   }
   return [...found];
 }
