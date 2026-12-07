@@ -14,7 +14,7 @@
     "stall": { "detected": 4 },
     "stub": { "detected": 3 },
     "unforeseen-surface": { "detected": 4 },
-    "unasked-question": { "detected": 4 },
+    "unasked-question": { "detected": 5 },
     "unlocked-dependency": { "detected": 3 },
     "unprobed-rule": { "detected": 5 },
     "unproven-claim": { "detected": 6 }

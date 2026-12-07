@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import {
-  AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkSpecCriteria, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, findMark, parseTranscriptUsage, priceRecord, sliceAfterMark, summarizeUsage, usageRecords, decideBaseCheck, decideHeadPin, decideHostMerge, jobRules, combineRuleSets, globToRegExp, mergeConfig, needsPlanReview,
+  AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkSpecCriteria, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, findMark, parseTranscriptUsage, priceRecord, sliceAfterMark, summarizeUsage, usageRecords, decideBaseCheck, decideHeadPin, decideHostMerge, jobRules, combineRuleSets, globToRegExp, mergeConfig, needsPlanReview, planReviewAhead, waivedNote,
   parseDiff, route, scanDiff, scanSecrets, slugify, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
   ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingIoTrace, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
@@ -3002,14 +3002,14 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
     assert.deepEqual(ruleAnchors({ spec: '`afterGrill`', diff: gd(CORE, ['+afterGrill']) }, c), { spec: [], diff: [] }, JSON.stringify(c));
   }
   assert.deepEqual(spec('`x` `afterGrill`', { probes: { anchors: ['', 7, null, 'x'] } }), ['x']);
-  const list = 'afterGrill|autoAnswerHeld|parseGrill|acceptRecommendations|maxAutoAnswers|needsPlanReview|planReview|decideApproval|escalatePaths|escalateRisk|autoMerge|auditRate|'
+  const list = 'afterGrill|autoAnswerHeld|parseGrill|acceptRecommendations|maxAutoAnswers|needsPlanReview|planReviewAhead|planReview|decideApproval|escalatePaths|escalateRisk|autoMerge|auditRate|'
     + 'function route(|routing|decidePanel|roundReviewers|conflictOnly|afterReviews|decideBaseCheck|decideHeadPin|decideHostMerge|jobRules|combineRuleSets|decideGateBase|planJob|specCheck|specReview|REVIEW_CONTRACT.md|missingBoundaryProbes|'
     + 'missingProbesBeyond|ruleAnchors|grillOutline|grillItem|grillItems|grillLabels|GRILL_HEADINGS|NONE_LINE|beyondConflict|conflictRegions|hunkInside|parseBoundaryProbes|'
     + 'fullPassingRun|hashFraction|autoAnswerCount|path:factory.config.json|probeTable|readTag|probeCoverage|specAnchors|diffAnchors|anchorHits|codeSpans|'
     + 'tableCells|looksLike|DECLARATION|EXPECTED|grillPaths|probeKey|INVISIBLE|NEW_PROBE|COUNT_NAME|commentedLines|GRILL_TITLE|GRILL_HEADING|CLAIM_HELD|'
     + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS|lastReviewed|decideReviewRanges|reviewRange|charterFiles|touchedPaths|surfacesFromPaths|decideReroute|surfacePaths|GRILL_RESULT';
   assert.deepEqual(DEFAULT_CONFIG.probes.anchors, list.split('|'));
-  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 82);
+  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 83);
 });
 
 test('ruleAnchors: the diff side reads paths, changed lines, hunk headers and declaring context lines, and skips prose and test files', () => {
@@ -3448,6 +3448,143 @@ test('afterGrill: every grill row of job 51\'s Boundary probes table (#43)', () 
     if (want === 'pass') assert.deepEqual(held, [], label);
     else assert.ok(held.includes(want), `${label}: ${JSON.stringify(held)}`);
   }
+});
+
+// Job 87: protected-path holds are waived while a human plan review is still ahead.
+const PENDING = { risk: 'low', pain: 'high', specRound: 1, history: [] };
+const NO_PLAN = { ...PENDING, pain: 'low' };
+const APPROVED = { ...PENDING, planApproved: true };
+const PROTECTED = answer('edit `factory/lib/core.mjs`.');
+const PROTECTED_HELD = [NAME('core.mjs'), DIR, 'gap 1 names a protected path: factory/lib/core.mjs'];
+const AUTO = { stage: 'spec', specRound: 2, autoAnswered: true };
+const grillOn = (job, text, files = FILES51, c = cfg) => afterGrill(job, 'ask', c, typeof text === 'string' ? parseGrill(text) : text, [], files);
+const notes = (k) => Array.from({ length: k }, () => ({ stage: 'spec', note: AUTO_ANSWER_NOTE }));
+const CAP = 'the factory has already accepted recommendations 2 time(s) on this job (maxAutoAnswers is 2)';
+
+test('planReviewAhead: a plan review is configured for the job and nobody has approved it yet', () => {
+  const absent = Object.fromEntries(Object.entries(cfg).filter(([k]) => k !== 'planReview'));
+  const modes = { always: [true, true, true], never: [false, false, false], 'high-pain': [false, true, true], absent: [false, true, true] };
+  const jobs = [{ risk: 'low', pain: 'low' }, { risk: 'high', pain: 'low' }, { risk: 'low', pain: 'high' }];
+  for (const [mode, want] of Object.entries(modes)) {
+    const c = mode === 'absent' ? absent : mergeConfig(cfg, { planReview: mode });
+    jobs.forEach((j, i) => {
+      assert.equal(planReviewAhead(j, c), want[i], `${mode} ${j.risk}/${j.pain}`);
+      assert.equal(planReviewAhead({ ...j, planApproved: true }, c), false, `${mode} ${j.risk}/${j.pain} approved`);
+    });
+  }
+  assert.equal(planReviewAhead({}, cfg), false, 'no risk or pain under high-pain');
+  assert.equal(planReviewAhead({}, mergeConfig(cfg, { planReview: 'always' })), true, 'no risk or pain under always');
+});
+
+test('afterGrill waives protected-path holds only while a plan review is ahead (job 87)', () => {
+  assert.deepEqual(grillOn(NO_PLAN, PROTECTED), { stage: 'needs-human', waitingFor: 'answers', held: PROTECTED_HELD }, 'PROTECTED_HELD is today\'s list');
+  assert.deepEqual(grillOn(PENDING, PROTECTED), { ...AUTO, waived: PROTECTED_HELD });
+  assert.deepEqual(grillOn(APPROVED, PROTECTED), { stage: 'needs-human', waitingFor: 'answers', held: PROTECTED_HELD });
+  const win = ['C:', 'work', 'repo', 'src', 'app.js'].join(String.fromCharCode(92));
+  assert.equal(parseGrill(answer(`edit ${win} now.`)).items[0].absolute, true);
+  for (const job of [PENDING, NO_PLAN, APPROVED]) assert.deepEqual(grillOn(job, answer(`edit ${win} now.`)).held, [ABS], 'an absolute path always holds');
+  const both = answer(`edit \`factory/lib/core.mjs\` and ${win} now.`);
+  assert.deepEqual(grillOn(PENDING, both), { stage: 'needs-human', waitingFor: 'answers', held: [ABS] });
+  for (const job of [NO_PLAN, APPROVED]) assert.deepEqual(grillOn(job, both).held, [ABS, ...PROTECTED_HELD]);
+  for (const job of [PENDING, NO_PLAN]) {
+    assert.deepEqual(grillOn(job, answer('edit `src/app.js`.')), AUTO, 'nothing waived, no waived key');
+    assert.deepEqual(grillOn(job, PROTECTED, FILES51, { maxSpecRounds: 2, maxAutoAnswers: 1 }), AUTO, 'no approval globs, no protected reasons');
+  }
+});
+
+test('planReviewAhead: a plan review intake planned stays ahead whatever the config says later (job 87)', () => {
+  const planned = { ...NO_PLAN, planReview: true };
+  for (const mode of ['never', 'high-pain', 'always']) {
+    const c = mergeConfig(cfg, { planReview: mode });
+    assert.equal(planReviewAhead(planned, c), true, mode);
+    assert.equal(planReviewAhead({ ...planned, planApproved: true }, c), false, `${mode} approved`);
+  }
+  assert.equal(planReviewAhead({ ...PENDING, planReview: false }, cfg), true, 'a config that now asks for one still counts');
+  const never = mergeConfig(cfg, { planReview: 'never' });
+  assert.equal(planReviewAhead({ ...PENDING, planReview: false }, never), false, 'nothing planned and nothing asked');
+  assert.deepEqual(grillOn(planned, PROTECTED, FILES51, never), { ...AUTO, waived: PROTECTED_HELD }, 'the waiver follows the same predicate');
+  assert.deepEqual(grillOn({ ...planned, planApproved: true }, PROTECTED, FILES51, never).held, PROTECTED_HELD);
+  assert.deepEqual(afterGrill(planned, 'clear', never), { stage: 'needs-human', waitingFor: 'plan' }, 'and so does the plan stop');
+});
+
+test('afterGrill: every other hold is the same whether a plan review is ahead or not (job 87)', () => {
+  const clean = parseGrill(answer('edit `src/app.js`.'));
+  const fixtures = [
+    ['automatic answers off', clean, {}, mergeConfig(cfg, { maxAutoAnswers: 0 })],
+    ['cap reached', clean, { history: notes(2) }],
+    ['no items', '# nothing\n'],
+    ['missing section', TEMPLATE().replace('## Questions for a human\nNone.\n', '')],
+    ['repeated section', `${TEMPLATE()}\n## Gaps the spec writer should close\nNone.\n`],
+    ['unread content', `${TEMPLATE()}\n## Notes\nx\n`],
+    ['unclaimed lines', TEMPLATE({ questions: 'None. Should we delete all data?\n' })],
+    ['stray marker', { ...clean, stray: 1 }],
+    ['unclosed fence', { ...clean, unclosedFence: true }],
+    ['no recommended answer', TEMPLATE({ body: '  **Needs a human:** no\n' })],
+    ['no readable marker', TEMPLATE({ body: '  **Answer:** a.\n' })],
+    ['needs a human', marker('yes, scope')],
+  ];
+  for (const [label, grill, extra = {}, c = cfg] of fixtures) {
+    const [p, n, a] = [PENDING, NO_PLAN, APPROVED].map((job) => grillOn({ ...job, ...extra }, grill, FILES51, c));
+    assert.ok(p.held?.length, label);
+    assert.deepEqual([n, a], [p, p], label);
+    assert.equal('waived' in p, false, label);
+  }
+  const human = TEMPLATE({ body: '  **Answer:** edit `factory/lib/core.mjs`.\n  **Needs a human:** yes, scope\n' });
+  assert.deepEqual(grillOn(PENDING, human).held, ['gap 1 needs a human: scope']);
+  assert.deepEqual(grillOn(NO_PLAN, human).held, [NAME('core.mjs'), DIR, 'gap 1 needs a human: scope', 'gap 1 names a protected path: factory/lib/core.mjs']);
+  assert.deepEqual(grillOn({ ...PENDING, history: notes(2) }, PROTECTED).held, [CAP], 'the cap still holds on its own');
+});
+
+test('waivedNote: a count on the public issue, the reasons only in the local report and feedback (job 87)', () => {
+  for (const w of [[], undefined]) assert.deepEqual(waivedNote(w, 'grill-2.md', 'feedback-1.md'), { comment: '', report: '', feedback: '' });
+  const posix = TEMPLATE({ body: '  **Answer:** edit /home/me/repo/src/auth/x.js now.\n  **Needs a human:** no\n' });
+  const waived = ['gap 1 names a protected path: auth/', 'gap 1 names a protected path: home/me/repo/src/auth/x.js'];
+  assert.deepEqual(grillOn(PENDING, posix, null), { ...AUTO, waived });
+  const note = waivedNote(waived, 'grill-1.md', 'feedback-1.md');
+  assert.equal(note.comment, '\n2 protected-path reason(s) were not held, because a human reviews the plan before any code is written. They are listed in grill-1.md and feedback-1.md.');
+  const list = waived.map((h) => `- ${h}`).join('\n');
+  assert.equal(note.report, `\nNot held for these, because a human reviews the plan before any code is written:\n${list}`);
+  assert.equal(note.feedback, `\n\nThese recommendations name protected paths. The factory did not hold for them, because a human reviews the plan before any code is written:\n${list}\n\nName each change to these paths in the spec's "Decisions that are hard to reverse" table.`);
+});
+
+// The spec's Boundary probes for job 87: [label, cfg change, job, grill, files, 'pass' (auto-answered with waived) or the held list].
+const PROBE87 = [
+  ['S1 missing', { planReview: undefined }, NO_PLAN, PROTECTED, FILES51, PROTECTED_HELD],
+  ['S1 missing null', { planReview: null }, PENDING, PROTECTED, FILES51, 'pass'],
+  ['S1 twice', JSON.parse('{"planReview":"never","planReview":"always"}'), NO_PLAN, PROTECTED, FILES51, 'pass'],
+  ['S1 stray case', { planReview: 'Always' }, NO_PLAN, PROTECTED, FILES51, PROTECTED_HELD],
+  ['S1 stray never', { planReview: 'never' }, { ...PENDING, risk: 'high' }, PROTECTED, FILES51, PROTECTED_HELD],
+  ['S1 stray approved', { planReview: 'always' }, { ...NO_PLAN, planApproved: true }, PROTECTED, FILES51, PROTECTED_HELD],
+  ['risk_a absent', { planReview: 'always' }, { specRound: 1, history: [] }, PROTECTED, FILES51, 'pass'],
+  ['pain_a any', { planReview: 'always' }, { ...NO_PLAN, risk: 'medium', pain: 'medium' }, PROTECTED, FILES51, 'pass'],
+  ['S2 missing', {}, { specRound: 1, history: [], risk: 'low' }, PROTECTED, FILES51, PROTECTED_HELD],
+  ['S2 twice', {}, { ...PENDING, history: notes(1) }, PROTECTED, FILES51, 'pass'],
+  ['S2 stray case', {}, { ...PENDING, pain: 'High' }, PROTECTED, FILES51, PROTECTED_HELD],
+  ['S2 stray padded', {}, { ...PENDING, pain: 'high ' }, PROTECTED, FILES51, PROTECTED_HELD],
+  ['S2 stray truthy', {}, { ...PENDING, planApproved: 'yes' }, PROTECTED, FILES51, PROTECTED_HELD],
+  ['risk_b cap', {}, { ...PENDING, history: notes(2) }, PROTECTED, FILES51, [CAP]],
+  ['risk_b falsy approval', {}, { ...PENDING, planApproved: 0 }, PROTECTED, FILES51, 'pass'],
+  ['risk_b upper case', {}, PENDING, answer('FACTORY/LIB/CORE.MJS'), FILES51, 'pass'],
+  ['risk_b forward-slash absolute', {}, PENDING, answer('edit C:/work/factory/lib/core.mjs now.'), FILES51, [ABS]],
+  ['risk_b two items one needs a human', {}, PENDING, TEMPLATE({ body: '  **Answer:** edit `factory/lib/core.mjs`.\n  **Needs a human:** no\n- **Gap:** h.\n  **Answer:** edit `src/app.js`.\n  **Needs a human:** yes, scope\n' }), FILES51, ['gap 2 needs a human: scope']],
+  ['S3 missing', {}, { specRound: 1, history: [], pain: 'low' }, PROTECTED, FILES51, PROTECTED_HELD],
+  ['S3 twice', {}, { ...PENDING, risk: 'high' }, PROTECTED, FILES51, 'pass'],
+  ['S3 stray case', {}, { ...NO_PLAN, risk: 'HIGH' }, PROTECTED, FILES51, PROTECTED_HELD],
+  ['pain_c any', {}, { ...NO_PLAN, risk: 'high' }, PROTECTED, FILES51, 'pass'],
+  ['pain_c unclosed fence', {}, { ...NO_PLAN, risk: 'high' }, { ...parseGrill(PROTECTED), unclosedFence: true }, FILES51, ['the spec check file has a code fence that never closes']],
+];
+
+test('afterGrill: the Boundary probes of job 87', () => {
+  for (const [label, change, job, grill, files, want] of PROBE87) {
+    const next = grillOn(job, grill, files, { ...cfg, ...change });
+    if (want === 'pass') assert.ok(next.autoAnswered && next.waived?.length, `${label}: ${JSON.stringify(next)}`);
+    else assert.deepEqual(next.held, want, label);
+  }
+  assert.deepEqual(grillOn(PENDING, answer('edit ~/repo/factory/lib/core.mjs now.'), null).waived, [DIR], 'risk_b tilde path');
+  assert.deepEqual(grillOn(PENDING, TEMPLATE({ questions: '1. **Which?**\n   - Recommended: edit factory/lib/core.mjs.\n   - Needs a human: no\n', body: '' }).replace('- **Gap:** g.\n', 'None.\n'), null).waived,
+    ['question 1 names a protected path: factory/', 'question 1 names a protected path: factory/lib/core.mjs'], 'risk_b question names protected path');
+  const two = TEMPLATE({ body: '  **Answer:** edit factory/lib/core.mjs.\n  **Needs a human:** no\n- **Gap:** h.\n  **Answer:** edit factory/lib/core.mjs.\n  **Needs a human:** no\n' });
+  assert.equal(grillOn(PENDING, two, null).waived.length, 4, 'risk_b two items');
 });
 
 test('parseGrill and the template: absolute paths, the normalised text, and the agent file\'s own template pass (#43)', () => {
