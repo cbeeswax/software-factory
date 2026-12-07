@@ -1,8 +1,8 @@
 {
   "version": 1,
   "config": "DEFAULT_CONFIG + autoMerge on, audit rate 0",
-  "cases": { "total": 101, "planted": 61, "clean": 40 },
-  "detection": { "detected": 59, "planted": 61, "rate": 0.967 },
+  "cases": { "total": 102, "planted": 62, "clean": 40 },
+  "detection": { "detected": 60, "planted": 62, "rate": 0.968 },
   "falsePositives": { "fired": 0, "clean": 40, "rate": 0 },
   "unsupportedProbes": [],
   "byClass": {
