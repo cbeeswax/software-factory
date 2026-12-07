@@ -62,7 +62,7 @@ Write `factory/retro-proposals.md` with changes to the factory itself. For each:
 - A reviewer that fails far more than the others, or whose failures are resolved next round with no real code change, needs its instructions or its model changed.
 - A human who approves a kind of escalation unchanged every time is being asked a question the factory could answer: narrow the rule.
 - A human who sends work back after every agent approved it found something no agent checked: say which reviewer should have, and what to add.
-- Lessons that are wrong, stale or duplicated: remove them with `lesson remove <id>`.
+- Lessons that are wrong, stale or duplicated: remove them with `lesson remove <id>`, or reword or retag one with `lesson edit <id> --text "..."` (it keeps its seen count and jobs).
 
 Do not apply the proposals. Changes to the factory are reviewed by a human.
 

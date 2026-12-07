@@ -9,7 +9,7 @@ import {
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
   CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings, isBlocking, isFlag,
   checkSlopScopes, SCAN_PATTERNS, addedDependencies, isDependencyManifest, BUILTIN_RULES, MAX_SLOP_RULES, compileSlopRules, jobOnlyFindings,
-  STAGES, countsAsRunning, localSplitStatus, nextLocalId, planStarts, stageDurations,
+  STAGES, countsAsRunning, localSplitStatus, nextLocalId, planStarts, stageDurations, blankRoots, editLesson,
   STALL_STAGES, STALL_FACTOR, STALL_MIN_VISITS, STALL_FLOOR_MS, stalledJobs,
 } from '../factory/lib/core.mjs';
 import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, HOSTILE_TAILS } from './hostile-inputs.mjs';
@@ -91,6 +91,85 @@ test('memory: lessons are deduplicated, validated and selected by relevance', ()
   assert.deepEqual(ids({ type: 'feature', surfaces: ['ui'] }).sort(), ['L2', 'L3']);
   assert.deepEqual(ids({ type: 'docs', surfaces: ['docs'] }), ['L3']);
   assert.equal(selectLessons(again.lessons, { type: 'feature', surfaces: ['ui', 'data'] }, 1).length, 1);
+});
+
+test('blankRoots: Windows and POSIX roots in either slash form or case', () => {
+  const cases = [
+    [['C:\\Users\\Ann\\proj'], 'see C:\\Users\\Ann\\proj\\x.txt', 'see <root>\\x.txt'],
+    [['C:\\Users\\Ann\\proj'], 'see C:/Users/Ann/proj/x.txt', 'see <root>/x.txt'],
+    [['C:\\Users\\Ann\\proj'], 'see c:\\users\\ann\\PROJ\\x.txt', 'see <root>\\x.txt'],
+    [['C:\\Users\\Ann\\proj'], 'see C:/USERS/ann/proj/x.txt', 'see <root>/x.txt'],
+    [['/home/ann/proj'], 'see /home/ann/proj/x.txt', 'see <root>/x.txt'],
+    [['/home/ann/proj'], 'see \\home\\ann\\proj\\x.txt', 'see <root>\\x.txt'],
+    [['/home/ann/proj'], 'see /HOME/Ann/proj/x.txt', 'see <root>/x.txt'],
+  ];
+  for (const [roots, input, expected] of cases) {
+    const out = blankRoots(input, roots);
+    assert.equal(out, expected, input);
+    assert.doesNotMatch(out, /ann/i);
+  }
+});
+
+test('blankRoots: nested roots go longest first, and unusable roots are ignored', () => {
+  const roots = ['/home/ann', '/home/ann/proj/.factory/worktrees/9-x', '/home/ann/proj'];
+  assert.equal(blankRoots('a /home/ann/proj/.factory/worktrees/9-x/f b /home/ann/proj/g c /home/ann/h', roots), 'a <root>/f b <root>/g c <root>/h');
+  assert.equal(blankRoots('x /a/b y', [undefined, null, 42, '', '/']), 'x /a/b y');
+  assert.equal(blankRoots('', ['/home/ann']), '');
+});
+
+test('editLesson: rewords or retags a lesson and keeps its seen count, jobs and place', () => {
+  const now = '2026-02-01T00:00:00.000Z';
+  const a = { id: 'L1', text: 'The old wording of this lesson.', agents: ['builder'], types: ['feature'], surfaces: ['logic'], jobs: ['j1', 'j2'], seen: 3, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' };
+  const b = { id: 'L2', text: 'Another lesson about something else.', agents: ['all'], types: [], surfaces: [], jobs: [], seen: 1, createdAt: a.createdAt, updatedAt: a.createdAt };
+  const list = [a, b];
+  const snapshot = structuredClone(list);
+
+  const r = editLesson(list, 'L1', { text: '  Reword   this lesson so it reads well. ' }, now);
+  const edited = r.lessons[0];
+  assert.equal(edited.text, 'Reword this lesson so it reads well.');
+  for (const key of ['id', 'seen', 'jobs', 'createdAt', 'agents', 'types', 'surfaces']) assert.deepEqual(edited[key], a[key], key);
+  assert.equal(edited.updatedAt, now);
+  assert.deepEqual(Object.keys(edited), Object.keys(a));
+  assert.equal(r.lesson, edited);
+  assert.equal(r.lessons[1], b);
+  assert.deepEqual(r.lessons.map((l) => l.id), ['L1', 'L2']);
+  assert.deepEqual(list, snapshot, 'the input is not mutated');
+
+  assert.deepEqual(editLesson(list, 'L1', { surfaces: [] }, now).lesson, { ...a, surfaces: [], updatedAt: now });
+  assert.deepEqual(editLesson(list, 'L1', { agents: ['spec'], types: ['bug'] }, now).lesson, { ...a, agents: ['spec'], types: ['bug'], updatedAt: now });
+  assert.deepEqual(editLesson(list, 'L1', { text: 'the OLD wording of this lesson', surfaces: ['ui'] }, now).lesson, { ...a, text: 'the OLD wording of this lesson', surfaces: ['ui'], updatedAt: now }, 'its own text may be re-submitted');
+  assert.equal(editLesson(list, 'L1', { text: 'x'.repeat(15) }, now).lesson.text.length, 15);
+  assert.equal(editLesson(list, 'L1', { text: 'x'.repeat(400) }, now).lesson.text.length, 400);
+  assert.deepEqual(list, snapshot);
+});
+
+test('editLesson: every failure throws in a fixed order and leaves the list alone', () => {
+  const a = { id: 'L1', text: 'The old wording of this lesson.', agents: ['builder'], types: [], surfaces: [], jobs: [], seen: 1, createdAt: 't', updatedAt: 't' };
+  const b = { id: 'L2', text: 'Another lesson about something else.', agents: ['all'], types: [], surfaces: [], jobs: [], seen: 1, createdAt: 't', updatedAt: 't' };
+  const list = [a, b];
+  const snapshot = structuredClone(list);
+  const nothing = /^Nothing to change: give text, agents, types or surfaces\.$/;
+  const lists = /^agents, types and surfaces must be lists\.$/;
+  const short = /^A lesson needs a full sentence saying what to do differently\.$/;
+  const cases = [
+    ['L99', { text: 'A perfectly valid lesson text.' }, /^No lesson L99$/],
+    ['L1', null, nothing], ['L1', undefined, nothing], ['L1', {}, nothing], ['L1', { text: undefined }, nothing], ['L1', { seen: 9, id: 'L5' }, nothing],
+    ['L1', { agents: 'spec' }, lists], ['L1', { types: [1] }, lists],
+    ['L1', { agents: null }, lists], ['L1', { types: null }, lists], ['L1', { surfaces: null }, lists],
+    ['L1', { text: 'x'.repeat(14) }, short], ['L1', { text: null }, short],
+    ['L1', { text: 'x'.repeat(401) }, /^A lesson must be under 400 characters\. Agents read every one that applies\.$/],
+    ['L1', { agents: ['nobody'], surfaces: ['moon'] }, /^Unknown tag\(s\): nobody, moon$/],
+    ['L1', { agents: [] }, /^A lesson needs at least one agent; use all for everyone\.$/],
+    ['L1', { text: 'another lesson, about something else' }, /^That text is already lesson L2\.$/],
+    ['L99', {}, /^No lesson L99$/],
+    ['L1', { text: 'too short', agents: ['nobody'] }, short],
+    ['L1', { text: 'too short', agents: 'spec' }, lists],
+    ['L1', { agents: [], types: ['nope'] }, /^Unknown tag\(s\): nope$/],
+  ];
+  for (const [id, changes, message] of cases) assert.throws(() => editLesson(list, id, changes, 'now'), { message }, JSON.stringify(changes));
+  assert.deepEqual(list, snapshot);
+  const kept = editLesson(list, 'L1', { types: ['bug'], seen: 9, id: 'L5' }, 'now').lesson;
+  assert.deepEqual([kept.id, kept.seen], ['L1', 1], 'keys other than the four are never copied');
 });
 
 test('selectLessons: ranks by matched surfaces, then seen, then recency', () => {
