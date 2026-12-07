@@ -9,7 +9,7 @@ Planted problems detected: 53 of 55; false positives: 0 of 34; replay findings: 
 /plugin install software-factory@software-factory
 ```
 
-Then start a new Claude Code session (or run `/reload-plugins`), open your project and type `/factory`. On Claude Code 2.1.275 and later, `/plugin install software-factory --marketplace cbeeswax/software-factory` does both in one step.
+Then start a new Claude Code session (or run `/reload-plugins`), open your project and type `/factory`. Newer Claude Code versions also take both in one step, `/plugin install software-factory --marketplace cbeeswax/software-factory` (checked on Claude Code 2.1.337).
 
 Or clone it and run the installer, which is the route for GitHub Copilot:
 
