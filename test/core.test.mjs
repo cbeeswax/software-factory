@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import {
-  AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkSpecCriteria, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, decideBaseCheck, decideHeadPin, decideHostMerge, jobRules, combineRuleSets, globToRegExp, mergeConfig, needsPlanReview,
-  parseDiff, route, scanDiff, scanSecrets, slugify, usageByStage, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
+  AUTO_ANSWER_NOTE, DEFAULT_CONFIG, PR_SECTIONS, autoAnswerCount, parseGrill, checkBuildNote, checkSpecCriteria, checkReview, renderEvidence, parseDependencies, parseTrackerCommand, sampled, validateTickets, addLesson, finishPrDescription, validatePrDescription, afterGrill, planJob, selectLessons, afterReviews, installCommand, missingSkills, computeStats, decideApproval, findMark, parseTranscriptUsage, priceRecord, sliceAfterMark, summarizeUsage, usageRecords, decideBaseCheck, decideHeadPin, decideHostMerge, jobRules, combineRuleSets, globToRegExp, mergeConfig, needsPlanReview,
+  parseDiff, route, scanDiff, scanSecrets, slugify, decideGateBase, conflictRegions, roundReviewers, decidePanel, summarizeTestOutput, renderCheck,
   ruleAnchors, parseBoundaryProbes, missingBoundaryProbes, missingProbesBeyond, lastReviewed, decideReviewRanges, reviewRange, renderBrief, renderBriefs, renderLessons, BRIEF_ROLES, LESSON_AGENTS, charterFiles, charterGlobs,
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
   CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings, isBlocking, isFlag,
@@ -1450,44 +1450,212 @@ test('computeStats summarises jobs for a retro', () => {
   assert.deepEqual(s.blockedReasons, { 'Risk is high': 1 });
 });
 
-test('usageByStage totals one job by stage, in first-recorded order, priced like usageTotals', () => {
-  const job = { usage: [{ stage: 'spec', model: 'opus', tokens: 1000000 }, { stage: 'build', model: 'x', tokens: 500 }, { stage: 'spec', model: 'opus', tokens: 0 }] };
-  const byStage = usageByStage(job, { opus: 15 });
-  assert.deepEqual(byStage, { spec: { tokens: 1000000, cost: 15 }, build: { tokens: 500, cost: null } });
-  assert.deepEqual(Object.keys(byStage), ['spec', 'build']);
-  assert.deepEqual(usageByStage({ usage: [] }), {});
-  assert.deepEqual(usageByStage({}), {});
-  assert.deepEqual(usageByStage({ usage: null }), {});
-  assert.deepEqual(usageByStage({ usage: [{ model: 'x', tokens: null }, { stage: 'constructor', model: 'x' }, { stage: 'build', tokens: 7 }] }), {
-    unknown: { tokens: 0, cost: null }, constructor: { tokens: 0, cost: null }, build: { tokens: 7, cost: null },
-  });
+// ---------------------------------------------------------------- usage and cost
+
+// One synthetic transcript line for an assistant message. Nothing here is copied from a real transcript.
+const usageLine = (id, { model = 'claude-opus-5-5', at = '2026-12-01T10:00:00.000Z', input = 1, output = 2, cacheRead = 3, cacheWrite = 4, oneHour, extra = {}, text = 'ok' } = {}) => JSON.stringify({
+  type: 'assistant', timestamp: at,
+  message: { id, model, content: [{ type: 'text', text }], usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite, ...(oneHour === undefined ? {} : { cache_creation: { ephemeral_1h_input_tokens: oneHour } }), ...extra } },
+});
+const RECORD_KEYS = ['stage', 'model', 'source', 'input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'messages', 'run', 'slice', 'ms', 'recordedAt'];
+const RECORD_KEYS_PREMIUM = [...RECORD_KEYS.slice(0, 8), 'premium', ...RECORD_KEYS.slice(8)];
+
+test('parseTranscriptUsage reads only assistant usage lines, and counts usage lines and unparsable lines', () => {
+  const lines = [
+    usageLine('m1', { input: 10, output: 20, cacheRead: 30, cacheWrite: 40, oneHour: 15, extra: { speed: 'fast', inference_geo: 'us' } }),
+    JSON.stringify({ type: 'user', message: { id: 'u1', usage: { input_tokens: 99 } } }),
+    JSON.stringify({ type: 'assistant', message: { id: 7, usage: { input_tokens: 99 } } }),
+    JSON.stringify({ type: 'assistant', message: { id: 'nousage', usage: 'x' } }),
+    JSON.stringify(null),
+    '{not json',
+    '',
+    '   ',
+    JSON.stringify({ type: 'assistant', timestamp: '2026-12-01T10:00:05Z', message: { id: 'm2', model: 'claude-sonnet-5-5', usage: { input_tokens: -5, output_tokens: 'many', cache_read_input_tokens: Infinity, cache_creation_input_tokens: 8 } } }),
+  ];
+  const r = parseTranscriptUsage(lines);
+  assert.equal(r.usageLines, 2);
+  assert.equal(r.skipped, 1);
+  assert.deepEqual(r.messages, [
+    { id: 'm1', at: '2026-12-01T10:00:00.000Z', model: 'claude-opus-5-5', input: 10, output: 20, cacheRead: 30, cacheWrite: 40, cacheWrite1h: 15, fast: true, usGeo: true },
+    { id: 'm2', at: '2026-12-01T10:00:05Z', model: 'claude-sonnet-5-5', input: 0, output: 0, cacheRead: 0, cacheWrite: 8, cacheWrite1h: 0, fast: false, usGeo: false },
+  ]);
+  assert.deepEqual(parseTranscriptUsage([]), { messages: [], usageLines: 0, skipped: 0 });
 });
 
-test('computeStats totals recorded tokens by stage and model across jobs', () => {
-  const s = computeStats([
-    { stage: 'merged', usage: [{ stage: 'spec', model: 'opus', tokens: 1000000 }, { stage: 'build', tokens: 500 }] },
-    { stage: 'build', usage: [{ stage: 'spec', model: 'sonnet', tokens: 2000 }] },
-    { stage: 'build', usage: [] },
+test('parseTranscriptUsage stores only ids, models and times of a safe shape, and counts the rest as skipped', () => {
+  const long = (n) => 'a'.repeat(n);
+  const kept = [usageLine(long(128)), usageLine('Ab_9-x', { model: 'claude-opus-5-5.1', at: '2026-12-01T10:00:00+02:00' }), usageLine('noms', { at: '2026-12-01T10:00:00Z' })];
+  const dropped = [
+    ...[long(129), '', 'a/b', 'a b', `id${String.fromCharCode(10)}next`].map((id) => usageLine(id)),
+    ...['Claude-Opus', long(65), 'x<y>', '', null].map((model) => usageLine('m', { model })),
+    ...['', 'yesterday', '2026-12-01 10:00:00', `2026-12-01T10:00:00Z${long(10)}`, null].map((at) => usageLine('m', { at })),
+  ];
+  const r = parseTranscriptUsage([...kept, ...dropped, usageLine('syn', { model: '<synthetic>', at: 'not a time' })]);
+  assert.deepEqual(r.messages.map((m) => m.id), [long(128), 'Ab_9-x', 'noms']);
+  assert.equal(r.skipped, dropped.length, 'each line of the wrong shape is skipped');
+  assert.equal(r.usageLines, kept.length + 1, 'a synthetic line is a usage line, left out but not skipped');
+});
+
+test('parseTranscriptUsage counts a message id once, with its last line, at its first position', () => {
+  const r = parseTranscriptUsage([
+    usageLine('a', { output: 1 }), usageLine('b', { input: 7, output: 8, cacheRead: 9, cacheWrite: 10 }), usageLine('a', { output: 2 }), usageLine('a', { input: 5, output: 6, cacheRead: 7, cacheWrite: 8 }),
+  ]);
+  assert.deepEqual(r.messages.map((m) => [m.id, m.input, m.output, m.cacheRead, m.cacheWrite]), [['a', 5, 6, 7, 8], ['b', 7, 8, 9, 10]]);
+  assert.equal(r.usageLines, 4);
+});
+
+test('parseTranscriptUsage leaves out synthetic and zero-usage messages, which still count as usage lines', () => {
+  const r = parseTranscriptUsage([usageLine('s', { model: '<synthetic>' }), usageLine('z', { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), usageLine('k')]);
+  assert.deepEqual(r.messages.map((m) => m.id), ['k']);
+  assert.equal(r.usageLines, 3);
+});
+
+test('no transcript text reaches the parser output or the records, and records have exactly the documented keys', () => {
+  const sentinel = ['SENT', 'INEL', String(Date.now())].join('-');
+  const lines = [
+    JSON.stringify({ type: 'user', message: { role: 'user', content: `${sentinel} user text` } }),
+    usageLine('m1', { text: `${sentinel} assistant text`, extra: { [`${sentinel}_field`]: sentinel, note: sentinel } }),
+    JSON.stringify({ type: 'assistant', timestamp: '2026-12-01T10:01:00.000Z', message: { id: 'm2', model: 'claude-sonnet-5-5', content: [{ type: 'tool_use', input: { command: sentinel } }], usage: { input_tokens: 1, speed: 'fast' } } }),
+  ];
+  const parsed = parseTranscriptUsage(lines);
+  const records = usageRecords(parsed.messages, { stage: 'build', session: 's1', agent: null, ms: 5, now: '2026-12-02T00:00:00.000Z' });
+  assert.doesNotMatch(JSON.stringify(parsed), new RegExp(sentinel));
+  assert.doesNotMatch(JSON.stringify(records), new RegExp(sentinel));
+  assert.deepEqual(records.map((r) => Object.keys(r)), [RECORD_KEYS, RECORD_KEYS_PREMIUM]);
+  assert.deepEqual(Object.keys(records[0].slice), ['session', 'agent', 'firstMessageId', 'lastMessageId', 'lastAt']);
+});
+
+test('usageRecords writes one record per model in first-seen order, sharing run and slice, with ms on the first only', () => {
+  const { messages } = parseTranscriptUsage([
+    usageLine('a', { model: 'm-x', at: '2026-12-01T00:00:01Z', input: 1, output: 1, cacheRead: 1, cacheWrite: 3, oneHour: 2 }),
+    usageLine('b', { model: 'm-y', at: '2026-12-01T00:00:02Z', input: 10, extra: { speed: 'fast' } }),
+    usageLine('c', { model: 'm-x', at: '2026-12-01T00:00:03Z', input: 1, output: 1, cacheRead: 1, cacheWrite: 1, extra: { inference_geo: 'us' } }),
+  ]);
+  const slice = { session: 'S', agent: 'A', firstMessageId: 'a', lastMessageId: 'c', lastAt: '2026-12-01T00:00:03Z' };
+  assert.deepEqual(usageRecords(messages, { stage: 'build', session: 'S', agent: 'A', ms: 42, now: 'NOW' }), [
+    { stage: 'build', model: 'm-x', source: 'transcript', input: 2, output: 2, cacheRead: 2, cacheWrite: 4, cacheWrite1h: 2, premium: { fast: 0, usGeo: 1 }, messages: 2, run: 'S:A:c', slice, ms: 42, recordedAt: 'NOW' },
+    { stage: 'build', model: 'm-y', source: 'transcript', input: 10, output: 2, cacheRead: 3, cacheWrite: 4, cacheWrite1h: 0, premium: { fast: 1, usGeo: 0 }, messages: 1, run: 'S:A:c', slice, ms: null, recordedAt: 'NOW' },
+  ]);
+  assert.equal(usageRecords(messages, { stage: 'x', session: 'S', now: 'NOW' })[0].run, 'S:main:c');
+  assert.deepEqual(usageRecords([], { stage: 'x', session: 'S' }), []);
+});
+
+test('findMark takes the newest transcript record with the exact session and agent, across jobs', () => {
+  const rec = (session, agent, last, recordedAt) => ({ source: 'transcript', slice: { session, agent, firstMessageId: 'f', lastMessageId: last, lastAt: `at-${last}` }, recordedAt });
+  const jobs = [
+    { usage: [rec('S', null, 'm1', '2026-12-01T00:00:00Z'), rec('S', 'A', 'x9', '2026-12-09T00:00:00Z'), { stage: 'spec', tokens: 5, at: '2026-12-10' }] },
+    { usage: [rec('S', null, 'm3', '2026-12-03T00:00:00Z'), rec('T', null, 'y', '2026-12-05T00:00:00Z')] },
     { stage: 'build' },
-    { stage: 'build', usage: null },
-  ], { opus: 15 });
-  assert.equal(s.tokens, 1002500);
-  assert.equal(s.cost, 15);
-  assert.deepEqual(s.tokensByStage, { spec: { tokens: 1002000, cost: 15 }, build: { tokens: 500, cost: null } });
-  assert.deepEqual(s.tokensByModel, { opus: { tokens: 1000000, cost: 15 }, unknown: { tokens: 500, cost: null }, sonnet: { tokens: 2000, cost: null } });
-  assert.deepEqual(s.byStage, { merged: 1, build: 4 }, 'byStage still counts jobs at each pipeline stage');
+    { usage: [rec('S', null, 'm2', '2026-12-02T00:00:00Z'), { source: 'legacy', tokens: 1, recordedAt: '2026-12-31' }] },
+  ];
+  assert.deepEqual(findMark(jobs, 'S', null), { lastMessageId: 'm3', lastAt: 'at-m3' });
+  assert.deepEqual(findMark(jobs, 'S', 'A'), { lastMessageId: 'x9', lastAt: 'at-x9' });
+  assert.equal(findMark(jobs, 'S', 'B'), null);
+  assert.equal(findMark(jobs, 'U', null), null);
+  assert.equal(findMark([], 'S', null), null);
 });
 
-test('computeStats reports no tokens when nothing was recorded, and works without pricing', () => {
+test('sliceAfterMark returns what came after the mark, or falls back to newer timestamps when the mark is gone', () => {
+  const msgs = [{ id: 'a', at: '2026-12-01T00:00:01Z' }, { id: 'b', at: '2026-12-01T00:00:02Z' }, { id: 'c', at: '' }, { id: 'd', at: '2026-12-01T00:00:04Z' }];
+  assert.deepEqual(sliceAfterMark(msgs, null), { messages: msgs, fallback: false });
+  assert.deepEqual(sliceAfterMark(msgs, { lastMessageId: 'b', lastAt: 'ignored' }), { messages: msgs.slice(2), fallback: false });
+  assert.deepEqual(sliceAfterMark(msgs, { lastMessageId: 'd', lastAt: '' }), { messages: [], fallback: false });
+  assert.deepEqual(sliceAfterMark(msgs, { lastMessageId: 'gone', lastAt: '2026-12-01T00:00:01Z' }), { messages: [msgs[1], msgs[3]], fallback: true });
+  for (const lastAt of ['', undefined, null, 'yesterday']) {
+    assert.deepEqual(sliceAfterMark(msgs, { lastMessageId: 'gone', lastAt }), { messages: [], fallback: true, noTime: true }, `a mark without a usable time recounts nothing (${lastAt})`);
+  }
+});
+
+const RATES = { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 };
+const split = (o) => ({ source: 'transcript', stage: 'build', model: 'claude-opus-5-5', input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, messages: 1, ...o });
+
+test('priceRecord prices each token kind, and a missing or invalid rate is unpriced, never 0', () => {
+  const pricing = { models: { 'claude-opus-5-5': RATES } };
+  const r = split({ input: 1e6, output: 1e6, cacheRead: 1e6, cacheWrite: 3e6, cacheWrite1h: 1e6 });
+  assert.deepEqual(priceRecord(r, pricing), { cost: 4 + 20 + 0.2 + 2 * 5 + 8 });
+  assert.deepEqual(priceRecord(split({ model: 'other' }), pricing), { cost: null, reason: 'unpriced-model' });
+  assert.deepEqual(priceRecord(split({ model: 'constructor' }), pricing), { cost: null, reason: 'unpriced-model' });
+  for (const bad of [null, [], 'x', { ...RATES, output: undefined }, { ...RATES, input: -1 }, { ...RATES, cacheRead: NaN }, { ...RATES, cacheWrite1h: '8' }]) {
+    assert.deepEqual(priceRecord(split({ input: 1 }), { models: { 'claude-opus-5-5': bad } }), { cost: null, reason: 'unpriced-model' }, JSON.stringify(bad));
+  }
+  assert.deepEqual(priceRecord(split({ input: 1 }), { models: [] }), { cost: null, reason: 'unpriced-model' });
+  assert.deepEqual(priceRecord(split({ input: 1 }), {}), { cost: null, reason: 'unpriced-model' });
+  assert.deepEqual(priceRecord({ stage: 'spec', model: 'claude-opus-5-5', tokens: 5 }, pricing), { cost: null, reason: 'legacy' });
+  assert.deepEqual(priceRecord({ source: 'legacy', model: 'claude-opus-5-5', tokens: 5 }, pricing), { cost: null, reason: 'legacy' });
+});
+
+test('the default pricing prices the published models and leaves haiku unpriced', () => {
+  const { pricing } = DEFAULT_CONFIG;
+  assert.equal(pricing.asOf, '2026-12-06');
+  assert.deepEqual(priceRecord(split({ model: 'claude-sonnet-5-5', output: 1e6 }), pricing), { cost: 10 });
+  assert.deepEqual(priceRecord(split({ model: 'claude-fable-5-2', input: 1e6 }), pricing), { cost: 8 });
+  assert.equal(priceRecord(split({ model: 'claude-haiku-5-5', input: 1 }), pricing).cost, null);
+  assert.deepEqual(mergeConfig(DEFAULT_CONFIG, { pricing: {} }).pricing, pricing, 'an empty project pricing keeps the defaults');
+});
+
+const emptyBucket = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, messages: 0, cost: null, unpriced: {}, premiumMessages: 0, legacyTokens: 0, legacyCost: null });
+
+test('summarizeUsage sums split kinds and cost, keeps unpriced and legacy tokens apart, by stage and model', () => {
+  const pricing = { opus: 15, models: { 'claude-opus-5-5': RATES } };
+  const records = [
+    { stage: 'spec', model: 'opus', tokens: 1e6, ms: 1, at: 'x' },
+    split({ stage: 'build', input: 1e6, cacheWrite: 2e6, cacheWrite1h: 1e6, messages: 3, premium: { fast: 1, usGeo: 2 } }),
+    split({ stage: 'constructor', model: 'constructor', output: 10, cacheRead: 5, messages: 1 }),
+    { stage: 'build', model: 'x', tokens: 7, source: 'legacy' },
+    split({ stage: undefined, model: undefined, input: 1 }),
+  ];
+  const s = summarizeUsage(records, pricing);
+  assert.deepEqual(s.total, { input: 1e6 + 1, output: 10, cacheRead: 5, cacheWrite: 2e6, cacheWrite1h: 1e6, messages: 5, cost: 4 + 5 + 8, unpriced: { constructor: 15, unknown: 1 }, premiumMessages: 3, legacyTokens: 1e6 + 7, legacyCost: 15 });
+  assert.deepEqual(Object.keys(s.byStage), ['spec', 'build', 'constructor', 'unknown']);
+  assert.deepEqual(s.byStage.spec, { ...emptyBucket(), legacyTokens: 1e6, legacyCost: 15 });
+  assert.deepEqual(s.byStage.build, { ...emptyBucket(), input: 1e6, cacheWrite: 2e6, cacheWrite1h: 1e6, messages: 3, cost: 17, premiumMessages: 3, legacyTokens: 7 });
+  assert.deepEqual(s.byStage.constructor, { ...emptyBucket(), output: 10, cacheRead: 5, messages: 1, unpriced: { constructor: 15 } });
+  assert.deepEqual(Object.keys(s.byModel), ['opus', 'claude-opus-5-5', 'constructor', 'x', 'unknown']);
+  assert.deepEqual(s.byModel.x, { ...emptyBucket(), legacyTokens: 7 });
+  for (const none of [null, undefined, []]) assert.deepEqual(summarizeUsage(none, pricing), { total: emptyBucket(), byStage: {}, byModel: {} });
+  assert.equal(summarizeUsage(records, {}).total.cost, null, 'nothing priced gives null, not 0');
+});
+
+test('summarizeUsage keeps a model named __proto__ as an ordinary key', () => {
+  const s = summarizeUsage([split({ stage: '__proto__', model: '__proto__', input: 2 })], {});
+  assert.deepEqual(Object.keys(s.byStage), ['__proto__']);
+  assert.equal(Object.getPrototypeOf(s.byStage), Object.prototype);
+  assert.deepEqual(JSON.parse(JSON.stringify(s.total.unpriced)), JSON.parse('{"__proto__":2}'));
+});
+
+test('computeStats reports usage by job with cost per changed line, the pricing used and its errors', () => {
+  const pricing = { source: 'https://example.invalid/pricing', asOf: '2026-12-06', models: { 'claude-opus-5-5': RATES, broken: { input: 1 }, 'a-bad': [] } };
+  const s = computeStats([
+    { id: 'j1', stage: 'merged', usage: [split({ input: 1e6 })], lastGate: { stats: { files: 1, added: 300, removed: 100 } } },
+    { id: 'j2', stage: 'build', usage: [split({ output: 1e6 })] },
+    { id: 'j3', stage: 'build', usage: [{ stage: 'spec', model: 'opus', tokens: 5 }], lastGate: { stats: { files: 0, added: 0, removed: 0 } } },
+    { id: 'j4', stage: 'build' },
+  ], pricing);
+  assert.equal(s.merged, 1, 'the non-usage fields are kept');
+  assert.equal(s.usage.total.cost, 24);
+  assert.deepEqual(Object.keys(s.usage.byJob), ['j1', 'j2', 'j3', 'j4']);
+  assert.deepEqual([s.usage.byJob.j1.changedLines, s.usage.byJob.j1.costPerChangedLine], [400, 4 / 400]);
+  assert.deepEqual([s.usage.byJob.j2.changedLines, s.usage.byJob.j2.costPerChangedLine], [null, null]);
+  assert.deepEqual([s.usage.byJob.j3.changedLines, s.usage.byJob.j3.costPerChangedLine, s.usage.byJob.j3.legacyTokens], [0, null, 5]);
+  assert.deepEqual(s.usage.byJob.j4, { ...emptyBucket(), changedLines: null, costPerChangedLine: null });
+  assert.equal(s.costPerChangedLine, 4 / 400, 'only jobs with both a cost and changed lines');
+  assert.deepEqual(s.pricing, { source: 'https://example.invalid/pricing', asOf: '2026-12-06' });
+  assert.deepEqual(s.pricingErrors, ['a-bad', 'broken']);
+  for (const gone of ['tokens', 'cost', 'tokensByStage', 'tokensByModel']) assert.equal(Object.hasOwn(s, gone), false, gone);
+});
+
+test('computeStats with no usage, no pricing, or a pricing.models that is not an object', () => {
   const empty = computeStats([{ stage: 'build' }, { stage: 'build', usage: [] }]);
-  assert.equal(empty.tokens, 0);
-  assert.equal(empty.cost, null);
-  assert.deepEqual(empty.tokensByStage, {});
-  assert.deepEqual(empty.tokensByModel, {});
-  const unpriced = computeStats([{ stage: 'build', usage: [{ stage: 'spec', model: 'opus', tokens: 10 }] }]);
-  assert.equal(unpriced.cost, null);
-  assert.deepEqual(unpriced.tokensByStage, { spec: { tokens: 10, cost: null } });
-  assert.deepEqual(unpriced.tokensByModel, { opus: { tokens: 10, cost: null } });
+  assert.deepEqual(empty.usage.total, emptyBucket());
+  assert.equal(empty.costPerChangedLine, null);
+  assert.deepEqual(empty.pricing, { source: null, asOf: null });
+  assert.deepEqual(empty.pricingErrors, []);
+  for (const models of [[], 'x']) {
+    const s = computeStats([{ id: 'j', stage: 'build', usage: [split({ input: 5 })] }], { models });
+    assert.equal(s.usage.total.cost, null);
+    assert.deepEqual(s.usage.total.unpriced, { 'claude-opus-5-5': 5 });
+    assert.deepEqual(s.pricingErrors, ['models']);
+  }
 });
 
 const PR_OK = "## Summary\n\n### What\nPeople can now switch the app to a dark colour scheme from the settings page.\n\n### Why\nSeveral users asked for it because the bright screen is tiring to read at night.\n\n### How\nThe settings page saves the choice through a new preferences service, and the page reads it on load.\n\n## Component diagram\n\n```mermaid\nflowchart LR\n  ui[Settings page]:::changed --> api[Preferences service]:::added\n  api --> store[(User store)]:::unchanged\n```\n\n## Sequence diagram\n\n```mermaid\nsequenceDiagram\n  actor User\n  User->>Settings page: turns on dark mode\n  Settings page-->>User: page switches to dark\n```\n\n## Tests\n- Saving and reading the preference: automated tests.\n- Switching themes in the browser: checked by hand.\n";

@@ -57,7 +57,10 @@
   <span class="stat" id="s-running"></span>
   <span class="stat" id="s-merged"></span>
   <span class="stat" id="s-rework"></span>
+  <span class="stat" id="s-cost"></span>
   <span class="stat" id="s-updated"></span>
+  <span class="stat" id="s-by-stage"></span>
+  <span class="stat" id="s-by-model"></span>
 </header>
 <main id="board"></main>
 <dialog id="dlg">
@@ -67,6 +70,17 @@
 <script>
 const COLUMNS = [['intake','Intake'],['decompose','Split'],['design','Design'],['spec','Spec'],['grill','Spec check'],['build','Build'],['gate','Gate'],['review','Review'],['approve','Approve'],['needs-human','Needs human'],['merged','Merged'],['rejected','Rejected'],['split','Split into tickets']];
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+// Token and cost formats match `job.mjs status`. Costs are at standard rates; legacy tokens are never priced into them.
+const tokens = (n) => n < 1000 ? String(n) : n < 1e6 ? Math.round(n / 1000) + 'k' : (n / 1e6).toFixed(1) + 'M';
+// A bucket's cost. Unpriced tokens beside a priced part are named, so a partial total never reads as complete:
+// briefly in the by-stage and by-model lines (as `job.mjs status` does), with their count on a card and the Cost stat.
+const unpricedTokens = (b) => Object.values(b.unpriced).reduce((a, n) => a + n, 0);
+const money = (b, withCount) => {
+  if (b.cost === null) return 'unpriced';
+  const rest = unpricedTokens(b);
+  return '~$' + b.cost.toFixed(2) + (rest ? ' + unpriced' + (withCount ? ' ' + tokens(rest) + ' tokens' : '') : '');
+};
+const spent = (buckets) => Object.entries(buckets).filter(([, b]) => b.messages > 0).map(([name, b]) => name + ' ' + money(b)).join(', ');
 const dur = (ms) => { const s = Math.round(ms / 1000); if (s < 60) return s + 's'; const m = Math.floor(s / 60); return m < 60 ? m + 'm' : Math.floor(m / 60) + 'h ' + (m % 60) + 'm'; };
 const dlg = document.getElementById('dlg');
 let openId = null;
@@ -75,7 +89,8 @@ function card(job) {
   const c = el('button', 'card');
   c.append(el('div', 'title', (job.issue ? '#' + job.issue + ' ' : '') + job.title));
   const total = Object.values(job.durations).reduce((a, b) => a + b, 0);
-  const cost = job.totals.cost === null ? (job.totals.tokens ? Math.round(job.totals.tokens / 1000) + 'k tokens' : '') : '$' + job.totals.cost.toFixed(2);
+  const u = job.usage;
+  const cost = u.cost !== null ? money(u, true) : unpricedTokens(u) ? 'unpriced ' + tokens(unpricedTokens(u)) + ' tokens' : u.legacyTokens ? 'legacy ' + tokens(u.legacyTokens) + ' tokens' : '';
   c.append(el('div', 'meta', ['round ' + job.round, dur(total), cost].filter(Boolean).join(' · ')));
   const chips = el('div', 'chips');
   if (job.risk) chips.append(el('span', 'chip' + (job.risk === 'high' ? ' fail' : ''), job.risk + ' risk'));
@@ -138,6 +153,13 @@ async function refresh() {
     set('s-merged', 'Merged', s.stats.merged + ' (' + s.stats.autoMerged + ' auto, ' + s.stats.humanMerged + ' human)');
     set('s-rework', 'Rework rounds', String(s.stats.reworkRounds) + ', gate failures ' + s.stats.gateFailures);
     set('s-updated', 'Updated', new Date().toLocaleTimeString());
+    // A stat with nothing to show is left empty.
+    const setOrClear = (id, label, value) => value ? set(id, label, value) : document.getElementById(id).replaceChildren();
+    const usage = s.stats.usage;
+    const perLine = s.stats.costPerChangedLine === null ? '' : ' · ~$' + s.stats.costPerChangedLine.toFixed(3) + ' per changed line';
+    setOrClear('s-cost', 'Cost', usage.total.cost === null ? '' : money(usage.total, true) + ' at standard rates' + perLine);
+    setOrClear('s-by-stage', 'By stage', spent(usage.byStage));
+    setOrClear('s-by-model', 'By model', spent(usage.byModel));
   } catch (e) {
     document.getElementById('s-updated').textContent = 'Dashboard server is not responding';
   }

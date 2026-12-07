@@ -1858,23 +1858,190 @@ test('a clean merged job can be sampled for a routine retro', () => {
   } finally { r.cleanup(); }
 });
 
-test('recorded tokens are shown per stage in status and totalled by stage and model in stats', () => {
-  const r = makeRepo({ pricing: { opus: 15 } });
+// ---------------------------------------------------------------- usage and cost
+
+// Synthetic transcript lines; nothing is copied from a real transcript.
+let clock = 0;
+const tline = (id, { model = 'claude-opus-5-5', input = 1000, output = 2000, cacheRead = 3000, cacheWrite = 4000, text = 'ok' } = {}) => JSON.stringify({
+  type: 'assistant', timestamp: new Date(Date.UTC(2026, 11, 1, 0, 0, ++clock)).toISOString(),
+  message: { id, model, content: [{ type: 'text', text }], usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite } },
+});
+function transcripts() {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-transcripts-'));
+  const write = (rel, lines, append = false) => {
+    const file = join(dir, ...rel.split('/'));
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${lines.join('\n')}\n`, { flag: append ? 'a' : 'w' });
+    return file;
+  };
+  return { dir, write, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+const transcriptRecords = (r, id) => r.state(id).usage.filter((u) => u.source === 'transcript');
+
+test('usage --transcript records split tokens per model, keeps no text or path, and ms once per call', () => {
+  const r = makeRepo();
+  const t = transcripts();
   try {
-    const id = toBuild(r, 'Count tokens');
-    assert.doesNotMatch(r.job('status', id).out, /by stage:/, 'no usage, no breakdown');
-    assert.match(r.job('status', id).out, /^tokens: 0$/m);
-    assert.equal(r.job('usage', id, '--stage', 'spec', '--model', 'opus', '--tokens', '1000000').code, 0);
-    assert.equal(r.job('usage', id, '--stage', 'build', '--tokens', '500').code, 0);
-    const status = r.job('status', id).out;
-    assert.match(status, /^tokens: 1000500 \(~\$15\.00\)$/m);
-    assert.match(status, /^ {2}by stage: spec 1000000 \(~\$15\.00\), build 500$/m);
+    const id = toBuild(r, 'Split spend');
+    const sentinel = ['SENT', 'INEL', String(process.pid)].join('-');
+    const file = t.write('sess-1/subagents/agent-a1.jsonl', [
+      JSON.stringify({ type: 'user', message: { content: `${sentinel} prompt` } }),
+      tline('m1', { text: sentinel }), tline('m2', { model: 'claude-sonnet-5-5', input: 10, output: 20, cacheRead: 30, cacheWrite: 40 }), tline('m3'),
+      '{broken',
+    ]);
+    const out = r.job('usage', id, '--stage', 'build', '--transcript', file, '--ms', '1500');
+    assert.equal(out.code, 0, out.out);
+    assert.match(out.out, /skipped 1 transcript lines/);
+    assert.match(out.out, /^Recorded 3 messages for build: claude-opus-5-5 in 2k out 4k cache read 6k cache write 8k; claude-sonnet-5-5 in 10 out 20 cache read 30 cache write 40$/m);
+    assert.doesNotMatch(out.out, new RegExp(t.dir.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')), 'the path is never printed');
+    const recs = transcriptRecords(r, id);
+    assert.deepEqual(recs.map((u) => [u.model, u.messages, u.ms, u.run, u.slice.session, u.slice.agent]), [
+      ['claude-opus-5-5', 2, 1500, 'sess-1:a1:m3', 'sess-1', 'a1'], ['claude-sonnet-5-5', 1, null, 'sess-1:a1:m3', 'sess-1', 'a1'],
+    ]);
+    const raw = readFileSync(join(r.root, 'factory', 'jobs', id, 'job.json'), 'utf8');
+    assert.equal(raw.includes(sentinel), false, 'no transcript text in job.json');
+    assert.equal(raw.includes(t.dir) || raw.includes(JSON.stringify(t.dir).slice(1, -1)) || raw.includes('factory-transcripts-'), false, 'no transcript path in job.json');
+  } finally { t.cleanup(); r.cleanup(); }
+});
+
+test('usage --transcript records only what a resumed subagent added, and nothing when nothing is new', () => {
+  const r = makeRepo();
+  const t = transcripts();
+  try {
+    const a = toBuild(r, 'First job');
+    const b = toBuild(r, 'Second job');
+    const file = t.write('sess-2/subagents/workflows/wf_1/agent-x.jsonl', [tline('m1'), tline('m2')]);
+    assert.equal(r.job('usage', a, '--stage', 'build', '--transcript', file).code, 0);
+    const before = r.state(a).usage;
+    const again = r.job('usage', a, '--stage', 'build', '--transcript', file);
+    assert.equal(again.code, 0);
+    assert.match(again.out, new RegExp(`^No new usage since ${before[0].slice.lastAt}\\.$`, 'm'));
+    assert.equal(r.state(a).usage.length, 1, 'nothing written');
+    t.write('sess-2/subagents/workflows/wf_1/agent-x.jsonl', [tline('m3', { input: 7 }), tline('m4', { input: 9 })], true);
+    assert.equal(r.job('usage', b, '--stage', 'review', '--transcript', file).code, 0);
+    const second = transcriptRecords(r, b);
+    assert.deepEqual(second.map((u) => [u.messages, u.input, u.slice.firstMessageId, u.slice.lastMessageId]), [[2, 16, 'm3', 'm4']]);
+    assert.deepEqual(r.state(a).usage, before, 'the first record is unchanged');
+  } finally { t.cleanup(); r.cleanup(); }
+});
+
+test('usage --transcript charges a main session to two jobs without counting a message twice', () => {
+  const r = makeRepo();
+  const t = transcripts();
+  try {
+    const a = toBuild(r, 'Job A');
+    const b = toBuild(r, 'Job B');
+    const file = t.write('main-sess.jsonl', [tline('o1'), tline('o2'), tline('syn', { model: '<synthetic>' })]);
+    assert.equal(r.job('usage', a, '--stage', 'orchestrator', '--transcript', file).code, 0);
+    const before = r.state(a).usage;
+    assert.deepEqual(before.map((u) => [u.slice.session, u.slice.agent, u.messages, u.run]), [['main-sess', null, 2, 'main-sess:main:o2']]);
+    t.write('main-sess.jsonl', [tline('o3')], true);
+    assert.equal(r.job('usage', b, '--stage', 'orchestrator', '--transcript', file).code, 0);
+    assert.deepEqual(transcriptRecords(r, b).map((u) => [u.messages, u.slice.firstMessageId]), [[1, 'o3']]);
+    assert.deepEqual(r.state(a).usage, before);
+    // A newest record without a usable time, whose message is gone: nothing is recounted, and it says so.
+    const lost = r.state(b);
+    lost.usage[0].slice.lastAt = '';
+    writeFileSync(join(r.root, 'factory', 'jobs', b, 'job.json'), JSON.stringify(lost));
+    t.write('main-sess.jsonl', [tline('o9')]);
+    const out = r.job('usage', b, '--stage', 'orchestrator', '--transcript', file);
+    assert.deepEqual([out.code !== 0, /its time is unknown; nothing recorded/.test(out.out), r.state(b).usage.length], [true, true, 1]);
+  } finally { t.cleanup(); r.cleanup(); }
+});
+
+test('usage --transcript reads the key from the path, and refuses paths, files and flags it cannot use', () => {
+  const r = makeRepo();
+  const t = transcripts();
+  try {
+    const id = toBuild(r, 'Bad calls');
+    const good = [tline('k1')];
+    const okFiles = [['s1/subagents/agent-abc.jsonl', 's1', 'abc'], ['s2/subagents/workflows/wf_1/agent-abc.jsonl', 's2', 'abc'], ['s3.jsonl', 's3', null]];
+    for (const [rel, session, agent] of okFiles) {
+      assert.equal(r.job('usage', id, '--stage', 'build', '--transcript', t.write(rel, good)).code, 0, rel);
+      assert.deepEqual([transcriptRecords(r, id).at(-1).slice.session, transcriptRecords(r, id).at(-1).slice.agent], [session, agent], rel);
+    }
+    const count = r.state(id).usage.length;
+    const usage = /Usage: usage <job> --stage/;
+    const named = /Usage: usage <job> --stage[^]*expected <session>\.jsonl or <session>\/subagents\/agent-<id>\.jsonl/;
+    const refused = [
+      [['--transcript', t.write('s4/subagents/workflows/wf_1/journal.jsonl', good)], named],
+      [['--transcript', t.write('loose/agent-abc.jsonl', good)], named],
+      [['--transcript', t.write('s5/notes.txt', good)], named],
+      [['--transcript', t.write('bad id!.jsonl', good)], named],
+      [['--transcript', t.write('s10/subagents/agent-x.y.jsonl', good)], named],
+      [['--transcript', t.write(`${'s'.repeat(129)}.jsonl`, good)], named],
+      [['--transcript'], usage],
+      [['--transcript', t.write('s6.jsonl', good), '--tokens', '5'], usage],
+      [[], usage],
+      [['--tokens'], usage],
+      [['--transcript', join(t.dir, 'missing.jsonl')], /Cannot read transcript missing\.jsonl: ENOENT/],
+      [['--transcript', t.write('s7.jsonl', [JSON.stringify({ type: 'user', message: {} })])], /no usage found in transcript; has the format changed\?/],
+    ];
+    for (const [args, message] of refused) {
+      const out = r.job('usage', id, '--stage', 'build', ...args);
+      assert.notEqual(out.code, 0, args.join(' '));
+      assert.match(out.out, message, args.join(' '));
+      assert.equal(out.out.includes(t.dir), false, `the folder is not printed: ${args.join(' ')}`);
+    }
+    const noStage = r.job('usage', id, '--transcript', t.write('s8.jsonl', good));
+    assert.notEqual(noStage.code, 0);
+    assert.match(noStage.out, usage);
+    const onlySynthetic = r.job('usage', id, '--stage', 'build', '--transcript', t.write('s9.jsonl', [tline('z', { model: '<synthetic>' })]));
+    assert.equal(onlySynthetic.code, 0);
+    assert.match(onlySynthetic.out, /No new usage/);
+    assert.equal(r.state(id).usage.length, count, 'no failure wrote anything');
+    assert.equal(r.job('usage', id, '--stage', 'spec', '--model', 'opus', '--tokens', '500', '--ms', '9').code, 0);
+    const legacy = r.state(id).usage.at(-1);
+    assert.deepEqual(Object.keys(legacy), ['stage', 'model', 'tokens', 'ms', 'source', 'recordedAt']);
+    assert.deepEqual([legacy.stage, legacy.model, legacy.tokens, legacy.ms, legacy.source], ['spec', 'opus', 500, 9, 'legacy']);
+  } finally { t.cleanup(); r.cleanup(); }
+});
+
+test('status shows cost, tokens by kind, stage and model, unpriced and legacy tokens; stats returns the usage object', () => {
+  const r = makeRepo({ pricing: { opus: 15 } });
+  const t = transcripts();
+  try {
+    const id = toBuild(r, 'Count spend');
+    assert.match(r.job('status', id).out, /^usage: none recorded$/m);
+    assert.equal(r.job('usage', id, '--stage', 'spec', '--model', 'opus', '--tokens', '1200000').code, 0);
+    let status = r.job('status', id).out;
+    assert.match(status, /^ {2}legacy, unsplit: 1\.2M tokens \(~\$18\.00 at the old flat rate\)$/m);
+    assert.doesNotMatch(status, /^cost:|^tokens:|by stage:/m, 'a legacy-only job shows only the legacy line');
+    const file = t.write('s/subagents/agent-q.jsonl', [
+      tline('a', { input: 1e6, output: 0, cacheRead: 0, cacheWrite: 0 }),
+      tline('b', { model: 'claude-haiku-5-5', input: 30000, output: 0, cacheRead: 0, cacheWrite: 0 }),
+    ]);
+    assert.equal(r.job('usage', id, '--stage', 'build', '--transcript', file).code, 0);
+    status = r.job('status', id).out;
+    assert.match(status, /^cost: {3}~\$4\.00 \+ unpriced at standard rates \(pricing 2026-12-06\)$/m, 'a partly unpriced total is never shown as complete');
+    assert.match(status, /^tokens: in 1\.0M · out 0 · cache read 0 · cache write 0$/m);
+    assert.match(status, /^ {2}by stage: build ~\$4\.00 \+ unpriced$/m, 'the legacy-only spec stage is left out');
+    assert.match(status, /^ {2}by model: claude-opus-5-5 ~\$4\.00, claude-haiku-5-5 unpriced$/m);
+    assert.match(status, /^ {2}unpriced: claude-haiku-5-5 30k tokens$/m);
+    assert.match(status, /^ {2}legacy, unsplit: 1\.2M tokens/m);
     const stats = JSON.parse(r.job('stats').out);
-    assert.equal(stats.tokens, 1000500);
-    assert.equal(stats.cost, 15);
-    assert.deepEqual(stats.tokensByStage, { spec: { tokens: 1000000, cost: 15 }, build: { tokens: 500, cost: null } });
-    assert.deepEqual(stats.tokensByModel, { opus: { tokens: 1000000, cost: 15 }, unknown: { tokens: 500, cost: null } });
-  } finally { r.cleanup(); }
+    assert.equal(stats.usage.total.cost, 4);
+    assert.equal(stats.usage.total.legacyTokens, 1200000);
+    assert.equal(stats.usage.byJob[id].cost, 4);
+    assert.deepEqual(stats.pricing, { source: 'https://platform.claude.com/docs/en/about-claude/pricing', asOf: '2026-12-06' });
+    assert.deepEqual(stats.pricingErrors, []);
+    assert.equal(stats.tokens, undefined);
+  } finally { t.cleanup(); r.cleanup(); }
+});
+
+test('status and stats still work when pricing.models is not an object', () => {
+  const r = makeRepo({ pricing: { models: [] } });
+  const t = transcripts();
+  try {
+    const id = toBuild(r, 'Broken pricing');
+    assert.equal(r.job('usage', id, '--stage', 'build', '--transcript', t.write('p.jsonl', [tline('a', { input: 5, output: 0, cacheRead: 0, cacheWrite: 0 })])).code, 0);
+    const status = r.job('status', id);
+    assert.equal(status.code, 0);
+    assert.match(status.out, /^ {2}unpriced: claude-opus-5-5 5 tokens$/m);
+    const stats = r.job('stats');
+    assert.equal(stats.code, 0);
+    assert.deepEqual(JSON.parse(stats.out).pricingErrors, ['models']);
+  } finally { t.cleanup(); r.cleanup(); }
 });
 
 // ---------------------------------------------------------------- product charter

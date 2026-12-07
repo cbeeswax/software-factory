@@ -4,10 +4,10 @@
 // and this script decides what stage the job is in and what happens next.
 import { existsSync, mkdirSync, readFileSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
-  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, usageByStage, usageTotals,
+  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, TRANSCRIPT_ID, changedLines, findMark, parseTranscriptUsage, sliceAfterMark, summarizeUsage, usageRecords,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingProbesBeyond,
   changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput, renderFindings, isBlocking,
   isDependencyManifest, jobOnlyFindings, countsAsRunning, localSplitStatus, nextLocalId, planStarts,
@@ -1209,14 +1209,86 @@ commands.reject = ({ _, flags }) => {
   report(job, 'Rejected.');
 };
 
+const USAGE_HELP = 'Usage: usage <job> --stage <name> (--transcript <file> | --tokens <n> [--model <model>]) [--ms <n>]';
+
+// The transcript's key, from its path alone: `<session>/subagents/[...]/agent-<id>.jsonl` is a subagent
+// run, `<session>.jsonl` the main session. Read with basename/dirname so either separator works on Windows.
+// Ids of any other shape are refused, so the key stored in job.json is always a short opaque id.
+function transcriptKey(file) {
+  const base = basename(file);
+  const ids = (key) => (TRANSCRIPT_ID.test(key.session) && (key.agent === null || TRANSCRIPT_ID.test(key.agent)) ? key : null);
+  const agent = /^agent-(.+)\.jsonl$/.exec(base);
+  if (agent) {
+    for (let dir = dirname(resolve(file)); dirname(dir) !== dir; dir = dirname(dir)) {
+      if (basename(dir) === 'subagents') return ids({ session: basename(dirname(dir)), agent: agent[1] });
+    }
+    return null;
+  }
+  const main = /^(.+)\.jsonl$/.exec(base);
+  return main && base !== 'journal.jsonl' ? ids({ session: main[1], agent: null }) : null;
+}
+
+const fmtTokens = (n) => (n < 1000 ? String(n) : n < 1e6 ? `${Math.round(n / 1000)}k` : `${(n / 1e6).toFixed(1)}M`);
+// A bucket's cost; one with unpriced tokens beside a priced part is marked, never shown as complete.
+const fmtCost = (b) => (b.cost === null ? 'unpriced' : `~$${b.cost.toFixed(2)}${Object.keys(b.unpriced).length ? ' + unpriced' : ''}`);
+
+// Records what an agent run, or the orchestrator's own session, spent. With --transcript, only the
+// messages after the newest record of the same transcript are counted, so nothing is charged twice.
+// The path is never stored or printed to stdout: it holds the user's home folder name.
 commands.usage = ({ _, flags }) => {
   const job = loadJob(_[0]);
-  const tokens = Number(flags.tokens);
-  if (!flags.stage || !Number.isFinite(tokens)) fail('Usage: usage <job> --stage <name> --model <model> --tokens <n> [--ms <n>]');
-  job.usage.push({ stage: flags.stage, model: flags.model || 'unknown', tokens, ms: Number(flags.ms) || null, at: new Date().toISOString() });
+  const hasTranscript = flags.transcript !== undefined;
+  if (!flags.stage || flags.stage === true || hasTranscript === (flags.tokens !== undefined)) fail(USAGE_HELP);
+  const ms = Number(flags.ms) || null;
+  const now = new Date().toISOString();
+  if (!hasTranscript) {
+    const tokens = flags.tokens === true ? NaN : Number(flags.tokens);
+    if (!Number.isFinite(tokens)) fail(USAGE_HELP);
+    job.usage.push({ stage: flags.stage, model: flags.model || 'unknown', tokens, ms, source: 'legacy', recordedAt: now });
+    saveJob(job);
+    return say(`Recorded ${tokens} tokens for ${flags.stage}.`);
+  }
+  const key = flags.transcript === true ? null : transcriptKey(flags.transcript);
+  if (!key) fail(`${USAGE_HELP}\nThe transcript's name is not one this command reads: expected <session>.jsonl or <session>/subagents/agent-<id>.jsonl, with ids of letters, digits, _ and - only.`);
+  let text;
+  // Only the file name and the error code: the folder holds the user's home folder name.
+  try { text = readFileSync(flags.transcript, 'utf8'); } catch (e) { fail(`Cannot read transcript ${basename(flags.transcript)}: ${e.code || 'unreadable'}`); }
+  const parsed = parseTranscriptUsage(text.split(/\r?\n/));
+  if (!parsed.usageLines) fail('no usage found in transcript; has the format changed?');
+  if (parsed.skipped) say(`Warning: skipped ${parsed.skipped} transcript lines that are not JSON or whose id, model or time is not of the expected shape; their usage is not counted.`);
+  const mark = findMark(listJobs(), key.session, key.agent);
+  const { messages, fallback, noTime } = sliceAfterMark(parsed.messages, mark);
+  if (noTime) fail('The last recorded message of this transcript is no longer in it, and its time is unknown; nothing recorded.');
+  if (fallback) say(`Warning: the last recorded message is no longer in the transcript; counting messages after ${mark.lastAt}.`);
+  if (!messages.length) return say(mark ? `No new usage since ${mark.lastAt}.` : 'No new usage in the transcript.');
+  const records = usageRecords(messages, { stage: flags.stage, ...key, ms, now });
+  job.usage.push(...records);
   saveJob(job);
-  say(`Recorded ${tokens} tokens for ${flags.stage}.`);
+  const parts = records.map((r) => `${r.model} in ${fmtTokens(r.input)} out ${fmtTokens(r.output)} cache read ${fmtTokens(r.cacheRead)} cache write ${fmtTokens(r.cacheWrite)}`);
+  say(`Recorded ${messages.length} messages for ${flags.stage}: ${parts.join('; ')}`);
 };
+
+// One job's spend, as `status` prints it: lines with nothing to show are left out.
+function usageLines(job) {
+  const { total, byStage, byModel } = summarizeUsage(job.usage, cfg.pricing);
+  const lines = changedLines(job);
+  const spent = (buckets) => Object.entries(buckets).filter(([, b]) => b.messages > 0).map(([name, b]) => `${name} ${fmtCost(b)}`).join(', ');
+  const out = [];
+  if (total.cost !== null) {
+    const asOf = cfg.pricing?.asOf ? ` (pricing ${cfg.pricing.asOf})` : '';
+    const per = lines ? ` · ~$${(total.cost / lines).toFixed(3)} per changed line (${lines})` : '';
+    out.push(`cost:   ${fmtCost(total)} at standard rates${asOf}${per}`);
+  }
+  if (total.messages) {
+    out.push(`tokens: in ${fmtTokens(total.input)} · out ${fmtTokens(total.output)} · cache read ${fmtTokens(total.cacheRead)} · cache write ${fmtTokens(total.cacheWrite)}`);
+    if (total.premiumMessages) out.push(`  premium: ${total.premiumMessages} messages at fast or US-only rates, priced at standard rates`);
+    out.push(`  by stage: ${spent(byStage)}`, `  by model: ${spent(byModel)}`);
+  }
+  const unpriced = Object.entries(total.unpriced);
+  if (unpriced.length) out.push(`  unpriced: ${unpriced.map(([model, n]) => `${model} ${fmtTokens(n)} tokens`).join(', ')}`);
+  if (total.legacyTokens) out.push(`  legacy, unsplit: ${fmtTokens(total.legacyTokens)} tokens${total.legacyCost === null ? '' : ` (~$${total.legacyCost.toFixed(2)} at the old flat rate)`}`);
+  return out.length ? out : ['usage: none recorded'];
+}
 
 commands.next = ({ _ }) => { const job = loadJob(_[0]); say(`[${job.id}] stage=${job.stage} round=${job.round}\n${nextHint(job)}`); };
 
@@ -1225,17 +1297,13 @@ commands.status = ({ _, flags }) => {
     const job = loadJob(_[0]);
     if (flags.json) return say(JSON.stringify(job, null, 2));
     const d = stageDurations(job);
-    const u = usageTotals(job, cfg.pricing);
-    const byStage = Object.entries(usageByStage(job, cfg.pricing));
-    const withCost = ({ tokens, cost }) => `${tokens}${cost === null ? '' : ` (~$${cost.toFixed(2)})`}`;
     say([
       `${job.id}: ${job.title}`,
       `stage=${job.stage} round=${job.round} risk=${job.risk || '?'} surfaces=${job.surfaces.join(',') || '-'} gateFailures=${job.gateFailures}`,
       job.url ? `issue: ${job.url}` : null,
       job.pr ? `pr:    ${job.pr.url}` : null,
       `time:  ${Object.entries(d).map(([s, ms]) => `${s} ${formatDuration(ms)}`).join(', ')}`,
-      `tokens: ${withCost(u)}`,
-      byStage.length ? `  by stage: ${byStage.map(([stage, t]) => `${stage} ${withCost(t)}`).join(', ')}` : null,
+      ...usageLines(job),
       `files: ${jobFiles(job.id).join(', ')}`,
       nextHint(job),
     ].filter(Boolean).join('\n'));
@@ -1327,7 +1395,7 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   feedback <job> "<text>" [--to stage]    Record human guidance and resume a blocked job
   block <job> --reason "..."              Stop and wait for a human
   reject <job> --reason "..."             Drop the job
-  usage <job> --stage --model --tokens    Record token usage for cost tracking
+  usage <job> --stage --transcript <f>    Record an agent run's or the session's spend (--tokens <n> [--model] if no transcript)
   lesson add|seen|remove|list             The factory's memory of its own mistakes
   learned <job>                           The retro for a finished job is done
   pr-preview <job>                        Check pr.md and print the pull request description as it will be posted
