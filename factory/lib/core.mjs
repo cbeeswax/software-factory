@@ -3045,10 +3045,89 @@ export function nextLocalId(ids, slug) {
   return `L${max + 1}-${slug}`;
 }
 
-/** What to start in the free slots: ready local tickets first, since they continue work already begun, then tracker issues. */
-export function planStarts({ readyTickets, pendingIssues, slots }) {
-  const starts = [...readyTickets.map(({ parent, key }) => ({ parent, key })), ...pendingIssues.map(({ number }) => ({ number }))];
-  return starts.slice(0, Math.max(0, slots));
+const PATH_SEPARATORS = /[\s`()[\]{}<>"',;*|]+/;
+const PATH_CHARS = /^[A-Za-z0-9._\-/@+]+$/;
+const LINE_SUFFIX = /:\d+(?::\d+)?$/;
+const EXTENSION = /^[A-Za-z0-9]{1,10}$/;
+
+/** A token as a repository-relative file path, or null. Index loops trim its ends, so a long run of `./` or dots stays linear. */
+function asPath(token) {
+  const s = token.replaceAll('\\', '/');
+  let from = 0;
+  while (s.startsWith('./', from)) from += 2;
+  let to = s.length;
+  while (to > from && '.:!?'.includes(s[to - 1])) to -= 1;
+  const path = s.slice(from, to).replace(LINE_SUFFIX, '');
+  if (!PATH_CHARS.test(path) || path.startsWith('/')) return null;
+  const segments = path.split('/');
+  if (segments.some((seg) => seg === '' || seg === '..')) return null;
+  const name = segments.at(-1);
+  const dot = name.lastIndexOf('.');
+  const ext = name.slice(dot + 1);
+  if (dot < 0 || !EXTENSION.test(ext) || !/[A-Za-z]/.test(ext)) return null;
+  if (segments.length === 1 && (!/^[A-Za-z0-9]/.test(path) || dot < 2)) return null;
+  return path;
+}
+
+/**
+ * The repository-relative file paths a text names: `factory/lib/core.mjs`, `./README.md`, `core.mjs:12`. Directories,
+ * extensionless names, URLs and absolute paths are not paths. In order of first appearance and first spelling, with
+ * case-insensitive duplicates dropped. Linear in the length of the text.
+ */
+export function pathsIn(text) {
+  if (typeof text !== 'string') return [];
+  const seen = new Set();
+  const paths = [];
+  for (const token of text.split(PATH_SEPARATORS)) {
+    const path = token && asPath(token);
+    if (!path || seen.has(path.toLowerCase())) continue;
+    seen.add(path.toLowerCase());
+    paths.push(path);
+  }
+  return paths;
+}
+
+/**
+ * The files a job is expected to touch: the paths in its intake's `## Where it lands` section when the intake has one,
+ * even if it names none; otherwise the paths in its issue.
+ */
+export function jobFiles({ intake, issue } = {}) {
+  const section = typeof intake === 'string' ? sectionLines(fenced(intake), 'Where it lands') : null;
+  return section ? pathsIn(section.map((l) => l.line).join('\n')) : pathsIn(issue);
+}
+
+/** The paths of `a` that `b` also holds, compared case-insensitively, in a's order and spelling. */
+export function sharedPaths(a, b) {
+  const inB = new Set(b.map((p) => p.toLowerCase()));
+  return a.filter((p) => inB.has(p.toLowerCase()));
+}
+
+/**
+ * What to start in the free slots: ready local tickets first, since they continue work already begun, then tracker issues.
+ * A candidate that names a file a running job, or a start chosen earlier in this plan, also names is held back with
+ * what it waits on, and the next one is tried. Planning stops when the slots are full, so `heldBack` lists only
+ * candidates skipped while a slot was free.
+ */
+export function planStarts({ readyTickets, pendingIssues, slots, running = [] }) {
+  const candidates = [
+    ...readyTickets.map((c) => [c, { parent: c.parent, key: c.key }]),
+    ...pendingIssues.map((c) => [c, { number: c.number }]),
+  ];
+  const holders = running.map(({ id, files = [] }) => [{ job: id }, files]);
+  const starts = [];
+  const heldBack = [];
+  for (const [c, ref] of candidates) {
+    if (starts.length >= slots) break;
+    const files = c.files ?? [];
+    const waitsOn = holders.map(([who, held]) => ({ ...who, paths: sharedPaths(files, held) })).filter((w) => w.paths.length);
+    if (waitsOn.length) {
+      heldBack.push({ ...ref, ...(Object.hasOwn(c, 'title') ? { title: c.title } : {}), waitsOn });
+      continue;
+    }
+    starts.push(ref);
+    holders.push([{ startingNow: { ...ref } }, files]);
+  }
+  return { starts, heldBack };
 }
 
 const SETTLED_TICKET = ['merged', 'rejected', 'dropped'];
