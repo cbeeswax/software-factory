@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as linear from '../factory/lib/linear-match.mjs';
-import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, assertLinear, hostileTails } from './hostile-inputs.mjs';
+import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, HOSTILE_TAILS, assertLinear, hostileTails } from './hostile-inputs.mjs';
 
 const { MAX_STEPS, MAX_PATTERN_LENGTH, PatternError, compilePattern } = linear;
 
@@ -120,9 +120,9 @@ test('the step count is exact at the cap', () => {
 });
 
 test('catastrophic patterns and cap shapes test every hostile tail in linear time', () => {
-  const tails = { 12_500: hostileTails(12_500), 100_000: hostileTails(100_000) };
+  const tails = { 12_500: hostileTails(12_500), 100_000: HOSTILE_TAILS };
   for (const p of [...CATASTROPHIC, ...CAP_SHAPES]) {
     const m = compilePattern(p);
-    for (let k = 0; k < tails[100_000].length; k++) assertLinear(`${p} on tail ${k}`, (size) => () => m.test(tails[size][k]));
+    for (let k = 0; k < HOSTILE_TAILS.length; k++) assertLinear(`${p} on tail ${k}`, (size) => () => m.test(tails[size][k]));
   }
 });
