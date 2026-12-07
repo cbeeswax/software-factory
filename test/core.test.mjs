@@ -2262,9 +2262,9 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
     + 'missingProbesBeyond|ruleAnchors|grillOutline|grillItem|grillItems|grillLabels|GRILL_HEADINGS|NONE_LINE|beyondConflict|conflictRegions|hunkInside|parseBoundaryProbes|'
     + 'fullPassingRun|hashFraction|autoAnswerCount|path:factory.config.json|probeTable|readTag|probeCoverage|specAnchors|diffAnchors|anchorHits|codeSpans|'
     + 'tableCells|looksLike|DECLARATION|EXPECTED|grillPaths|probeKey|INVISIBLE|NEW_PROBE|COUNT_NAME|commentedLines|GRILL_TITLE|GRILL_HEADING|CLAIM_HELD|'
-    + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS|lastReviewed|decideReviewRanges|reviewRange|charterFiles|touchedPaths|surfacesFromPaths|decideReroute|surfacePaths';
+    + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS|lastReviewed|decideReviewRanges|reviewRange|charterFiles|touchedPaths|surfacesFromPaths|decideReroute|surfacePaths|GRILL_RESULT';
   assert.deepEqual(DEFAULT_CONFIG.probes.anchors, list.split('|'));
-  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 81);
+  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 82);
 });
 
 test('ruleAnchors: the diff side reads paths, hunk headers and lines, and skips only prose and test files', () => {
@@ -2348,6 +2348,102 @@ test('parseGrill reads only a table under the first Probes beyond the spec headi
   assert.deepEqual(unread(`${table}\`\`\`\n| x |\n\`\`\`\n`), held, 'a fence under the heading');
   const [base, withTable] = [parseGrill(JOB7), parseGrill(JOB7 + table)];
   assert.deepEqual([withTable.items, withTable.stray, withTable.unclaimed, withTable.unclosedFence], [base.items, base.stray, base.unclaimed, base.unclosedFence]);
+});
+
+test('parseGrill skips only a closing RESULT line that is the last non-blank line (#86)', () => {
+  // Labels name the rows of job 86's Boundary probes table, or the criterion.
+  const F = ['# Spec check, round 2: REVISE', '', '## Verdict', 'One gap.', '', '## Questions for a human', 'None.', '',
+    '## Gaps the spec writer should close', '- **Gap:** g.', '  **Answer:** a.', '  **Needs a human:** no', '',
+    '## Claims checked', 'c.', '', '## Probes beyond the spec', '', '| Probe | Input | Expected |', '|---|---|---|', '| x | y | hold |', ''].join('\n');
+  const C = F.slice(0, F.indexOf('\n## Probes beyond the spec'));
+  const G = F.slice(0, F.indexOf('\n## Claims checked'));
+  const R = 'RESULT: result=revise summary="one gap"';
+  const P = 'under "## Probes beyond the spec"';
+  const message = (label) => `the spec check file has content the factory does not read ${label}`;
+  const job = { risk: 'low', pain: 'low', specRound: 2, history: [] };
+  const auto = { stage: 'spec', specRound: 3, autoAnswered: true };
+  const after = (text) => afterGrill(job, 'revise', DEFAULT_CONFIG, parseGrill(text));
+  const unread = (text) => parseGrill(text).unread;
+  const last = (line) => `${F}\n${line}\n`;
+  const crlf = (text) => text.replace(/\n/g, '\r\n');
+  const ch = String.fromCharCode;
+  const [zws, tick] = [ch(0x200b), ch(96)];
+
+  for (const [label, text] of [['AC1 value revise', last(R)], ['AC1 without final newline', `${F}\n${R}`], ['AC2 crlf', crlf(last(R))]]) {
+    const g = parseGrill(text);
+    assert.deepEqual([g.unread, g.stray, g.unclaimed, g.unclosedFence], [[], 0, 0, false], label);
+    assert.deepEqual(after(text), auto, label);
+  }
+  assert.deepEqual(unread(`${F}\n${R}\n\n\n   \n\t\n`), [], 'AC3 trailing blank lines');
+  for (const value of ['clear', 'ask']) assert.deepEqual(unread(last(R.replace('revise', value))), [], `AC4 value ${value}`);
+  assert.deepEqual(after(F), auto, 'S1 missing');
+
+  for (const [label, text] of [
+    ['AC5 prose', `${F}\nMore prose.\n`], ['AC5 RESULT not last', `${F}\n${R}\n\nMore prose.\n`],
+    ['AC6 trailing space', last(`${R} `)], ['AC6 trailing tab', last(`${R}\t`)], ['AC6 leading space', last(` ${R}`)],
+    ['AC6 blocked', last('RESULT: result=blocked summary="x"')], ['AC6 capitalised', last('RESULT: result=Clear summary="x"')],
+    ['AC6 empty value', last('RESULT: result= summary="x"')], ['AC6 unquoted', last('RESULT: result=clear summary=x')],
+    ['AC6 summary absent', last('RESULT: result=clear')], ['AC6 trailing word', last('RESULT: result=clear summary="x" done')],
+    ['AC6 lower case', last('result: result=clear summary="x"')], ['AC6 bold', last('**RESULT:** result=clear summary="x"')],
+    ['AC6 list item', last(`- ${R}`)], ['AC6 block quote', last(`> ${R}`)], ['AC6 lone CR', `${F}\n${R}\r`],
+    ['AC6 line separator', last(`RESULT: result=clear summary="a${ch(0x2028)}b"`)],
+    ['AC7 twice', `${F}\n${R}\n${R}\n`], ['AC7 twice with a blank line', `${F}\n${R}\n\n${R}\n`],
+  ]) assert.deepEqual(unread(text), [P], label);
+
+  const closedFence = parseGrill(`${F}\n\`\`\`\n${R}\n\`\`\`\n`);
+  assert.deepEqual([closedFence.unread, closedFence.unclosedFence], [[P], false], 'AC8 closed fence');
+  const openFence = parseGrill(`${F}\n\`\`\`\n${R}\n`);
+  assert.deepEqual([openFence.unread, openFence.unclosedFence], [[P], true], 'AC8 fence never closed');
+
+  const bold = last('RESULT: result=clear summary="**Needs a human:** yes"');
+  assert.deepEqual([unread(bold), parseGrill(bold).stray], [[P], 1], 'AC9 summary needs human label');
+  assert.deepEqual(after(bold).held, [message(P), 'the spec check file has 1 "Needs a human:" marker(s) outside the questions and gaps it can read'], 'AC9');
+
+  const why = 'RESULT: result=clear summary="why?"';
+  assert.deepEqual(unread(`${C}\n${why}\n`), [], 'AC10 summary question mark under claims checked');
+  assert.deepEqual(unread(`${C}\n${why}\nmore\n`), ['under "## Claims checked": "RESULT: result=clear summary="why?""'], 'AC10 not last');
+
+  const gaps = parseGrill(`${G}\n${R}\n`);
+  assert.deepEqual([gaps.unread, gaps.unclaimed], [[], 1], 'AC11 (a) file ends in the Gaps section');
+  const only = parseGrill(`${R}\n`);
+  assert.deepEqual([only.unread, only.sections], [[], { question: 0, gap: 0 }], 'AC11 (b) only line');
+  assert.deepEqual(unread(`${R}\n${F}`), ['before its first heading', 'under "# Spec check, round 2: REVISE"'], 'AC11 (c) before the title');
+  assert.deepEqual(unread(`${F}\n## Notes\n${R}\n`), ['under "## Notes"'], 'AC11 (d) off-template heading');
+
+  assert.deepEqual(unread(last(ch(0xff32) + ch(0xff25) + R.slice(2))), [], 'AC12 value revise fullwidth');
+  assert.deepEqual(unread(last(`RE${zws}${R.slice(2)}`)), [], 'AC12 value revise zero width');
+
+  const job22 = ['# Spec check, round 2: REVISE', '', '## Verdict', 'All three gaps landed. One gap remains.', '', '## Questions for a human', 'None.', '',
+    '## Gaps the spec writer should close', '- **Gap:** at `MAX_STEPS = 96` the timing tests have too little headroom.', '  **Answer:** set `MAX_STEPS = 64`.',
+    '  **Evidence:** scratchpad `p22s/g5.mjs`.', '  **Needs a human:** no', '', '## Claims checked', '- Step sizing landed as answered.', '',
+    '## Probes beyond the spec', '| Probe | Input | Expected |', '|---|---|---|', '| one past the cap | pattern `(?:.*){21}y` | hold (pattern needs more than 64 steps) |', '',
+    'RESULT: result=revise summary="one gap remains; lower MAX_STEPS to 64"', ''];
+  for (const text of [job22.join('\n'), crlf(job22.join('\n'))]) {
+    assert.deepEqual([unread(text), after(text)], [[], auto], 'AC13 summary job twenty-two round two');
+  }
+  const stray22 = [...job22.slice(0, -3), 'Stray prose.', ...job22.slice(-3)].join('\n');
+  assert.deepEqual(after(stray22).held, [message(P)], 'AC13 stray prose');
+
+  const plain = 'RESULT: result=ask summary="Needs a human: yes, scope"';
+  for (const [label, text] of [
+    ['AC19 (a) summary needs human plain', last(plain)], ['AC19 (a) crlf', crlf(last(plain))],
+    ['AC19 (b) no colon', last('RESULT: result=ask summary="one item needs a human"')],
+    ['AC19 (c) lower case', last('RESULT: result=clear summary="needs a human: yes"')],
+    ['AC19 (d) upper case', last('RESULT: result=clear summary="NEEDS A HUMAN"')],
+    ['AC19 (e) fullwidth', last(plain.replace('N', ch(0xff2e)))], ['AC19 (f) zero width', last(plain.replace('Needs', `Ne${zws}eds`))],
+    ['AC19 (g) no-break space', last(`RESULT: result=ask summary="needs a${ch(0xa0)}human"`)],
+  ]) {
+    const g = parseGrill(text);
+    assert.deepEqual([g.unread, g.stray, after(text).held], [[P], 0, [message(P)]], label);
+  }
+  const claimsLabel = 'under "## Claims checked": "RESULT: result=ask summary="Needs a human: yes, scope""';
+  assert.deepEqual([unread(`${C}\n${plain}\n`), after(`${C}\n${plain}\n`).held], [[claimsLabel], [message(claimsLabel)]], 'AC19 (h) under claims checked');
+  const spanned = `RESULT: result=clear summary="the ${tick}Needs a human:${tick} field is set"`;
+  for (const [label, text] of [['AC19 (i) in code span', last(spanned)], ['AC19 (i) under claims checked', `${C}\n${spanned}\n`],
+    ['AC19 (j) two spaces', last('RESULT: result=ask summary="needs  a human"')]]) {
+    const g = parseGrill(text);
+    assert.deepEqual([g.unread, g.stray, after(text)], [[], 0, auto], label);
+  }
 });
 
 test('checkBuildNote asks for probes beyond the spec when an anchor fires, and renderEvidence says which fired', () => {
