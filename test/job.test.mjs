@@ -492,6 +492,7 @@ function hostStub() {
   const tip = require('child_process').execFileSync('git', ['for-each-ref', '--format=%(objectname)', 'refs/heads/factory/'], { cwd: origin, encoding: 'utf8' }).trim();
   const call = args.slice(0, 2).join(' ');
   if (call === 'issue view') console.log(JSON.stringify({ number: 7, title: 'Add a', body: '', url: 'https://example.invalid/o/r/issues/7' }));
+  if (call === 'issue list') console.log(JSON.stringify(st.issues ?? []));
   if (call === 'issue create') {
     const created = st.created ?? 100;
     if (st.create?.failAfter !== undefined && created - 100 >= st.create.failAfter) { process.stderr.write('refused'); process.exit(1); }
@@ -1937,6 +1938,67 @@ test('local split: queue offers ready tickets, children start once their depende
     const parent = splitLocally(one, 'Rebuild billing', BILLING_TICKETS);
     assert.deepEqual(queueOf(one).startNow, [`node factory/bin/job.mjs create --parent ${parent} --ticket api`]);
   } finally { one.cleanup(); }
+});
+
+test('queue holds a ready ticket that names a running job\'s file, starts the next one, and offers it again later (#192 AC11)', () => {
+  const r = makeRepo({ concurrency: 2 });
+  try {
+    assert.equal(r.job('create', '--title', 'Core work', '--body', 'Touches factory/lib/core.mjs.', '--no-setup').code, 0);
+    const parent = splitLocally(r, 'Rebuild billing', [
+      { key: 'core', title: 'Core change', body: 'Change `factory/lib/core.mjs:2979`. It is done when the tests pass.', dependsOn: [] },
+      { key: 'guide', title: 'Guide', body: 'Edit docs/guide.md only. It is done when the tests pass.', dependsOn: [] },
+    ]);
+    assert.equal(parent, 'L2-rebuild-billing');
+    const cmd = (key) => `node factory/bin/job.mjs create --parent ${parent} --ticket ${key}`;
+    const held = queueOf(r);
+    assert.deepEqual(held.running.map((j) => [j.id, j.stage]), [['L1-core-work', 'intake']]);
+    assert.equal(held.freeSlots, 1);
+    assert.deepEqual(held.startNow, [cmd('guide')]);
+    assert.deepEqual(held.heldBack, [{ parent, key: 'core', title: 'Core change', waitsOn: [{ job: 'L1-core-work', paths: ['factory/lib/core.mjs'] }] }]);
+    assert.deepEqual(held.pendingTickets, [{ parent, key: 'core', title: 'Core change' }, { parent, key: 'guide', title: 'Guide' }]);
+
+    r.jobFile('L1-core-work', 'intake.md', '# Intake\n\n## Where it lands\n- `factory/bin/job.mjs`\n');
+    let q = queueOf(r);
+    assert.deepEqual(q.startNow, [cmd('core')]);
+    assert.equal(Object.hasOwn(q, 'heldBack'), false);
+
+    const intake = join(r.root, 'factory', 'jobs', 'L1-core-work', 'intake.md');
+    rmSync(intake);
+    mkdirSync(intake);
+    const unreadable = r.job('queue');
+    assert.equal(unreadable.code, 0, unreadable.out);
+    assert.deepEqual(JSON.parse(unreadable.out), held);
+
+    assert.equal(r.job('reject', 'L1-core-work', '--reason', 'done').code, 0);
+    q = queueOf(r);
+    assert.deepEqual(q.startNow, [cmd('core'), cmd('guide')]);
+    assert.equal(Object.hasOwn(q, 'heldBack'), false);
+  } finally { r.cleanup(); }
+});
+
+test('queue holds tracker issues by their title and body, behind a running job or a start in the same plan (#192 AC12)', () => {
+  const r = makeRepo();
+  try {
+    assert.equal(r.job('create', '--title', 'Core work', '--body', 'Touches factory/lib/core.mjs.', '--no-setup').code, 0);
+    const h = makeHost(r);
+    h.host({ issues: [
+      { number: 201, title: 'Plan starts by file in factory/lib/core.mjs', body: '', labels: [] },
+      { number: 202, title: 'Guide', body: 'Edit `docs/guide.md`.', labels: [] },
+      { number: 203, title: 'Also guide', body: 'See docs/guide.md:4', labels: [] },
+    ] });
+    const q = queueOf(r);
+    assert.equal(q.freeSlots, 2);
+    assert.deepEqual(q.startNow, ['node factory/bin/job.mjs create 202']);
+    assert.deepEqual(q.heldBack, [
+      { number: 201, title: 'Plan starts by file in factory/lib/core.mjs', waitsOn: [{ job: 'L1-core-work', paths: ['factory/lib/core.mjs'] }] },
+      { number: 203, title: 'Also guide', waitsOn: [{ startingNow: { number: 202 }, paths: ['docs/guide.md'] }] },
+    ]);
+    assert.deepEqual(q.pendingIssues, [
+      { number: 201, title: 'Plan starts by file in factory/lib/core.mjs' },
+      { number: 202, title: 'Guide' },
+      { number: 203, title: 'Also guide' },
+    ]);
+  } finally { r.cleanup(); }
 });
 
 test('local split: a rejected ticket drops its dependents and is not retried', () => {
