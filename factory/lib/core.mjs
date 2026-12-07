@@ -1568,16 +1568,10 @@ export function parseTranscriptUsage(lines) {
     usageLines++;
     const u = m.usage;
     byId.set(m.id, {
-      id: m.id,
-      at: entry.timestamp,
-      model: m.model,
-      input: tokenCount(u.input_tokens),
-      output: tokenCount(u.output_tokens),
-      cacheRead: tokenCount(u.cache_read_input_tokens),
-      cacheWrite: tokenCount(u.cache_creation_input_tokens),
+      id: m.id, at: entry.timestamp, model: m.model,
+      input: tokenCount(u.input_tokens), output: tokenCount(u.output_tokens), cacheRead: tokenCount(u.cache_read_input_tokens), cacheWrite: tokenCount(u.cache_creation_input_tokens),
       cacheWrite1h: tokenCount(isPlainObject(u.cache_creation) ? u.cache_creation.ephemeral_1h_input_tokens : 0),
-      fast: u.speed === 'fast',
-      usGeo: u.inference_geo === 'us',
+      fast: u.speed === 'fast', usGeo: u.inference_geo === 'us',
     });
   }
   const counted = (m) => m.input + m.output + m.cacheRead + m.cacheWrite > 0;
@@ -1623,19 +1617,15 @@ export function usageRecords(messages, { stage, session, agent = null, ms = null
     if (!byModel.has(m.model)) byModel.set(m.model, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, fast: 0, usGeo: 0, messages: 0 });
     const t = byModel.get(m.model);
     for (const k of ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h']) t[k] += m[k];
-    t.fast += m.fast ? 1 : 0;
-    t.usGeo += m.usGeo ? 1 : 0;
-    t.messages++;
+    [t.fast, t.usGeo, t.messages] = [t.fast + (m.fast ? 1 : 0), t.usGeo + (m.usGeo ? 1 : 0), t.messages + 1];
   }
   return [...byModel].map(([model, t], i) => ({
     stage, model, source: 'transcript',
     input: t.input, output: t.output, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite, cacheWrite1h: t.cacheWrite1h,
     ...(t.fast || t.usGeo ? { premium: { fast: t.fast, usGeo: t.usGeo } } : {}),
-    messages: t.messages,
-    run: `${session}:${agent ?? 'main'}:${last.id}`,
+    messages: t.messages, run: `${session}:${agent ?? 'main'}:${last.id}`,
     slice: { session, agent, firstMessageId: first.id, lastMessageId: last.id, lastAt: last.at },
-    ms: i === 0 ? ms : null,
-    recordedAt: now,
+    ms: i === 0 ? ms : null, recordedAt: now,
   }));
 }
 

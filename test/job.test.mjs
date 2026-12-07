@@ -1925,26 +1925,6 @@ test('usage --transcript records only what a resumed subagent added, and nothing
   } finally { t.cleanup(); r.cleanup(); }
 });
 
-test('usage --transcript records nothing, and says so, when the mark is gone and has no usable time', () => {
-  const r = makeRepo();
-  const t = transcripts();
-  try {
-    const id = toBuild(r, 'Lost mark');
-    const file = t.write('lost.jsonl', [tline('l1')]);
-    assert.equal(r.job('usage', id, '--stage', 'orchestrator', '--transcript', file).code, 0);
-    // An older record whose time is empty: rewrite the throwaway repo's state to hold one.
-    const jobJson = join(r.root, 'factory', 'jobs', id, 'job.json');
-    const state = r.state(id);
-    state.usage[0].slice.lastAt = '';
-    writeFileSync(jobJson, JSON.stringify(state, null, 2));
-    t.write('lost.jsonl', [tline('l2'), tline('l3')]);
-    const out = r.job('usage', id, '--stage', 'orchestrator', '--transcript', file);
-    assert.notEqual(out.code, 0);
-    assert.match(out.out, /its time is unknown; nothing recorded/);
-    assert.equal(r.state(id).usage.length, 1, 'nothing written');
-  } finally { t.cleanup(); r.cleanup(); }
-});
-
 test('usage --transcript charges a main session to two jobs without counting a message twice', () => {
   const r = makeRepo();
   const t = transcripts();
@@ -1959,6 +1939,13 @@ test('usage --transcript charges a main session to two jobs without counting a m
     assert.equal(r.job('usage', b, '--stage', 'orchestrator', '--transcript', file).code, 0);
     assert.deepEqual(transcriptRecords(r, b).map((u) => [u.messages, u.slice.firstMessageId]), [[1, 'o3']]);
     assert.deepEqual(r.state(a).usage, before);
+    // A newest record without a usable time, whose message is gone: nothing is recounted, and it says so.
+    const lost = r.state(b);
+    lost.usage[0].slice.lastAt = '';
+    writeFileSync(join(r.root, 'factory', 'jobs', b, 'job.json'), JSON.stringify(lost));
+    t.write('main-sess.jsonl', [tline('o9')]);
+    const out = r.job('usage', b, '--stage', 'orchestrator', '--transcript', file);
+    assert.deepEqual([out.code !== 0, /its time is unknown; nothing recorded/.test(out.out), r.state(b).usage.length], [true, true, 1]);
   } finally { t.cleanup(); r.cleanup(); }
 });
 

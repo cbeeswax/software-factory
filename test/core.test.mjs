@@ -1484,15 +1484,11 @@ test('parseTranscriptUsage reads only assistant usage lines, and counts usage li
 
 test('parseTranscriptUsage stores only ids, models and times of a safe shape, and counts the rest as skipped', () => {
   const long = (n) => 'a'.repeat(n);
-  const kept = [
-    usageLine(long(128)), usageLine('Ab_9-x', { model: 'claude-opus-5-5.1', at: '2026-12-01T10:00:00+02:00' }), usageLine('noms', { at: '2026-12-01T10:00:00Z' }),
-  ];
+  const kept = [usageLine(long(128)), usageLine('Ab_9-x', { model: 'claude-opus-5-5.1', at: '2026-12-01T10:00:00+02:00' }), usageLine('noms', { at: '2026-12-01T10:00:00Z' })];
   const dropped = [
-    usageLine(long(129)), usageLine(''), usageLine('a/b'), usageLine('a b'), usageLine(`id${String.fromCharCode(10)}next`),
-    usageLine('m', { model: 'Claude-Opus' }), usageLine('m', { model: long(65) }), usageLine('m', { model: 'x<y>' }), usageLine('m', { model: '' }),
-    usageLine('m', { at: '' }), usageLine('m', { at: 'yesterday' }), usageLine('m', { at: '2026-12-01 10:00:00' }), usageLine('m', { at: `2026-12-01T10:00:00Z${long(10)}` }),
-    JSON.stringify({ type: 'assistant', message: { id: 'nomodel', usage: { input_tokens: 1 } }, timestamp: '2026-12-01T10:00:00Z' }),
-    JSON.stringify({ type: 'assistant', message: { id: 'notime', model: 'claude-opus-5-5', usage: { input_tokens: 1 } } }),
+    ...[long(129), '', 'a/b', 'a b', `id${String.fromCharCode(10)}next`].map((id) => usageLine(id)),
+    ...['Claude-Opus', long(65), 'x<y>', '', null].map((model) => usageLine('m', { model })),
+    ...['', 'yesterday', '2026-12-01 10:00:00', `2026-12-01T10:00:00Z${long(10)}`, null].map((at) => usageLine('m', { at })),
   ];
   const r = parseTranscriptUsage([...kept, ...dropped, usageLine('syn', { model: '<synthetic>', at: 'not a time' })]);
   assert.deepEqual(r.messages.map((m) => m.id), [long(128), 'Ab_9-x', 'noms']);
