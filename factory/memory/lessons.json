@@ -143,7 +143,7 @@
   },
   {
     "id": "L13",
-    "text": "When a spec defines a reader whose output decides pass or hold (spec-done, grill, gate), write each readable line as one exact regex in the first draft and treat any other line as unreadable, which holds. Do not accept loose forms and then ban bad shapes. Grill: if a second round finds a fail-open in the same reader, ask for the regex instead of another patch (#48 took 6 rounds).",
+    "text": "When a spec defines a reader whose output decides pass or hold (spec-done, grill, gate), write each readable line as one exact regex in the first draft and treat any other line as unreadable, which holds. Do not accept loose forms and then ban bad shapes.",
     "agents": [
       "spec",
       "grill"
@@ -158,11 +158,11 @@
     ],
     "seen": 2,
     "createdAt": "2026-12-03T23:10:36.789Z",
-    "updatedAt": "2026-12-04T02:05:39.512Z"
+    "updatedAt": "2026-12-07T16:40:14.459Z"
   },
   {
     "id": "L14",
-    "text": "When a spec adds a check to an existing flow in factory/bin/job.mjs (tryMerge, doMerge, commands.verdict, openPr), trace the current function in order and write one numbered I/O step per call: when it runs relative to each push, fetch and cleanup, what its failure throws, who catches it, and the waitingFor/prevStage it leaves. Grill: ask for the whole trace at once, not one path per round.",
+    "text": "When a spec names a step of the job.mjs merge and gate flow (probes.traceAnchors in factory/lib/core.mjs), spec-done refuses it until a \"## I/O trace\" section has a numbered step naming each. Trace the current code in order, one step per call: when it runs relative to each push, fetch and cleanup, what its failure throws, who catches it, and the waitingFor/prevStage it leaves.",
     "agents": [
       "spec",
       "grill"
@@ -180,7 +180,7 @@
     ],
     "seen": 4,
     "createdAt": "2026-12-04T15:46:37.563Z",
-    "updatedAt": "2026-12-06T23:40:07.913Z"
+    "updatedAt": "2026-12-07T16:40:14.547Z"
   },
   {
     "id": "L15",

@@ -3906,6 +3906,13 @@ test('parseGrill and the template: absolute paths, the normalised text, and the 
   assert.deepEqual([grill.unread, grill.items.map((it) => [it.absolute, it.text])], [[], [[false, 'a, because ...\na ... / b ...'], [false, 'what it should say.']]]);
 });
 
+test('factory-grill.md tells the grill to ask for the whole class in one gap (#95)', () => {
+  const agent = readFileSync(new URL('../.claude/agents/factory-grill.md', import.meta.url), 'utf8');
+  for (const phrase of ['**Ask for the whole class in one gap.**', "a reader's input forms", "a flow's call paths", 'the fields that reach a public sink']) {
+    assert.ok(agent.includes(phrase), phrase);
+  }
+});
+
 // ---------------------------------------------------------------- grill format problems (#93)
 
 // The spec check template filled in: a Probes beyond table and the closing RESULT line (job 93's CLEAN).
