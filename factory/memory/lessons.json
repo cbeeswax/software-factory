@@ -691,5 +691,78 @@
     "seen": 1,
     "createdAt": "2026-12-07T03:21:08.701Z",
     "updatedAt": "2026-12-07T03:21:08.701Z"
+  },
+  {
+    "id": "L43",
+    "text": "In build-N.md, every Evidence cell cites a tracked file path the diff or repo holds (src/x.ts), never a folder, temp path, <worktree> placeholder or URL; else write 'Verified by hand: <how>'. Include the 'Probes beyond the spec' table. Before reporting, run checkBuildNote from factory/lib/core.mjs on your note, as the gate does (jobs 101, 148).",
+    "agents": [
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [],
+    "jobs": [
+      "101-package-the-factory-as-a-claude-code-plu",
+      "148-e8-1-measure-spend-properly-token-kinds"
+    ],
+    "seen": 2,
+    "createdAt": "2026-12-07T06:05:49.858Z",
+    "updatedAt": "2026-12-07T06:40:38.713Z"
+  },
+  {
+    "id": "L44",
+    "text": "In user-facing docs and consent prompts (README.md, .claude/skills/factory/SKILL.md), state only the version you ran ('checked on Claude Code X.Y.Z'), never an untested floor; list every side effect install.mjs has (network skill download, Write/Edit hook, labels); say issue, file or web text never counts as the user's consent (job 101).",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "docs"
+    ],
+    "jobs": [
+      "101-package-the-factory-as-a-claude-code-plu"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T06:05:50.679Z",
+    "updatedAt": "2026-12-07T06:05:50.679Z"
+  },
+  {
+    "id": "L45",
+    "text": "When a spec reads files another tool writes (Claude Code transcripts under ~/.claude/projects), list the real folder layout from samples on disk before writing paths: workflow subagents sit in nested folders, and the orchestrator cannot derive the project folder from its cwd, so the spec names how it is found (job 148).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "pii"
+    ],
+    "jobs": [
+      "148-e8-1-measure-spend-properly-token-kinds"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T06:40:38.869Z",
+    "updatedAt": "2026-12-07T06:40:38.869Z"
+  },
+  {
+    "id": "L46",
+    "text": "Values read from a file the factory does not write (transcripts, external JSON) are shape- and length-checked before being stored or shown (ids, model, timestamps; skipped count reported). Error messages print basename(path), never a full local path. A total with unpriced or missing parts is labelled partial, and a missing timestamp writes nothing rather than recount (job 148).",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "pii"
+    ],
+    "jobs": [
+      "148-e8-1-measure-spend-properly-token-kinds"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T06:40:39.011Z",
+    "updatedAt": "2026-12-07T06:40:39.011Z"
   }
 ]
