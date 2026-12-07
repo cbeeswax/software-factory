@@ -764,5 +764,23 @@
     "seen": 1,
     "createdAt": "2026-12-07T06:40:39.011Z",
     "updatedAt": "2026-12-07T06:40:39.011Z"
+  },
+  {
+    "id": "L47",
+    "text": "When a spec adds a gate check that blocks on another tool's syntax (mermaid, YAML, a CLI's flags), run each rule by hand on the real past inputs in the repo and its PRs, give each valid form the tool's docs allow a passing criterion (mermaid: <br> labels, digit ids, box-->B, o--o, -. text .->), trim lines before matching, and pass what the rule cannot read (job 166).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "166-check-pr-diagrams-for-mermaid-parse-erro"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T07:42:23.903Z",
+    "updatedAt": "2026-12-07T07:42:23.903Z"
   }
 ]
