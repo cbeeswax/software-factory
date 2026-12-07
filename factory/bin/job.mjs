@@ -487,7 +487,7 @@ function startJob({ issue, url, title, issueText, setup, extra = {} }) {
   const now = new Date().toISOString();
   const job = {
     id, issue, url, title, source: issue ? 'issue' : 'local', branch, base, baseRef, worktree,
-    stage: 'intake', prevStage: null, waitingFor: null, round: 1, specRound: 1, risk: null, pain: null, surfaces: [], reviewers: [],
+    stage: 'intake', prevStage: null, waitingFor: null, round: 1, baseRounds: 0, specRound: 1, risk: null, pain: null, surfaces: [], reviewers: [],
     type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], usage: [], pr: null, createdAt: now, updatedAt: now,
     history: [{ stage: 'intake', at: now }], ...extra,
   };
@@ -1222,6 +1222,7 @@ function tryMerge(job, by) {
       // Why the next round exists, and the head every reviewer passed: the gate reads both to pick its panel.
       job.reopened = { round: d.round, rule: d.rule, reviewedHead: facts.gatedHead, base: target };
       job.round = d.round;
+      if (d.baseRounds !== undefined) job.baseRounds = d.baseRounds;
       job.blockedReason = null;
       job.waitingFor = null;
       transition(job, 'build', `base moved: see ${file}`);

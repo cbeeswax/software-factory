@@ -91,6 +91,7 @@ import {
   renderStall,
   reviewRange,
   roundReviewers,
+  roundsUsed,
   route,
   ruleAnchors,
   sampled,
@@ -548,6 +549,34 @@ test('afterReviews: waits, passes, reworks, then gives up', () => {
   assert.equal(afterReviews({ round: 3, reviewers, verdicts: { 3: { code: v('fail'), qa: v('pass') } } }, cfg).stage, 'needs-human');
 });
 
+test('roundsUsed: which rounds count against maxRounds and which against maxBaseRounds', () => {
+  for (const [job, want] of [
+    [{ round: 1 }, { review: 1, base: 0 }], [{ round: 3 }, { review: 3, base: 0 }], [{ round: 4, baseRounds: 3 }, { review: 1, base: 3 }],
+    [{ round: 3, baseRounds: 2 }, { review: 1, base: 2 }], [{ round: 3, baseRounds: undefined }, { review: 3, base: 0 }],
+  ]) assert.deepEqual(roundsUsed(job), want, JSON.stringify(job));
+  for (const job of [{ round: 3, baseRounds: 3 }, { round: 3, baseRounds: -1 }, { round: 3, baseRounds: 1.5 }, { round: 3, baseRounds: null }, { round: 3, baseRounds: '1' }, { round: 0 }, { round: '2' }, {}, null, undefined]) {
+    assert.deepEqual(roundsUsed(job), { review: NaN, base: NaN }, String(JSON.stringify(job)));
+  }
+});
+
+test('afterReviews: base-conflict rounds do not use up review rounds, and an unreadable count or cap goes to a human', () => {
+  const failing = (job, c = cfg) => afterReviews({ reviewers: [{ name: 'code' }], verdicts: { [job.round]: { code: { verdict: 'fail' } } }, ...job }, c);
+  assert.deepEqual(failing({ round: 4, baseRounds: 2 }), { done: true, stage: 'build', failed: ['code'], round: 5 });
+  assert.deepEqual(failing({ round: 5, baseRounds: 2 }), { done: true, stage: 'needs-human', failed: ['code'], reason: 'Still failing review after 3 review rounds (round 5): code' });
+  assert.equal(failing({ round: 3, baseRounds: 0 }).reason, 'Still failing review after 3 review rounds (round 3): code');
+  const unreadable = (round) => `Still failing review at round ${round}, and the review round cap (maxRounds) or the job's count of base-conflict rounds cannot be read: code`;
+  const noCap = { ...cfg };
+  delete noCap.maxRounds;
+  assert.deepEqual(failing({ round: 1 }, noCap), { done: true, stage: 'needs-human', failed: ['code'], reason: unreadable(1) });
+  assert.equal(failing({ round: 3, baseRounds: 3 }).reason, unreadable(3));
+  assert.equal(failing({ round: 3, baseRounds: null }).reason, unreadable(3));
+  assert.equal(failing({ round: 3, baseRounds: 1 }, { ...cfg, maxRounds: '3' }).reason, unreadable(3));
+  assert.equal(failing({ round: 2, baseRounds: 1 }, { ...cfg, maxRounds: 1 }).reason, 'Still failing review after 1 review rounds (round 2): code');
+  assert.equal(failing({ round: 1, baseRounds: 0 }, { ...cfg, maxRounds: 0 }).reason, 'Still failing review after 1 review rounds (round 1): code');
+  assert.deepEqual(failing({ round: 1 }, { ...cfg, maxRounds: 1000 }).round, 2);
+  assert.deepEqual(failing({ round: 3, baseRounds: 2 }).round, 4);
+});
+
 test('approval: the agent can escalate but cannot override the rules', () => {
   const job = { id: 'j1', risk: 'low', lastGate: { none: false } };
   assert.equal(decideApproval({ job, recommendation: 'merge', files: ['src/a.js'] }, noAudit).merge, true);
@@ -563,13 +592,56 @@ const H = 'b'.repeat(40);
 const facts = (over = {}) => ({ gatedHead: G, head: G, baseInHead: false, worktree: true, merge: null, checks: null, ...over });
 
 test('base check: a failed re-check goes back to the builder for review again, or to a human at the round cap', () => {
-  assert.deepEqual(decideBaseCheck(facts({ head: H, merge: 'conflict' }), { round: 1 }, cfg), { next: 'build', rule: 'base-conflict', reviewAgain: true, round: 2 });
+  assert.deepEqual(decideBaseCheck(facts({ head: H, merge: 'conflict' }), { round: 1 }, cfg), { next: 'build', rule: 'base-conflict', reviewAgain: true, round: 2, baseRounds: 1 });
   assert.deepEqual(decideBaseCheck(facts({ head: H, merge: 'clean', checks: 'fail' }), { round: 2 }, cfg), { next: 'build', rule: 'base-checks', reviewAgain: true, round: 3 });
-  for (const [merge, checks, rule] of [['conflict', null, 'base-conflict'], ['clean', 'fail', 'base-checks']]) {
-    const d = decideBaseCheck(facts({ head: H, merge, checks }), { round: cfg.maxRounds }, cfg);
-    assert.deepEqual([d.next, d.rule, d.reviewAgain], ['human', rule, true]);
-    assert.match(d.reason, new RegExp(`base branch moved.*all ${cfg.maxRounds} rounds are used`));
+  const checksFail = decideBaseCheck(facts({ head: H, merge: 'clean', checks: 'fail' }), { round: cfg.maxRounds }, cfg);
+  assert.deepEqual([checksFail.next, checksFail.rule, checksFail.reviewAgain], ['human', 'base-checks', true]);
+  assert.match(checksFail.reason, new RegExp(`base branch moved.*all ${cfg.maxRounds} rounds are used`));
+  assert.equal(decideBaseCheck(facts({ head: H, merge: 'conflict' }), { round: cfg.maxRounds }, cfg).next, 'build', 'a base conflict does not use up review rounds');
+});
+
+const CONFLICT = { gatedHead: G, head: G, baseInHead: false, worktree: true, merge: 'conflict', checks: null };
+const CONFLICT_USED = (n) => `The base branch moved and merging it into the branch conflicts, and all ${n} base-conflict rounds (maxBaseRounds) are used.`;
+const CONFLICT_UNREADABLE = "The base branch moved and merging it into the branch conflicts, and the base-conflict round cap (maxBaseRounds) or the job's count of base-conflict rounds cannot be read.";
+
+test('base check: a base conflict at merge counts against maxBaseRounds, not maxRounds (#190)', () => {
+  const back = (round, baseRounds) => ({ next: 'build', rule: 'base-conflict', reviewAgain: true, round, baseRounds });
+  assert.deepEqual(decideBaseCheck(CONFLICT, { round: 4, baseRounds: 0 }, cfg), back(5, 1), 'whatever the review count');
+  assert.deepEqual(decideBaseCheck(CONFLICT, { round: 2, baseRounds: 1 }, { ...cfg, maxRounds: 1 }), back(3, 2), 'whatever maxRounds is');
+  let job = { round: 1, baseRounds: 0 };
+  for (const [round, baseRounds] of [[2, 1], [3, 2], [4, 3]]) {
+    const d = decideBaseCheck(CONFLICT, job, cfg);
+    assert.deepEqual(d, back(round, baseRounds));
+    job = { round: d.round, baseRounds: d.baseRounds };
   }
+  const human = (reason) => ({ next: 'human', rule: 'base-conflict', reviewAgain: true, reason });
+  assert.deepEqual(decideBaseCheck(CONFLICT, job, cfg), human(CONFLICT_USED(3)));
+  assert.deepEqual(decideBaseCheck(CONFLICT, { round: 5, baseRounds: 4 }, cfg), human(CONFLICT_USED(3)));
+  assert.deepEqual(decideBaseCheck(CONFLICT, { round: 1, baseRounds: 0 }, { ...cfg, maxBaseRounds: 0 }), human(CONFLICT_USED(0)));
+  assert.deepEqual(decideBaseCheck(CONFLICT, { round: 1, baseRounds: 0 }, { ...cfg, maxBaseRounds: -1 }), human(CONFLICT_USED(-1)));
+  const noCap = { ...cfg };
+  delete noCap.maxBaseRounds;
+  const noCaps = { ...noCap };
+  delete noCaps.maxRounds;
+  for (const [job, c] of [
+    [{ round: 3, baseRounds: 3 }, cfg], [{ round: 2, baseRounds: '1' }, cfg], [{}, cfg], [{ round: 2, baseRounds: true }, cfg], [{ round: 3, baseRounds: null }, cfg],
+    [{ round: 1 }, noCap], [{ round: 1 }, noCaps], [{ round: 1 }, { ...cfg, maxBaseRounds: '3' }], [{ round: 1 }, { ...cfg, maxBaseRounds: 2.5 }],
+    [{ round: 1, baseRounds: 0 }, { ...cfg, maxBaseRounds: Infinity }], [{ round: 1, baseRounds: 0 }, { ...cfg, maxBaseRounds: NaN }], [{ round: 4, baseRounds: 3 }, { ...cfg, maxBaseRounds: 2.5 }],
+  ]) assert.deepEqual(decideBaseCheck(CONFLICT, job, c), human(CONFLICT_UNREADABLE), JSON.stringify([job, c.maxBaseRounds]));
+  assert.deepEqual(decideBaseCheck(CONFLICT, { round: 3 }, cfg), back(4, 1), 'a job created before baseRounds counts it as 0');
+  assert.deepEqual(decideBaseCheck(CONFLICT, { round: 1000, baseRounds: 2 }, cfg), back(1001, 3));
+  assert.deepEqual(decideBaseCheck(CONFLICT, { round: 1, baseRounds: 0 }, { ...cfg, maxBaseRounds: 1000 }), back(2, 1));
+  assert.deepEqual(decideBaseCheck(CONFLICT, { round: 4, baseRounds: 3 }, mergeConfig(cfg, { maxBaseRounds: 5 })), back(5, 4));
+  assert.deepEqual(decideBaseCheck({ ...CONFLICT, checks: 'fail' }, { round: 3, baseRounds: 0 }, cfg), back(4, 1), 'a conflict with failing checks is a base conflict');
+  assert.deepEqual(decideBaseCheck({ ...CONFLICT, merge: 'CONFLICT' }, { round: 2, baseRounds: 1 }, cfg), { next: 'recheck' });
+});
+
+test('base check: a failed gate on the merged head counts review rounds against maxRounds (#190)', () => {
+  const checksFail = { ...CONFLICT, merge: 'clean', checks: 'fail' };
+  assert.deepEqual(decideBaseCheck(checksFail, { round: 3, baseRounds: 2 }, cfg), { next: 'build', rule: 'base-checks', reviewAgain: true, round: 4 });
+  const used = 'The base branch moved and the gate fails on the merged head, and all 3 rounds are used.';
+  assert.deepEqual(decideBaseCheck(checksFail, { round: 3, baseRounds: 0 }, cfg), { next: 'human', rule: 'base-checks', reviewAgain: true, reason: used });
+  assert.deepEqual(decideBaseCheck(checksFail, { round: 3, baseRounds: 3 }, cfg), { next: 'human', rule: 'base-checks', reviewAgain: true, reason: used });
 });
 
 test('base check: a clean merge that passes the gate merges with no new review, and a clean merge is always gated', () => {
@@ -613,12 +685,19 @@ test('decideHeadPin: the Boundary probes rows S1 to S3 and R1 (#30)', () => {
     ['remote moved in a line', { pinned: P, local: Q, remote: T }, 'human head-diverged'], ['keeps number', { pinned: P, local: Q, keepsPinned: 1 }, 'human head-diverged'], ['max_rounds single round', { pinned: P, local: Q }, 'human head-moved', 1, 1], ['pinned long hash', { pinned: L64, local: L64, remote: null }, 'merge'],
     ['pinned too long', { pinned: `${P}a`, local: P }, 'human head-unpinned'], ['pinned tab', { pinned: `\t${P}`, local: P, remote: null }, 'merge'], ['keeps any', { pinned: P, local: Q }, `gate head-moved 2 ${Q}`], ['S2 missing', { pinned: P, local: P, keepsPinned: null }, 'merge'],
     ['S2 twice', { pinned: P, local: Q, remote: Q }, `gate head-moved 2 ${Q}`], ['S2 stray', { pinned: P, local: Q, keepsPinned: 'true' }, 'human head-diverged'], ['keeps false', { pinned: P, local: Q, keepsPinned: false }, 'human head-diverged'], ['keeps unknown', { pinned: P, local: Q, keepsPinned: null }, 'human head-diverged'],
-    ['round=0', { pinned: P, local: Q }, `gate head-moved 1 ${Q}`, 0, 3], ['round=max', { pinned: P, local: Q }, 'human head-moved', 3, 3], ['round=max+1', { pinned: P, local: Q }, 'human head-moved', 4, 3], ['max_rounds=0', { pinned: P, local: Q }, 'human head-moved', 1, 0],
+    ['round=0', { pinned: P, local: Q }, 'human head-moved', 0, 3], ['round=max', { pinned: P, local: Q }, 'human head-moved', 3, 3], ['round=max+1', { pinned: P, local: Q }, 'human head-moved', 4, 3], ['max_rounds=0', { pinned: P, local: Q }, 'human head-moved', 1, 0],
     ['max_rounds=max', { pinned: P, local: Q }, `gate head-moved 2 ${Q}`, 1, 1000], ['R1 edge', { pinned: P, local: Q }, `gate head-moved 3 ${Q}`, 2, 3], ['R1 past', { pinned: P, local: Q }, 'human head-moved', 3, 3], ['S3 missing', { pinned: P, local: Q }, 'human head-moved', 1, 'absent'],
     ['S3 twice', { pinned: P, local: Q }, 'human head-moved', '1', 3], ['S3 stray', { pinned: P, local: P, remote: null }, 'merge', 3, 3],
   ]) assert.equal(pin(facts, round, maxRounds), want, probe);
   assert.match(decideHeadPin({ pinned: P, local: Q, keepsPinned: true }, { round: 3 }, cfg).reason, /all 3 rounds are used\. Send it back with feedback, or reject it\.$/);
   assert.match(decideHeadPin({ pinned: P, local: P, remote: Q, keepsPinned: false }, { round: 1 }, cfg).reason, /reset or force-pushed.*Send it back with feedback, or reject it\.$/);
+});
+
+test('decideHeadPin: base-conflict rounds do not use up review rounds (#190)', () => {
+  const moved = (job) => decideHeadPin({ pinned: G, local: H, keepsPinned: true }, job, cfg);
+  assert.deepEqual([moved({ round: 4, baseRounds: 2 }).next, moved({ round: 4, baseRounds: 2 }).round], ['gate', 5]);
+  assert.match(moved({ round: 4, baseRounds: 1 }).reason, /all 3 rounds are used/);
+  assert.equal(moved({ round: 2, baseRounds: 2 }).next, 'human');
 });
 
 test('decideHostMerge: the Boundary probes rows S4 and S9 (#37)', () => {
@@ -3206,6 +3285,8 @@ const REQUIRED_ANCHORS = [
   'afterReviews',
   'decideBaseCheck',
   'decideHeadPin',
+  'roundsUsed',
+  'maxBaseRounds',
   'decideHostMerge',
   'jobRules',
   'combineRuleSets',

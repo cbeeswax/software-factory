@@ -3,6 +3,7 @@
   "baseBranch": null,
   "concurrency": 3,
   "maxRounds": 3,
+  "maxBaseRounds": 3,
   "maxGateFailures": 5,
   "planReview": "high-pain",
   "specReview": true,
