@@ -2980,7 +2980,7 @@ const PATH_CHARS = /^[A-Za-z0-9._\-/@+]+$/;
 const LINE_SUFFIX = /:\d+(?::\d+)?$/;
 const EXTENSION = /^[A-Za-z0-9]{1,10}$/;
 
-/** A token as a repository-relative file path, or null. Index loops, not regexes, trim it, so a long run stays linear. */
+/** A token as a repository-relative file path, or null. Index loops trim its ends, so a long run of `./` or dots stays linear. */
 function asPath(token) {
   const s = token.replaceAll('\\', '/');
   let from = 0;
