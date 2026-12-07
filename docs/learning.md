@@ -1,0 +1,13 @@
+# How it learns
+
+The factory keeps a record of its own mistakes and feeds them back into later jobs.
+
+1. **Every failure is recorded as it happens.** A failed gate, a failed review, a gap the spec check found, a correction or answer from a human: the job script writes each one into the job's record. No agent has to remember to report it.
+2. **A job that made mistakes is not finished until it has been learned from.** After it merges or is rejected, the retro agent reads what went wrong, finds the cause, and decides for each mistake whether it is a one-off, something new worth remembering, or something the factory already knew and did anyway.
+3. **Lessons are stored in the repository.** `factory/memory/lessons.json` holds them, each tagged with the agents it is for and the kinds of job and areas of code it applies to. `factory/LESSONS.md` is the readable view. Commit both and the whole team's factory shares one memory.
+4. **The next job is briefed with the lessons that apply to it.** A lesson about migrations reaches the builder of the next job that touches data, and does not clutter a CSS change. Each stage gets its own copy of the brief with only its skills and the lessons for it and for everyone, so a reviewer never reads the builder's lessons; the approver and decompose read the full brief.
+
+   `plan.skills` keys that are not stage names appear only in the full brief. Lessons that match more of the job's areas of code come first, then the most-repeated, then the most recent; a lesson tagged with no area ranks as one that matches one area.
+5. **A lesson that keeps recurring becomes a rule.** When the same mistake happens three times despite the lesson, the factory flags it: advice has failed, and it should be enforced by a check in the gate. `/factory retro` writes those proposals for you to review: a `slop.rules` entry when a pattern on added lines can catch the mistake, or a change to `core.mjs` when one cannot.
+
+You can teach it directly too: `/factory lessons` lists what it knows, and `node factory/bin/job.mjs lesson add --text "..." --agents builder` adds one.

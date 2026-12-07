@@ -52,71 +52,11 @@ Open one throttle at a time as the checks and reviews earn your trust. `factory/
 
 ## What it does
 
-1. **Intake.** An agent reads the issue against the codebase, checks its claims, decides whether it is worth building, narrows the scope or sends an oversized request to be split into tickets, says what kind of job it is, and rates the risk. Code turns that into the job's plan and writes a brief every later agent reads first.
-
-   | Kind of job | How it is handled |
-   |---|---|
-   | feature | Designed first when it is risky or hard to reverse; built test-first in thin slices. |
-   | bug | No design stage. Reproduced with a failing test first, fixed at the root cause, nothing else changed. |
-   | refactor | Behaviour pinned down by tests before anything moves; an architecture reviewer always looks at it. |
-   | docs | Light pipeline, one reviewer; every statement checked against the code. |
-   | chore | Light pipeline; one thing changed at a time, the full checks prove nothing else moved. |
-   | spike | Quick experiment to answer a question; never merged without a human. |
-
-2. **Design.** For work that is risky or expensive to reverse, an agent works out how the change fits the existing system: boundaries, interfaces, data model, and the alternatives it rejected.
-3. **Spec.** An agent writes acceptance criteria and a task plan. If the work fixes something hard to change later (a schema, a public API), a human approves the plan before any code is written.
-4. **Spec check.** A second agent grills the spec for gaps before any code is written: decisions it left open, criteria nobody could test, claims about the codebase that are not true. Gaps the code or the issue can settle go back to the spec writer. Questions only a person can answer stop the job and are put to you, each with a recommended answer. When the gaps persist but the spec check marks no item as needing a person, the factory accepts its recommended answers itself (at most `maxAutoAnswers` times per job) instead of stopping.
-5. **Build.** An agent implements the spec test-first in its own git worktree, so several jobs run in parallel without touching each other or your checkout.
-6. **Gate.** No agent involved. A script runs your real checks (lint, types, tests, build) and scans the diff for committed credentials, suppressed lint rules, skipped or deleted tests, oversized files and oversized diffs. A failing build goes straight back to the builder and never reaches a reviewer. A failed check shows its first 40 and last 80 lines in the gate file, with the number of lines left out between them, and its full output is saved to a log in the job folder that the gate file names.
-7. **Reviews.** Reviewers are chosen per job and run in parallel:
-
-   | Reviewer | Runs when | Looks for |
-   |---|---|---|
-   | code | always | correctness, fit with the codebase, code that should not exist |
-   | qa | always | whether each acceptance criterion is met and properly tested |
-   | security | medium or high risk, or the job touches auth, data, APIs, infrastructure or dependencies | what an attacker could now do |
-   | privacy | the job touches personal data or stored data | what the system does with people's data: collection, logs, third parties, retention, deletion |
-   | ux and ui | the job touches the interface | flows, states and wording; design consistency and accessibility |
-   | architecture | refactors, high risk, or hard-to-reverse designs | boundaries, dependencies, invariants, whether the build follows the design |
-   | performance | intake flagged a hot path or cost that grows with data | regressions at realistic scale, measured where possible |
-   | doubt | high risk | takes every claim the builder made and tries to prove it false |
-
-   Any failure sends the job back to the builder for another round, up to a limit.
-
-   From round 2 on, every reviewer still runs, but a reviewer that gave a verdict in an earlier round is told to read only the change since the commit it last reviewed: it checks its earlier findings were fixed, reads that change in full, and opens the whole diff wherever the change touches code it passed. A reviewer new to the job, and any case the factory cannot prove safe (a rewritten history, a merge in between, a git error, a job from before this rule), reads the whole diff. The gate file records each reviewer's range.
-8. **Approve.** An agent recommends merge or escalate. Then rules it cannot override apply: high risk, protected paths, and a random spot-check all force a human review. Before any merge, the factory's or a human's, the base check runs: if the base branch moved since the gate, the factory merges it into the job's branch and runs the whole gate again. A clean, green result merges without another review; a conflict or a failed check goes back to the builder.
-9. **Merge.** Once the base check passes, the pull request is merged, the worktree is removed, and the issue is closed with the full history in its comments.
-10. **Learn.** If anything went wrong on the way, a retro agent works out the cause and records a lesson. See "How it learns" below.
-
-`/factory collect` turns production errors and inbox notes into new issues, which closes the loop.
-
-### Work that is too big
-
-When intake finds a request is several pieces of work, a decompose agent splits it into two to twelve tickets, each buildable and reviewable by itself, and records which depend on which. The factory files them in order with "Depends on #n" lines. A ticket is not started until the tickets it depends on are closed, and tickets with no dependencies between them are built in parallel. You can write "Depends on #12" in any ticket yourself and get the same ordering. A local job (one started from a description, or any job with GitHub off) is split without the tracker: its tickets stay on the job, and `queue` offers each as a local child job once the tickets it depends on have merged and no running job names one of its files. The parent reads `TRACKING:` until every ticket is merged, rejected or dropped; a rejected ticket drops the tickets that depend on it.
-
-### The ticket is the conversation
-
-The ticket tracker is where people talk to the factory. Each ticket shows what the factory is doing through labels (`factory:running`, `factory:needs-human`) and comments from every stage. When a job is waiting on you, reply on the ticket with a comment that starts with `/factory`:
-
-- `/factory approve` approves the plan, the recommended answers, or the merge, whichever it is waiting for.
-- `/factory reject <why>` drops the job.
-- `/factory <anything else>` is taken as your answer or feedback.
-
-Only comments from the repository's owner, members and collaborators count. The next `/factory run` picks them up. You can also just answer in the session.
-
-The `factory:running` label is also what keeps two factories, on two machines, from building the same ticket.
+A job moves through up to ten stages, from intake to learning. The stages, the kinds of job, which reviewers run and when, how work that is too big is split into tickets, and how you talk to the factory on the ticket are described in [docs/how-it-works.md](docs/how-it-works.md).
 
 ## How it learns
 
-The factory keeps a record of its own mistakes and feeds them back into later jobs.
-
-1. **Every failure is recorded as it happens.** A failed gate, a failed review, a gap the spec check found, a correction or answer from a human: the job script writes each one into the job's record. No agent has to remember to report it.
-2. **A job that made mistakes is not finished until it has been learned from.** After it merges or is rejected, the retro agent reads what went wrong, finds the cause, and decides for each mistake whether it is a one-off, something new worth remembering, or something the factory already knew and did anyway.
-3. **Lessons are stored in the repository.** `factory/memory/lessons.json` holds them, each tagged with the agents it is for and the kinds of job and areas of code it applies to. `factory/LESSONS.md` is the readable view. Commit both and the whole team's factory shares one memory.
-4. **The next job is briefed with the lessons that apply to it.** A lesson about migrations reaches the builder of the next job that touches data, and does not clutter a CSS change. Each stage gets its own copy of the brief with only its skills and the lessons for it and for everyone, so a reviewer never reads the builder's lessons; the approver and decompose read the full brief. `plan.skills` keys that are not stage names appear only in the full brief. Lessons that match more of the job's areas of code come first, then the most-repeated, then the most recent; a lesson tagged with no area ranks as one that matches one area.
-5. **A lesson that keeps recurring becomes a rule.** When the same mistake happens three times despite the lesson, the factory flags it: advice has failed, and it should be enforced by a check in the gate. `/factory retro` writes those proposals for you to review: a `slop.rules` entry when a pattern on added lines can catch the mistake, or a change to `core.mjs` when one cannot.
-
-You can teach it directly too: `/factory lessons` lists what it knows, and `node factory/bin/job.mjs lesson add --text "..." --agents builder` adds one.
+The factory records its own mistakes, briefs each later job with the lessons that apply to it, and proposes a check for the gate when a lesson keeps recurring. How that works, and how to teach it a lesson yourself, is described in [docs/learning.md](docs/learning.md).
 
 ## Requirements
 
@@ -227,31 +167,7 @@ A few agents also name skills that are neither set's (`review-security`, `humani
 
 ## What makes this more than a prompt
 
-**Code decides, agents recommend.** `factory/bin/job.mjs` is the only thing that writes job state. An agent cannot move a job forward by saying it is done: the intake decision (`intake.md`), the spec file and the approver's decision (`decision.md`) have to exist, the gate has to pass, the builder's note has to cite committed evidence for every acceptance criterion, each reviewer's written findings have to exist and agree with its verdict before that verdict is accepted, and commands run out of order are refused. A gate that ran no checks never auto-merges.
-
-**A gate agents cannot talk their way past.** The cheapest way for an agent to get a green build is to lower the bar. The gate fails the build for a new `eslint-disable`, `@ts-ignore`, `# noqa`, `.skip(`, `.only(`, a deleted test file, a credential, uncommitted files, a merge conflict with the base branch, a new file over 500 lines, or a diff over 800 lines. It also blocks Java's `@SuppressWarnings` and rubocop disable comments (`lint-suppression`), TypeScript's expect-error directive (`type-suppression`, allowed under `slop.testPaths`), Rust's `#[ignore]` attribute at the start of a line (`skipped-test`), istanbul, c8 and Python no-cover markers (`coverage-exclusion`), a JavaScript line that is only a `debugger` statement and Rust's `dbg!` macro (`debugger-statement`, which ignores comment lines), and an added or renamed-in file ending in `.orig`, `.rej` or `.bak` (`merge-leftover-file`). `stub-marker` catches a function shipped as a stub: Rust's `todo!()` and `unimplemented!()`, C#'s `NotImplementedException`, and a statement that throws or raises with a message ending "not implemented" or "not yet implemented"; it skips test paths and comment lines. `gate-bypass` catches a switch that turns the gate off, and runs only on fixed lists of paths in `core.mjs`: in CI files (GitHub Actions, GitLab, CircleCI, Azure Pipelines, Bitbucket, Jenkins), a step allowed to fail (`continue-on-error: true` and its spellings); in CI files plus scripts and git hooks (shell and PowerShell scripts, `package.json`, Makefiles, Husky and other hook folders), git's `--no-verify` flag (not on a line that names cargo, which has its own flag of that name) and the bracketed skip-CI commit markers. `dependency-without-lockfile` reads dependency manifests (`package.json`, `Cargo.toml`, `go.mod`, `pyproject.toml`): when one gains a dependency while a lockfile of its ecosystem is tracked and not in the diff, it blocks if that lockfile is in the manifest's own directory and flags if one is only in a parent directory, which may be a workspace root or a separate project (`go.mod` never looks in a parent: its `go.sum` sits beside it). What can be right with the lockfile unchanged does not count: a `peerDependencies` entry, a go module replaced by a local path, and a `yarn.lock` alone (a change to it still satisfies the rule). The gate passes it the tracked files and each changed manifest's committed text, so an entry inserted far below its section header is seen; without a tracked file list it is silent. The suppression and test-skip rules apply to code files only: prose files (`.md`, `.markdown`, `.rst`, `.adoc`) may name them, and every other check still runs on every file. The mode, the size limits and the ignored, generated and test paths are configurable under `slop` in the config; the markers and the list of prose extensions are fixed. A project adds its own patterns as `slop.rules` ([Project slop rules](docs/configuration.md#project-slop-rules)), and an entry the gate cannot use is an `invalid-slop-rule` finding, which blocks even in `warn` mode. Each finding has a severity. A block fails the gate unless `slop.mode` is `warn`, a project-wide switch that only reports block findings. A flag is a per-rule severity for a pattern too noisy to fail a build on: it never fails the gate in either mode, and the gate file lists it under `## Flags for reviewers`, which the reviewers of each round must answer one by one. The base check before a merge lists flags the same way, but they never hold the merge and no reviewer is asked to answer them there. Credentials always block. Eight rules flag. Three of them flag one case each and block the rest: `stub-marker` flags Python's `raise NotImplementedError`, which is also how an abstract method is written, `gate-bypass` flags the skip-CI markers, which release bots use, and `dependency-without-lockfile` flags a lockfile found only in a parent directory. Five only flag: `test-cases-removed` (a test file that still exists loses more test cases than it gains), `assertions-removed` (the same count over assertions, when no case was lost), `swallowed-error` (an added catch block with an empty body, or a Python except whose body is only pass; a body holding a comment that explains why is not flagged), `snapshot-without-test` (a snapshot file changes while no test file does) and `added-dependency` (one flag per dependency a manifest or a `requirements*.txt` file gains, so a reviewer checks that the package is real and needed).
-The gate runs again at merge time when the base branch moved after it ran (the base check), so two green jobs cannot merge into a red base unchecked.
-
-**Gaps are found before code, not after.** The spec check costs one agent. A gap found in review costs a rebuild and a second round of every reviewer.
-
-**Review matched to risk.** A copy change gets two reviewers on a faster model. A high-risk change to personal data gets security, privacy and doubt reviewers on the strongest model. The routing is one function in `factory/lib/core.mjs`, and the gate corrects it from the files the build actually changed: a build that touches a dependency manifest, an auth module or a stylesheet gains the reviewers for it.
-
-**Humans where judgement matters.** A human is asked at three points, each for a reason:
-
-- before building, when the spec has a question only a person can answer, or the plan includes a decision that is expensive to reverse;
-- before merging, when the job is high risk, touches protected paths (`migrations`, `billing`, `auth`, `.github`, and the factory itself), or the approver agent is unsure;
-- at random, for one in five jobs that would otherwise auto-merge, so that you keep reading a sample of what ships. Set `approval.auditRate` to change this, or `approval.autoMerge` to `false` to approve everything yourself.
-
-**Every pull request reads the same way.** The description is written for someone who has not seen the code, in a fixed order the gate enforces:
-
-1. **Summary** in plain words, as three separate parts: what changes, why, and how.
-2. **Component diagram**, colour coded: green for newly added, amber for changed, grey for not changed.
-3. **Sequence diagram** of the main flow.
-4. **Tests**: what was tested at a high level, followed by the checks the factory actually ran and their results.
-
-The builder writes it, the factory applies the same colours and legend to every diagram, a build without it does not pass the gate, and the reviewers and approver check that it matches the code. The risk, review history, builder notes, design and spec follow underneath, folded away.
-
-**Everything is written down.** Each job keeps its issue, intake, spec, build notes, gate results, every review, the approval decision and your feedback as Markdown in `factory/jobs/<id>/`, and posts its progress as comments on the GitHub issue. The pull request says plainly that agents wrote it and points at what a human should look at.
+Code, not agents, decides when a job moves on; the gate cannot be argued past; reviewers are matched to risk; and a human is asked where judgement matters. The reasons, the gate's full list of rules and the fixed layout of every pull request description are described in [docs/how-it-works.md](docs/how-it-works.md#what-makes-this-more-than-a-prompt).
 
 ## Configuration
 

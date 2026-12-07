@@ -1354,12 +1354,28 @@ test('every scan regex runs in linear time on hostile input (lesson L28)', () =>
   assertLinear('leftover path', (size) => { const nameStatus = `A\t${tails[size][2]}.ori`; return () => scanDiff('', nameStatus, cfg); });
 });
 
-test('the README gate paragraph and the DESIGN brake name the newer slop rules', () => {
-  const docs = [['README.md', '**A gate agents cannot talk their way past.**'], ['factory/DESIGN.md', '- **Automated checks:**']];
-  for (const [path, start] of docs) {
-    const line = readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').split(/\r?\n/).find((l) => l.startsWith(start));
-    assert.ok(line, path);
-    for (const rule of ['coverage-exclusion', 'debugger-statement', 'merge-leftover-file', 'added-dependency', 'dependency-without-lockfile', 'invalid-slop-rule']) assert.ok(line.includes(`\`${rule}\``), `${path}: ${rule}`);
+// The block of lines that starts with the line beginning `start` and runs up to the next blank line or heading.
+function blockStartingWith(text, start) {
+  const lines = text.split(/\r?\n/);
+  const first = lines.findIndex((l) => l.startsWith(start));
+  if (first === -1) return undefined;
+  const end = lines.findIndex((l, i) => i > first && (l.trim() === '' || /^#{1,6} /.test(l)));
+  return lines.slice(first, end === -1 ? undefined : end).join('\n');
+}
+
+// Where the docs list the gate's rules: the gate block of docs/how-it-works.md, and the one-line brake in DESIGN.md.
+function gateRuleDocs() {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  return [
+    ['docs/how-it-works.md', blockStartingWith(read('docs/how-it-works.md'), '**A gate agents cannot talk their way past.**')],
+    ['factory/DESIGN.md', read('factory/DESIGN.md').split(/\r?\n/).find((l) => l.startsWith('- **Automated checks:**'))],
+  ];
+}
+
+test('the how-it-works gate block and the DESIGN brake name the newer slop rules', () => {
+  for (const [path, text] of gateRuleDocs()) {
+    assert.ok(text, path);
+    for (const rule of ['coverage-exclusion', 'debugger-statement', 'merge-leftover-file', 'added-dependency', 'dependency-without-lockfile', 'invalid-slop-rule']) assert.ok(text.includes(`\`${rule}\``), `${path}: ${rule}`);
   }
 });
 
@@ -1510,12 +1526,10 @@ test('gate-bypass rows run in linear time on CI and script paths, and long paths
   }
 });
 
-test('the README gate paragraph and the DESIGN brake name stub-marker and gate-bypass', () => {
-  const docs = [['README.md', '**A gate agents cannot talk their way past.**'], ['factory/DESIGN.md', '- **Automated checks:**']];
-  for (const [path, start] of docs) {
-    const line = readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').split(/\r?\n/).find((l) => l.startsWith(start));
-    assert.ok(line, path);
-    for (const rule of ['stub-marker', 'gate-bypass']) assert.ok(line.includes(`\`${rule}\``), `${path}: ${rule}`);
+test('the how-it-works gate block and the DESIGN brake name stub-marker and gate-bypass', () => {
+  for (const [path, text] of gateRuleDocs()) {
+    assert.ok(text, path);
+    for (const rule of ['stub-marker', 'gate-bypass']) assert.ok(text.includes(`\`${rule}\``), `${path}: ${rule}`);
   }
 });
 
