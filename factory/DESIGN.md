@@ -8,7 +8,7 @@ One term here is this factory's own. A **job** is one ticket's whole journey: th
 
 | Slot | Filled by | Notes |
 |---|---|---|
-| Ticket tracker | GitHub Issues | The human interface. Labels route work; comments carry the conversation. |
+| Ticket tracker | GitHub Issues | The human interface. Labels route work; comments carry the conversation. Every comment has the local roots (the checkout, the job's worktree, the temp and home folders) blanked to `<root>` by `blankRoots`; the pull request body, split child tickets and issues the collector files are posted as written. |
 | Ticket sources | The collector (`factory/bin/collect.mjs`): Sentry, an inbox folder, any command, a ratchet list. Also people. | Sources file under `factory:triage`; a human promotes a ticket by adding `factory`. |
 | Git host | GitHub | Branches, pull requests, merges. |
 | Orchestrator | An agent session running the `/factory` skill, with `factory/bin/job.mjs` as its record of which runs are queued, in flight and finished. | The skill starts runs; the script decides which run is next. |
@@ -96,3 +96,4 @@ Where this factory does not yet meet the skill's definition. These are the next 
 - **Part of the gate is out of the benchmark's reach.** The gate's I/O half in `job.mjs` (an empty gate, and applying a re-route to the job and its files) cannot be scored by `bench/` until it takes the diff and lives in `core.mjs`. The routing decision itself is scored: the `routing` probe runs `decideReroute` on each fixture's diff.
 - **The base check and the merge race.** Another job can merge between a job's base check and its own merge, so two green jobs can still land on a red base in that window. A merge queue or a lock would close it.
 - **Gates on the git host are not set up.** Branch protection and required checks would make the brakes hold even if the factory misbehaved. That is a setting on the repository, outside this code.
+- **Comment redaction covers four roots in three spellings.** `comment()` blanks the checkout, the worktree, the temp and the home folder as given, with all forward slashes and with all backslashes, in any case. It misses a root written with mixed separators (`C:\Users/Ann\proj`), JSON-escaped backslashes, Windows 8.3 short names, symlink and realpath variants (macOS `/private/var`), URL-encoded paths, a user name outside those roots, and the pull request body, split child tickets and issues the collector files, which do not go through `comment()`. GitHub hides `<root>` outside code spans, so a reader sees the path with its root gone.
