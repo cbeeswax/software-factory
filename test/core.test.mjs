@@ -2877,6 +2877,85 @@ test('evidence: what counts as a cited file, and whether it exists', () => {
   }
 });
 
+test('evidence: a span that names no file is not a citation, and is not evidence (#199)', () => {
+  const one = (item, files = ['src/a.js']) => evidenceOf('## Acceptance criteria\n- AC1: a\n', note(item), files);
+  const backslash = String.fromCharCode(92);
+  for (const span of ['./', '/', './:12', './#L3-L4', '/:12', '/#L3', './/', `./${backslash}`]) {
+    const r = one(`- AC1: met. Proven by \`${span}\` and \`src/a.js\`.`);
+    assert.deepEqual(r.problems, [], span);
+    assert.equal(r.rows[0].status, 'proven', span);
+    assert.deepEqual(r.rows[0].files, ['src/a.js'], span);
+  }
+  for (const span of ['./', '/']) {
+    const r = one(`- AC1: met. Proven by \`${span}\`.`);
+    assert.deepEqual(rules(r), ['no-evidence'], span);
+    assert.equal(r.rows[0].status, 'unproven', span);
+    assert.deepEqual(r.rows[0].files, [], span);
+  }
+  for (const [span, path] of [['//', '//'], ['././', './'], ['../', '../'], ['/src/a.js', '/src/a.js']]) {
+    const r = one(`- AC1: met. Proven by \`${span}\` and \`src/a.js\`.`);
+    assert.deepEqual(rules(r), ['cited-file-missing'], span);
+    assert.ok(r.problems[0].message.includes(`\`${path}\``), span);
+    assert.equal(r.rows[0].status, 'unproven', span);
+    assert.deepEqual(r.rows[0].files, [path, 'src/a.js'], span);
+  }
+  const dir = one('- AC1: met. Proven by `src/` and `src/a.js`.');
+  assert.equal(dir.rows[0].status, 'proven');
+  assert.deepEqual(dir.rows[0].files, ['src/', 'src/a.js']);
+  const byHand = one('- AC1: met. Verified by hand: ran it from `./` and saw the export write every row.', []);
+  assert.deepEqual(byHand.problems, []);
+  assert.deepEqual(byHand.rows[0], { ...byHand.rows[0], status: 'by-hand', files: [], byHand: 'ran it from `./` and saw the export write every row.' });
+});
+
+test('evidence: boundary probes for a span that names no file (#199)', () => {
+  const spec = '## Acceptance criteria\n- AC1: a\n';
+  const noHeading = (line) => `# Build, round 1\n\n## What changed\n${line}\n`;
+  const how = 'ran it from `./` and saw the export write every row.';
+  const S2 = '- AC1: met. Proven by `./` and `src/a.js`.';
+  const S3 = `- AC1: met. Verified by hand: ${how}`;
+  // [probe, note, rules, status, files, extra]: extra.byHand is the exact account, extra.names the span a cited-file-missing message cites.
+  for (const [probe, text, want, status, files, extra = {}] of [
+    ['S1 missing', note(), ['criterion-unaccounted'], 'missing', []],
+    ['S1 twice', note('- AC1: met. Proven by `src/a.js`.', '- AC1: met. Proven by `src/a.js`.'), [], 'proven', ['src/a.js']],
+    ['S1 stray', note('- AC1: met. Proven by `src/a.js`.', '- AC2: met. Proven by `src/a.js`.'), ['unknown-criterion'], 'proven', ['src/a.js']],
+    ['id any', note('- ac1: met. Proven by `src/a.js`.'), [], 'proven', ['src/a.js']],
+    ['file any', note('- AC1: met. Proven by `src/a.js`.'), [], 'proven', ['src/a.js']],
+    ['file uncommitted', note('- AC1: met. Proven by `src/b.js`.'), ['cited-file-missing'], 'unproven', ['src/b.js'], { names: 'src/b.js' }],
+    ['S2 missing', noHeading(S2), ['criteria-section-missing'], 'missing', []],
+    ['S2 twice', note(S2, S2), [], 'proven', ['src/a.js']],
+    ['S2 stray', note('- AC1: met. Proven by `./` and `src/a.js`, and `//`.'), ['cited-file-missing'], 'unproven', ['src/a.js', '//'], { names: '//' }],
+    ['id2 any', note('- **AC1**: met. Proven by `./` and `src/a.js`.'), [], 'proven', ['src/a.js']],
+    ['nofile any', note(S2), [], 'proven', ['src/a.js']],
+    ['nofile slash', note('- AC1: met. Proven by `/` and `src/a.js`.'), [], 'proven', ['src/a.js']],
+    ['nofile suffix', note('- AC1: met. Proven by `./:12` and `src/a.js`.'), [], 'proven', ['src/a.js']],
+    ['nofile repeated', note('- AC1: met. Proven by `./`, `/` and `src/a.js`.'), [], 'proven', ['src/a.js']],
+    ['nofile double', note('- AC1: met. Proven by `//` and `src/a.js`.'), ['cited-file-missing'], 'unproven', ['//', 'src/a.js'], { names: '//' }],
+    ['nofile parent', note('- AC1: met. Proven by `../` and `src/a.js`.'), ['cited-file-missing'], 'unproven', ['../', 'src/a.js'], { names: '../' }],
+    ['nofile dotdot', note('- AC1: met. Proven by `././` and `src/a.js`.'), ['cited-file-missing'], 'unproven', ['./', 'src/a.js'], { names: './' }],
+    ['file2 any', note('- AC1: met. Proven by `./` and `src/a.js:3`.'), [], 'proven', ['src/a.js']],
+    ['file2 absent', note('- AC1: met. Proven by `./`.'), ['no-evidence'], 'unproven', []],
+    ['file2 slash only', note('- AC1: met. Proven by `/`.'), ['no-evidence'], 'unproven', []],
+    ['file2 directory', note('- AC1: met. Proven by `./` and `src/`.'), [], 'proven', ['src/']],
+    ['S3 missing', noHeading('Verified by hand: ran it from the root and saw every row.'), ['criteria-section-missing'], 'missing', []],
+    ['S3 twice', note(S3, S3), [], 'by-hand', [], { byHand: how }],
+    ['S3 stray', note('- AC1: met. Verified by hand: ran it from `./` and saw the export write every row, see `src/b.js`.'), ['cited-file-missing'], 'unproven', ['src/b.js'], { names: 'src/b.js' }],
+    ['id3 any', note(`* AC1: met. Verified by hand: ${how}`), [], 'by-hand', []],
+    ['how any', note(S3), [], 'by-hand', [], { byHand: how }],
+    ['how short', note('- AC1: met. Verified by hand: ran `./` ok.'), ['no-evidence'], 'unproven', []],
+    ['nofile2 any', note('- AC1: met. Verified by hand: ran it from `/` and saw the export write every row.'), [], 'by-hand', []],
+    ['more empty', note('- AC1: met. Verified by hand: ran the export from the root folder `./`'), [], 'by-hand', [], { byHand: 'ran the export from the root folder `./`' }],
+    ['file2 not met', note('- AC1: not met. Proven by `./` and `src/a.js`.'), ['criterion-not-met'], 'not-met', ['src/a.js']],
+  ]) {
+    const r = evidenceOf(spec, text, ['src/a.js']);
+    assert.deepEqual(rules(r), want, probe);
+    assert.equal(r.rows.length, 1, probe);
+    assert.equal(r.rows[0].status, status, probe);
+    assert.deepEqual(r.rows[0].files, files, probe);
+    if ('byHand' in extra) assert.equal(r.rows[0].byHand, extra.byHand, probe);
+    if (extra.names) assert.ok(r.problems[0].message.includes(`\`${extra.names}\``), probe);
+  }
+});
+
 test('evidence: every distinct missing file is reported, even beside one that exists', () => {
   const r = evidenceOf(SPEC, note('- AC1: met. `test/a.test.mjs`, `src/x.js`, `./src/x.js:3`, `src/y.js`', '- AC2: met. `docs/guide.md`'));
   assert.deepEqual(r.problems.map((p) => p.message.match(/`([^`]+)`/)[1]), ['src/x.js', 'src/y.js']);
