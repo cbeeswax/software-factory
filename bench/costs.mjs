@@ -15,6 +15,19 @@ export const LESSONS = TAGS.flatMap((agent, i) => [0, 1].map((k) => {
   };
 }));
 
+// R1 matches both of the job's surfaces but is the oldest of 13 seen-2 lessons, so ranking by seen and recency
+// alone puts it 13th and a 12-lesson brief drops it. R2 to R13 match one surface (or are general);
+// R14 and R15 are seen once and rank last either way.
+export const RANKED_JOB = { title: 'Ranked lessons job', type: 'feature', risk: 'medium', pain: 'high', surfaces: ['logic', 'perf'] };
+export const RANKED_LESSONS = Array.from({ length: 15 }, (_, i) => {
+  const n = i + 1;
+  return {
+    id: `R${n}`, text: `Ranked lesson ${n}: check the step the spec writer keeps getting wrong before handing over.`,
+    agents: ['spec'], types: [], surfaces: n === 1 ? ['logic', 'perf'] : n % 2 ? [] : ['logic'], jobs: [], seen: n >= 14 ? 1 : 2,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: `2026-03-${String(n).padStart(2, '0')}T00:00:00.000Z`,
+  };
+});
+
 const source = (name) => Array.from({ length: 20 }, (_, i) => `export const ${name}${i} = ${i};`);
 export const WHOLE_DIFF = ['alpha', 'beta', 'gamma', 'delta'].map((name) => fileDiff(`src/${name}.js`, { status: 'A', add: source(name) }).diff).join('');
 export const ROUND2_DELTA = fileDiff('src/gamma.js', { remove: ['export const gamma3 = 3;'], add: ['export const gamma3 = 33;'] }).diff;

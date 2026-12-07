@@ -45,5 +45,6 @@ Planted problems detected: 57 of 59; false positives: 0 of 38; replay findings: 
 | Round-2 reviewer is told to read | 148 bytes (the change since round 1 is 148 bytes; the whole diff is 2585 bytes) |
 | First failure on line 1 of 1,000 lines of check output | kept (gate file holds 4132 bytes) |
 | Failing test named from 1,000 lines of node --test output | kept (gate file holds 3921 bytes) |
+| Oldest seen-2 lesson matching both of a job's two surfaces, among 15 for a 12-lesson brief | kept |
 
 This measures how well the factory's brakes catch bad work and what agents are made to read. It does not measure the quality of the software the factory builds.

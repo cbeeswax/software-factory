@@ -92,6 +92,52 @@ test('memory: lessons are deduplicated, validated and selected by relevance', ()
   assert.equal(selectLessons(again.lessons, { type: 'feature', surfaces: ['ui', 'data'] }, 1).length, 1);
 });
 
+test('selectLessons: ranks by matched surfaces, then seen, then recency', () => {
+  const day = (d) => `2026-01-${String(d).padStart(2, '0')}T00:00:00.000Z`;
+  const lesson = (id, surfaces, seen, d = 1, types = []) => ({ id, text: `Lesson ${id}.`, agents: ['all'], types, surfaces, jobs: [], seen, createdAt: day(1), updatedAt: day(d) });
+  const ids = (lessons, surfaces, limit) => selectLessons(lessons, { type: 'feature', surfaces }, limit).map((l) => l.id);
+  const both = ['logic', 'perf'];
+
+  // AC1: matching more of the job's surfaces beats seen.
+  assert.deepEqual(ids([lesson('one', ['logic'], 3), lesson('general', [], 3), lesson('two', both, 1)], both)[0], 'two');
+  // AC2: a surface the job lacks earns no rank, in either input order.
+  const narrow = lesson('narrow', ['logic'], 2, 1);
+  const broad = lesson('broad', both, 1, 9);
+  assert.deepEqual(ids([narrow, broad], ['logic'], 1), ['narrow']);
+  assert.deepEqual(ids([broad, narrow], ['logic'], 1), ['narrow']);
+  // AC3: seen breaks a tie on matched count, whatever the input order and recency.
+  const once = lesson('once', ['logic'], 1, 9);
+  const twice = lesson('twice', ['logic'], 2, 1);
+  assert.deepEqual(ids([once, twice], both), ['twice', 'once']);
+  assert.deepEqual(ids([twice, once], both), ['twice', 'once']);
+  // AC4: then the newest first; a full tie keeps input order.
+  assert.deepEqual(ids([lesson('old', ['logic'], 2, 1), lesson('new', ['logic'], 2, 5)], both), ['new', 'old']);
+  assert.deepEqual(ids([lesson('first', ['logic'], 2, 3), lesson('second', [], 2, 3)], both), ['first', 'second']);
+  // AC5: a lesson with no surfaces counts as one matched surface.
+  assert.deepEqual(ids([lesson('one', ['logic'], 1), lesson('general', [], 5)], both), ['general', 'one']);
+  assert.deepEqual(ids([lesson('one', ['logic'], 2, 1), lesson('general', [], 2, 4)], both), ['general', 'one']);
+  assert.deepEqual(ids([lesson('one', ['logic'], 2, 4), lesson('general', [], 2, 1)], both), ['one', 'general']);
+  assert.deepEqual(ids([lesson('general', [], 9), lesson('two', both, 1)], both), ['two', 'general']);
+  // AC6: repeated surfaces on either side count once.
+  assert.deepEqual(ids([lesson('doubled', ['logic', 'logic'], 1), lesson('general', [], 2)], ['logic', 'logic']), ['general', 'doubled']);
+
+  // AC7: with zero or one job surface the order is exactly the old one (seen, then recency).
+  const mixed = [lesson('a', ['logic'], 1, 6), lesson('b', [], 3, 2), lesson('c', both, 2, 5), lesson('d', ['logic', 'ui'], 3, 4),
+    lesson('e', [], 1, 8), lesson('f', ['ui'], 2, 7), lesson('g', ['perf', 'logic', 'data'], 2, 3)];
+  const oldOrder = (surfaces) => mixed.filter((l) => !l.surfaces.length || l.surfaces.some((s) => surfaces.includes(s)))
+    .sort((a, b) => b.seen - a.seen || b.updatedAt.localeCompare(a.updatedAt)).map((l) => l.id);
+  for (const surfaces of [[], ['logic'], ['ui']]) assert.deepEqual(ids(mixed, surfaces), oldOrder(surfaces), surfaces.join() || 'no surfaces');
+
+  // AC8: the filter is unchanged and the limit holds.
+  const filtered = [lesson('ui', ['ui'], 9), lesson('bug', [], 9, 1, ['bug']), lesson('tagged', ['logic'], 1), lesson('general', [], 1)];
+  assert.deepEqual(ids(filtered, ['logic']), ['tagged', 'general']);
+  assert.deepEqual(ids(filtered, []), ['general']);
+  const forty = Array.from({ length: 40 }, (_, i) => lesson(`k${i}`, i % 2 ? ['logic'] : [], 2, i + 1));
+  assert.equal(ids(forty, ['logic'], 40).length, 40);
+  const cut = ids([lesson('lowest', ['logic'], 1, 28), ...forty], ['logic'], 40);
+  assert.deepEqual([cut.length, cut.includes('lowest')], [40, false]);
+});
+
 test('plan review is required for high pain or high risk', () => {
   assert.equal(needsPlanReview({ risk: 'low', pain: 'low' }, cfg), false);
   assert.equal(needsPlanReview({ risk: 'low', pain: 'high' }, cfg), true);
