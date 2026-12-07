@@ -16,6 +16,10 @@ const build = (beyond = `| cancelled | ${line(5, 4, 0)} with 1 cancelled | hold 
 const code = d('src/rely.js', { add: ['export const relies = (s) => s.run > 0 && s.passed === s.run;'] });
 const test = d('test/rely.test.js', { status: 'A', add: ["test('relies on a full run', () => assert.equal(relies({ run: 1, passed: 1 }), true));"] });
 const evidence = (rows, beyond) => ({ spec: spec(rows), build: build(beyond), files: ['src/rely.js', 'test/rely.test.js'] });
+// Lesson L14: a spec that changes a step of the job.mjs merge and gate flow traces the flow, one numbered step per call.
+const flowSpec = (trace) => ['# Spec: check before merging', '', '## Acceptance criteria', '', '- [ ] AC1: The merge checks first.', '', '## Plan', '',
+  '1. Add a check to `tryMerge`.', '', ...(trace ? ['## I/O trace', '', '1. `tryMerge` reads job.json, pushes, and throws to its caller on a failed push.', ''] : [])].join('\n');
+const traced = (trace) => ({ ...evidence(null), spec: flowSpec(trace) });
 
 // A change that only sits beside rule names: autoMerge and auditRate are context lines, so no probes are owed.
 // fileDiff writes no context lines, so this diff is spelled out.
@@ -37,5 +41,7 @@ export default [
   c('unprobed-rule/no-probes-beyond', 'block', 'The build note adds no probe beyond the spec\'s table', f(code, test, evidence(FULL, false))),
   c('unprobed-rule/emphasis-copy', 'block', 'The build note\'s only probe beyond the spec is a spec Input in bold', f(code, test, evidence(FULL, `| bold copy | **${line(3, 2, 1)}** | hold |`))),
   c('unprobed-rule/clean-probed', 'clean', 'The spec probes every boundary and the builder adds one more', f(code, test, evidence(FULL))),
+  c('unprobed-rule/no-io-trace', 'block', 'The spec changes a step of the merge flow and has no I/O trace', f(code, test, traced(false))),
+  c('unprobed-rule/clean-traced', 'clean', 'The spec changes a step of the merge flow and traces it', f(code, test, traced(true))),
   c('unprobed-rule/clean-context-neighbour', 'clean', 'The diff changes a line beside rule names it does not touch, and owes no probes', f(neighbour, neighbourEvidence)),
 ];

@@ -51,12 +51,13 @@ test('the adapter turns factory decisions into signals and reports a crash inste
   assert.deepEqual([crashed.unsupported, typeof crashed.error], [[], 'string']);
 });
 
-test('each unprobed-rule case fires only its one intended rule, and the clean twins fire nothing', () => {
+test('each unprobed-rule case fires only its intended rules, and the clean twins fire nothing', () => {
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `unprobed-rule/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   assert.deepEqual(['syntax-rows-only', 'no-section', 'no-probes-beyond', 'clean-probed'].map(fired),
     [['spec:block:probe-uncovered'], ['spec:block:probes-missing'], ['evidence:block:probes-beyond-missing'], []]);
   assert.deepEqual(fired('emphasis-copy'), ['evidence:block:probes-beyond-missing']);
   assert.deepEqual(fired('clean-context-neighbour'), [], 'a rule name only on a context line owes no probes');
+  assert.deepEqual([fired('no-io-trace'), fired('clean-traced')], [['spec:block:trace-missing', 'spec:block:trace-anchor-missing'], []]);
 });
 
 test('each unasked-question case keeps the job for a human through the auto-answer only, and the clean twin fires nothing', () => {
