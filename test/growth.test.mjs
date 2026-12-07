@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { compilePattern } from '../factory/lib/linear-match.mjs';
+import { HOSTILE_TAILS, growthMessage, hostileTails, linearGrowth } from './hostile-inputs.mjs';
+
+test('hostileTails(100_000) is the HOSTILE_TAILS literal from before job 180, and the tails scale with size', () => {
+  const cjk = Array.from({ length: 100_000 }, (_, i) => String.fromCharCode(0x4e00 + (i % 5000))).join('');
+  const allBmp = Array.from({ length: 100_000 }, (_, i) => String.fromCharCode(0x80 + (i % 0xff80))).join('');
+  const before = [`${' '.repeat(100_000)}x`, '('.repeat(100_000), 'a'.repeat(100_000), `${'a'.repeat(100_000)}!`,
+    'é'.repeat(100_000), 'éü'.repeat(50_000), cjk, allBmp];
+  assert.deepEqual(hostileTails(100_000), before);
+  assert.deepEqual(HOSTILE_TAILS, before);
+  assert.deepEqual(hostileTails(12_500).map((t) => t.length), [12_501, 12_500, 12_500, 12_501, 12_500, 12_500, 12_500, 12_500]);
+});
+
+// A scripted clock: each call to time returns the next value and logs it, so the decision logic runs without a clock.
+const scripted = (values, log = []) => {
+  let next = 0;
+  return { log, time: () => { log.push('time'); return values[next++]; } };
+};
+const grow = (values) => {
+  const clock = scripted(values);
+  return { ...linearGrowth(() => () => {}, { time: clock.time }), calls: clock.log.length };
+};
+
+test('linearGrowth passes at the first large run within limit * k times the floored small time', () => {
+  assert.deepEqual(grow([2, 3, 4, 40]), { ok: true, k: 8, small: 2, big: 40, ratio: 20, attempts: 1, calls: 4 });
+  assert.equal(grow([0.01, 0.01, 0.01, 20]).ok, true, 'the floor makes base 1');
+  assert.equal(grow([1, 1, 1, 24]).ok, true, 'the bound is inclusive');
+});
+
+test('linearGrowth retries below k * k / 2 times base and stops at or above it', () => {
+  const attempt = [1, 1, 1, 30, 30, 30];
+  assert.deepEqual(grow([...attempt, ...attempt, ...attempt]), { ok: false, k: 8, small: 1, big: 30, ratio: 30, attempts: 3, calls: 18 });
+  for (const large of [32, 64]) {
+    const r = grow([1, 1, 1, large, large, large]);
+    assert.deepEqual([r.ok, r.attempts, r.calls], [false, 1, 6], `large ${large}`);
+  }
+  const second = grow([...attempt, 1, 1, 1, 10]);
+  assert.deepEqual([second.ok, second.attempts], [true, 2]);
+});
+
+test('linearGrowth builds both sizes per attempt, small first, and warms the small thunk up before timing', () => {
+  const clock = scripted([1, 1, 1, 30, 30, 30, 1, 1, 1, 10]);
+  const make = (size) => {
+    clock.log.push(`make ${size}`);
+    return () => clock.log.push(`run ${size}`);
+  };
+  linearGrowth(make, { time: clock.time });
+  const attempt = ['make 12500', 'make 100000', 'run 12500', 'time', 'time', 'time'];
+  assert.deepEqual(clock.log, [...attempt, 'time', 'time', 'time', ...attempt, 'time']);
+});
+
+test('growthMessage names the case, both best times, the ratio and the limit', () => {
+  assert.equal(growthMessage('p on tail 3', { small: 2, big: 60, ratio: 30, k: 8 }), 'p on tail 3: small 2 ms, large 60 ms, ratio 30, limit 24');
+});
+
+// Real-clock fixtures: deliberately quadratic work must fail the check, linear and constant work must pass it.
+const QUADRATIC = { small: 3_500, big: 28_000 };
+const nestedLoop = (s) => {
+  let same = 0;
+  for (let i = 0; i < s.length; i++) for (let j = i; j < s.length; j++) if (s.charCodeAt(i) === s.charCodeAt(j)) same++;
+  return same;
+};
+
+test('a quadratic native regex fails the growth check', () => {
+  const r = linearGrowth((size) => { const s = 'a'.repeat(size); return () => /a*b/.test(s); }, QUADRATIC);
+  assert.equal(r.ok, false, growthMessage('/a*b/', r));
+});
+
+test('a quadratic pure-JavaScript scan fails the growth check', () => {
+  const r = linearGrowth((size) => { const s = 'a'.repeat(size); return () => nestedLoop(s); }, QUADRATIC);
+  assert.equal(r.ok, false, growthMessage('nested loop', r));
+});
+
+test('the linear matcher passes the growth check', () => {
+  const m = compilePattern('(a|aa|aaa|b)*c');
+  const r = linearGrowth((size) => { const s = 'a'.repeat(size); return () => m.test(s); });
+  assert.ok(r.ok, growthMessage('(a|aa|aaa|b)*c', r));
+});
+
+test('constant-time work passes the growth check', () => {
+  const r = linearGrowth(() => () => {});
+  assert.ok(r.ok, growthMessage('constant', r));
+});
