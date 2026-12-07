@@ -138,7 +138,7 @@ export const DEFAULT_CONFIG = {
       'path:factory.config.json', 'probeTable', 'readTag', 'probeCoverage', 'specAnchors', 'diffAnchors', 'anchorHits', 'codeSpans', 'tableCells',
       'looksLike', 'DECLARATION', 'EXPECTED', 'grillPaths', 'probeKey', 'INVISIBLE', 'NEW_PROBE', 'COUNT_NAME', 'commentedLines', 'GRILL_TITLE', 'GRILL_HEADING',
       'CLAIM_HELD', 'ABSOLUTE_PATH', 'HEADING_LIKE', 'SETEXT', 'blankCode', 'anchorList', 'isIdent', 'DIFF_PATH', 'MARKS', 'lastReviewed',
-      'decideReviewRanges', 'reviewRange', 'charterFiles', 'touchedPaths', 'surfacesFromPaths', 'decideReroute', 'surfacePaths',
+      'decideReviewRanges', 'reviewRange', 'charterFiles', 'touchedPaths', 'surfacesFromPaths', 'decideReroute', 'surfacePaths', 'GRILL_RESULT',
     ],
   },
   collect: { label: 'factory:triage', autoQueue: false, maxPerRun: 5, sources: [] },
@@ -2281,14 +2281,20 @@ const HEADING_LIKE = /^[ \t>]*#/;
 const SETEXT = /^ {0,3}(?:=+|-+)[ \t]*$/;
 // Under Verdict and Claims checked (code spans blanked): a question mark, or a field label anywhere.
 const CLAIM_HELD = new RegExp(`\\?|${GRILL_LABEL}${PAREN}(?:\\*\\*)?:`, 'i');
+// The spec check's closing line (factory-grill.md), the only line grillOutline skips, and only as the file's last non-blank line.
+const GRILL_RESULT = /^RESULT: result=(?:clear|revise|ask) summary=".*"$/;
 
 /**
  * How often each of the two sections appears, and every heading the factory does not read that has
  * content under it. A file may open with one `# ` title; text before any heading is reported too.
  * A heading line off the template is unread even with nothing under it, and so is a line under
  * Verdict or Claims checked that is fenced or holds a `?` or a field label outside inline code.
+ * The file's last non-blank line is skipped when it is outside a fence, matches GRILL_RESULT exactly,
+ * and does not name the Needs a human marker outside inline code.
  */
 function grillOutline(lines) {
+  const last = lines.findLast((l) => l.line.trim());
+  const closing = last && !last.inFence && GRILL_RESULT.test(last.line) && !/needs a human/i.test(blankCode(last.line)) ? last : null;
   const sections = Object.fromEntries(GRILL_SECTIONS.map(([section]) => [section, 0]));
   const unread = [];
   let current = { label: 'before its first heading', known: false };
@@ -2306,6 +2312,7 @@ function grillOutline(lines) {
     return !GRILL_HEADING.test(line);
   };
   for (const l of lines) {
+    if (l === closing) continue;
     const afterText = Boolean(prev && !prev.inFence && prev.line.trim());
     prev = l;
     if (!l.inFence && offTemplate(l.line, afterText)) {

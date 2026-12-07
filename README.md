@@ -365,9 +365,9 @@ This project implements the ideas in four talks and that skill, and says so wher
 
 ## Benchmark
 
-Planted problems detected: 53 of 55; false positives: 0 of 33; replay findings: 3
+Planted problems detected: 53 of 55; false positives: 0 of 34; replay findings: 3
 
-That line is the head of [bench/SCORECARD.md](bench/SCORECARD.md): 88 small fixtures, most with one planted problem (a skipped test, a committed key, a stub), the rest near-misses that must not fire, scored against what the gate, the approval rules and the base check do with them today, plus a replay of the gate over this repository's accepted commits and what agents are made to read. `npm run bench` regenerates it. `npm test` fails when the committed scorecard is stale or a number is worse than `bench/floor.json`, so a change to the gate, routing, approval rules or briefs shows its effect in its own diff.
+That line is the head of [bench/SCORECARD.md](bench/SCORECARD.md): 89 small fixtures, most with one planted problem (a skipped test, a committed key, a stub), the rest near-misses that must not fire, scored against what the gate, the approval rules and the base check do with them today, plus a replay of the gate over this repository's accepted commits and what agents are made to read. `npm run bench` regenerates it. `npm test` fails when the committed scorecard is stale or a number is worse than `bench/floor.json`, so a change to the gate, routing, approval rules or briefs shows its effect in its own diff.
 
 It measures how well the brakes catch bad work and what agents are made to read. It does not measure the quality of the software the factory builds. Real-job numbers (rework rounds, gate failures, tokens, from `node factory/bin/job.mjs stats`) are a separate measure, and need many jobs to mean anything.
 

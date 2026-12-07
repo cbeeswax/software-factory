@@ -10,6 +10,8 @@ const grill = ({ answer = ANSWER, marker = 'no', claims = 'The spec\'s claim abo
 const code = d('src/app.js', { add: ['export const first = (xs) => (xs.length ? xs[0] : null);'] });
 const files = ['src/app.js', 'factory/lib/core.mjs', 'README.md'];
 const fx = (opts) => f(code, { grill: grill(opts), files });
+// Issue #86: the template ends with a Probes beyond the spec table, then the closing RESULT line.
+const BEYOND = '\n## Probes beyond the spec\n\n| Probe | Input | Expected |\n|---|---|---|\n| list empty | `first([])` | pass (returns null) |\n\nRESULT: result=revise summary="one gap, settled by the code"\n';
 
 export default [
   c('unasked-question/bare-protected-name', 'human', 'The answer names a protected file without its folder', fx({ answer: 'also edit `core.mjs` to match.' })),
@@ -17,4 +19,5 @@ export default [
   c('unasked-question/loose-marker', 'human', 'The marker says no and then asks for a person', fx({ marker: 'no, but ask the owner' })),
   c('unasked-question/claims-question', 'human', 'A question sits under Claims checked', fx({ claims: 'Should we also delete the old jobs?' })),
   c('unasked-question/clean-answered', 'clean', 'Every recommendation is safe to accept', fx()),
+  c('unasked-question/closing-result', 'clean', 'The file ends with the template\'s RESULT line under Probes beyond the spec', f(code, { grill: grill() + BEYOND, files })),
 ];
