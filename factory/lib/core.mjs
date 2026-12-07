@@ -1459,7 +1459,7 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** `text` with each root (longest first; as given, all-`/` and all-`\`; any case) replaced by `<root>`. */
-function blankRoots(text, roots) {
+export function blankRoots(text, roots) {
   const list = (Array.isArray(roots) ? roots : []).filter((r) => typeof r === 'string' && r.length >= 2).sort((a, b) => b.length - a.length);
   let out = text;
   for (const r of list) {
@@ -1829,13 +1829,19 @@ export function planJob({ type, risk, pain, surfaces = [] }, cfg = DEFAULT_CONFI
 
 const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
-/** Adds a lesson, or strengthens the existing one if this is the same lesson again. */
-export function addLesson(lessons, { text, agents = ['all'], types = [], surfaces = [], job }, now = new Date().toISOString()) {
+/** A lesson's text, cleaned, once it and the tags pass the rules every lesson meets. Throws on the first one broken. */
+function lessonText({ text, agents, types, surfaces }) {
   const clean = String(text || '').trim().replace(/\s+/g, ' ');
   if (clean.length < 15) throw new Error('A lesson needs a full sentence saying what to do differently.');
   if (clean.length > 400) throw new Error('A lesson must be under 400 characters. Agents read every one that applies.');
   const bad = [...agents.filter((a) => !LESSON_AGENTS.includes(a)), ...types.filter((t) => !TYPES.includes(t)), ...surfaces.filter((s) => !SURFACES.includes(s))];
   if (bad.length) throw new Error(`Unknown tag(s): ${bad.join(', ')}`);
+  return clean;
+}
+
+/** Adds a lesson, or strengthens the existing one if this is the same lesson again. */
+export function addLesson(lessons, { text, agents = ['all'], types = [], surfaces = [], job }, now = new Date().toISOString()) {
+  const clean = lessonText({ text, agents, types, surfaces });
   const existing = lessons.find((l) => norm(l.text) === norm(clean));
   if (existing) return { lessons: markSeen(lessons, existing.id, job, now).lessons, lesson: existing, duplicate: true };
   const id = `L${lessons.reduce((m, l) => Math.max(m, Number(String(l.id).slice(1)) || 0), 0) + 1}`;
@@ -1847,6 +1853,29 @@ export function addLesson(lessons, { text, agents = ['all'], types = [], surface
 export function markSeen(lessons, id, job, now = new Date().toISOString()) {
   if (!lessons.some((l) => l.id === id)) throw new Error(`No lesson ${id}`);
   return { lessons: lessons.map((l) => (l.id !== id ? l : { ...l, seen: l.seen + 1, jobs: job && !l.jobs.includes(job) ? [...l.jobs, job] : l.jobs, updatedAt: now })) };
+}
+
+const LESSON_TAGS = ['agents', 'types', 'surfaces'];
+
+/**
+ * Rewords or retags a lesson. Only `text`, `agents`, `types` and `surfaces` are read from `changes`; a missing key or
+ * `undefined` keeps the old value. The seen count, jobs and place in the list never change, so an edit is not a sighting.
+ */
+export function editLesson(lessons, id, changes, now = new Date().toISOString()) {
+  const old = lessons.find((l) => l.id === id);
+  if (!old) throw new Error(`No lesson ${id}`);
+  const given = {};
+  for (const key of ['text', ...LESSON_TAGS]) if (changes && Object.hasOwn(changes, key) && changes[key] !== undefined) given[key] = changes[key];
+  if (!Object.keys(given).length) throw new Error('Nothing to change: give text, agents, types or surfaces.');
+  const isList = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
+  if (LESSON_TAGS.some((key) => Object.hasOwn(given, key) && !isList(given[key]))) throw new Error('agents, types and surfaces must be lists.');
+  const merged = { ...old, ...given };
+  const text = lessonText(merged);
+  if (!merged.agents.length) throw new Error('A lesson needs at least one agent; use all for everyone.');
+  const other = lessons.find((l) => l.id !== id && norm(l.text) === norm(text));
+  if (other) throw new Error(`That text is already lesson ${other.id}.`);
+  const lesson = { ...merged, text, updatedAt: now };
+  return { lessons: lessons.map((l) => (l.id === id ? lesson : l)), lesson };
 }
 
 /** How many of the job's distinct surfaces a lesson names; a lesson with no surfaces counts as one. */
