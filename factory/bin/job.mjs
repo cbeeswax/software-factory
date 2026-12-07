@@ -3,10 +3,10 @@
 // Agents never edit job state. They do their work, then the orchestrator calls a command here,
 // and this script decides what stage the job is in and what happens next.
 import { existsSync, mkdirSync, readFileSync, rmdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
-  AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
+  AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, blankRoots, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, TRANSCRIPT_ID, changedLines, findMark, parseTranscriptUsage, sliceAfterMark, summarizeUsage, usageRecords,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingIoTrace, missingProbesBeyond,
   changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput, renderFindings, isBlocking,
@@ -77,9 +77,13 @@ function requireStage(job, ...stages) {
   if (!stages.includes(job.stage)) fail(`Job ${job.id} is in "${job.stage}", but this command needs: ${stages.join(' or ')}.\n${nextHint(job)}`);
 }
 
+/** Posts on the job's issue. Every factory comment goes through here, so the local roots are blanked here; it never throws. */
 function comment(job, body) {
   if (!job.issue || !cfg.comments || !GH_ENABLED) return;
-  ghTry(['issue', 'comment', String(job.issue), '--body', `**Factory** (job \`${job.id}\`): ${body}`]);
+  let home;
+  try { home = homedir(); } catch { /* no home folder can be found: there is no home root to blank */ }
+  const text = blankRoots(String(body ?? ''), [ROOT, job.worktree, tmpdir(), home]);
+  ghTry(['issue', 'comment', String(job.issue), '--body', `**Factory** (job \`${job.id}\`): ${text}`]);
 }
 
 function hasOrigin() { return gitTry(['remote', 'get-url', 'origin']).ok; }

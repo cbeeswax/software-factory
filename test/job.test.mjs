@@ -509,6 +509,40 @@ function makeHost(r) {
   return { origin, host, log: () => readFileSync(`${file}.log`, 'utf8'), tip: (id) => r.g('ls-remote', origin, r.state(id).branch).split('\t')[0] };
 }
 
+test('host: every issue comment has the local roots blanked, and local state keeps the raw text (#92)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  const forms = (p) => [p, p.replaceAll('\\', '/'), p.replaceAll('/', '\\')].map((f) => f.toLowerCase());
+  const postedComment = (before) => {
+    const lines = h.log().slice(before).split('\n').filter((l) => l.startsWith('issue comment 7 --body '));
+    assert.equal(lines.length, 1);
+    return lines[0];
+  };
+  try {
+    const id = toBuild(r, 7);
+    const { worktree } = r.state(id);
+    const win = ['C:', 'Users', 'Ann'].join('\\');
+    Object.assign(r.env, { HOME: win, USERPROFILE: win });
+    const reason = [r.root, r.root.replaceAll('\\', '/'), r.root.replaceAll('/', '\\'), r.root.toUpperCase(), `${worktree}/a.txt`,
+      `${win}\\b.txt`, `${win.replaceAll('\\', '/').toUpperCase()}/b.txt`, `${tmpdir()}/c.txt`].join(' ');
+    let before = h.log().length;
+    assert.equal(r.job('block', id, '--reason', reason).code, 0);
+    const blocked = postedComment(before);
+    assert.ok(blocked.includes(`**Factory** (job \`${id}\`): needs a human.`));
+    assert.ok(blocked.includes('<root>'));
+    for (const needle of [r.root, worktree, win, tmpdir()].flatMap(forms)) assert.ok(!blocked.toLowerCase().includes(needle), needle);
+    assert.equal(r.state(id).blockedReason, reason, 'local state keeps the raw reason');
+    assert.equal(r.state(id).history.at(-1).note, reason);
+
+    Object.assign(r.env, { HOME: '/home/ann', USERPROFILE: '/home/ann' });
+    before = h.log().length;
+    assert.equal(r.job('reject', id, '--reason', `${r.root}/z /home/ann/z`).code, 0);
+    const rejected = postedComment(before);
+    assert.ok(rejected.includes('rejected. <root>/z <root>/z'), rejected);
+    for (const needle of [r.root, '/home/ann'].flatMap(forms)) assert.ok(!rejected.toLowerCase().includes(needle), needle);
+  } finally { r.cleanup(); }
+});
+
 test('host: the merge is pinned to the reviewed commit, a refusal waits, and a stale view still merges with the pin (#30, #37)', () => {
   const r = makeRepo();
   const h = makeHost(r);
