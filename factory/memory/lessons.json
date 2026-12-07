@@ -653,5 +653,43 @@
     "seen": 1,
     "createdAt": "2026-12-07T01:16:43.126Z",
     "updatedAt": "2026-12-07T01:16:43.126Z"
+  },
+  {
+    "id": "L41",
+    "text": "When a spec classifies inputs in a decision table (candidate files, config entries, CLI args), make the rows exhaustive and exclusive: add a row for when the classifying call itself throws (statSync on a dangling link gives ENOENT), and say which message wins when two rows apply to one input set. Put both cases in a criterion (job 99).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "infra"
+    ],
+    "jobs": [
+      "99-make-npm-test-pass-on-node-20-22-and-cur"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T03:21:07.842Z",
+    "updatedAt": "2026-12-07T03:21:07.842Z"
+  },
+  {
+    "id": "L42",
+    "text": "When a spec adds or edits a GitHub Actions workflow, pin each action to the full commit SHA of its newest exact release tag (vX.Y.Z, dereferenced if annotated; check with git ls-remote --tags), and write that exact tag in the trailing comment, never the moving major tag (# v7). Put the tag form in a criterion (job 99).",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "infra",
+      "deps"
+    ],
+    "jobs": [
+      "99-make-npm-test-pass-on-node-20-22-and-cur"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T03:21:08.701Z",
+    "updatedAt": "2026-12-07T03:21:08.701Z"
   }
 ]
