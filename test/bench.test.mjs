@@ -56,6 +56,7 @@ test('each unprobed-rule case fires only its intended rules, and the clean twins
   assert.deepEqual(['syntax-rows-only', 'no-section', 'no-probes-beyond', 'clean-probed'].map(fired),
     [['spec:block:probe-uncovered'], ['spec:block:probes-missing'], ['evidence:block:probes-beyond-missing'], []]);
   assert.deepEqual(fired('emphasis-copy'), ['evidence:block:probes-beyond-missing']);
+  assert.deepEqual(fired('clean-context-neighbour'), [], 'a rule name only on a context line owes no probes');
   assert.deepEqual([fired('no-io-trace'), fired('clean-traced')], [['spec:block:trace-missing', 'spec:block:trace-anchor-missing'], []]);
 });
 

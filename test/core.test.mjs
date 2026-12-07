@@ -2932,7 +2932,7 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
   assert.equal(DEFAULT_CONFIG.probes.anchors.length, 82);
 });
 
-test('ruleAnchors: the diff side reads paths, hunk headers and lines, and skips only prose and test files', () => {
+test('ruleAnchors: the diff side reads paths, changed lines, hunk headers and declaring context lines, and skips prose and test files', () => {
   const contract = 'factory/REVIEW_CONTRACT.md';
   const C = ['REVIEW_CONTRACT.md'];
   const deleted = (path, line) => `diff --git a/${path} b/${path}\ndeleted file mode 100644\n--- a/${path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-${line}\n`;
@@ -2961,7 +2961,48 @@ test('ruleAnchors: the diff side reads paths, hunk headers and lines, and skips 
     ['anchor helper audit', gd(CORE, [' function hashFraction(str) {', '+  return 1;'], { header: '@@ -1 +1 @@ export function sampled(id, rate) {' }), ['hashFraction']],
     ['anchor helper count', gd(CORE, [' export function autoAnswerCount(job) {', '-  return n;', '+  return n - 1;']), ['autoAnswerCount']],
     ['newpath playbook flip', gd(CORE, ['   bug: {', '-    design: false,', '+    design: true,'], { header: '@@ -53 +53 @@ export const DEFAULT_CONFIG = {' }), []],
+    ['S1 missing', gd(CORE, ['+  autoMerge: true,']), ['autoMerge']],
+    ['S1 twice', gd(CORE, ['   autoMerge: false,', '+  x: 1,', '   auditRate: 0,']), []],
+    ['S1 stray', gd(CORE, [' export function autoAnswerCount(job) {', '-  return n;']), ['autoAnswerCount']],
+    ['text any', gd(CORE, ['   autoMerge: false,', '+  x: 1,']), []],
+    ['text removed line', gd(CORE, ['-  autoMerge: true,']), ['autoMerge']],
+    ['text removed dashes', gd(CORE, ['---flag autoMerge']), ['autoMerge']],
+    ['text later hunk header', gd(CORE, ['+x', '@@ -9 +9 @@ function decideApproval(job) {']), ['decideApproval']],
+    ['text const declaring a rule', gd(CORE, [' const autoAnswerHeld = 1;', '+  x: 1,']), ['autoAnswerHeld']],
+    ['text typed export const', gd(CORE, [' export const autoAnswerHeld: number = 1;', '+  x: 1,']), ['autoAnswerHeld']],
+    ['text async function', gd(CORE, [' export async function decideApproval(job) {', '+  x: 1,']), ['decideApproval']],
+    ['text default function', gd(CORE, [' export default function decideApproval(job) {', '+  x: 1,']), ['decideApproval']],
+    ['text default async export', gd(CORE, [' export default async function decideApproval(job) {', '+  x: 1,']), ['decideApproval']],
+    ['text space before paren', gd(CORE, [' function decideApproval (job) {', '+  x: 1,']), ['decideApproval']],
+    ['text no space before equals', gd(CORE, [' const autoAnswerHeld=1;', '+  x: 1,']), ['autoAnswerHeld']],
+    ['text generator', gd(CORE, [' function* decideApproval() {', '+  x: 1,']), ['decideApproval']],
+    ['text generator star on name', gd(CORE, [' function *decideApproval() {', '+  x: 1,']), ['decideApproval']],
+    ['text generator spaced star', gd(CORE, [' function * decideApproval() {', '+  x: 1,']), ['decideApproval']],
+    ['text generic function', gd(CORE, [' function decideApproval<T>(job) {', '+  x: 1,']), ['decideApproval']],
+    ['text indented function', gd(CORE, ['  function decideApproval(job) {', '+  x: 1,']), ['decideApproval']],
+    ['text route anchor', gd(CORE, [' export function route({ risk }) {', '+  x: 1,']), ['function route(']],
+    ['text const calling a rule', gd(CORE, [' const ok = decideApproval(job);', '+  x: 1,']), []],
+    ['text let', gd(CORE, [' let autoAnswerHeld = 1;', '+  x: 1,']), []],
+    ['text class', gd(CORE, [' class autoAnswerHeld {', '+  x: 1,']), []],
+    ['text method shorthand', gd(CORE, ['   decideApproval(job) {', '+  x: 1,']), []],
+    ['text function body call', gd(CORE, [' function other() { return decideApproval(); }', '+  x: 1,']), []],
+    ['text route lookalike', gd(CORE, [' function routeX({ risk }) {', '+  x: 1,']), []],
+    ['text upper-case keyword', gd(CORE, [' CONST autoMerge = 1;', '+  x: 1,']), []],
+    ['text name glued to keyword', gd(CORE, [' functionautoMerge(x) {', '+  x: 1,']), []],
+    ['text tab led', gd(CORE, [`\tautoMerge: false,`, '+  x: 1,']), ['autoMerge']],
+    ['text no newline marker', gd(CORE, ['+x', '\\ No newline autoMerge']), ['autoMerge']],
+    ['text zero width', gd(CORE, [` const auto${String.fromCharCode(0x200b)}Merge = 1;`, '+  x: 1,']), ['autoMerge']],
+    ['text config neighbour', gd('factory/factory.config.json', ['   "autoMerge": false,', '+  "x": 1,']), ['path:factory.config.json']],
+    ['text enclosing config key', gd(CORE, ['   routing: {', "+    always: ['code'],"], { header: '@@ -38,3 +38,4 @@ export const DEFAULT_CONFIG = {' }), []],
+    ['text enclosing key changed', gd(CORE, ['+  routing: {'], { header: '@@ -38,3 +38,4 @@ export const DEFAULT_CONFIG = {' }), ['routing']],
   ]) assert.deepEqual(ruleAnchors({ diff }).diff, want, label);
+});
+test('ruleAnchors: a long whitespace run in a context line is read in linear time', () => {
+  const diff = gd(CORE, ['+x', ` function${' '.repeat(40_000)}!`]);
+  let found;
+  const ms = elapsed(() => { found = ruleAnchors({ diff }).diff; });
+  assert.deepEqual(found, []);
+  assert.ok(ms < 100, `took ${ms} ms`);
 });
 
 test('missingProbesBeyond: one new, readable row passes; copies, fences, blanks and repeats do not', () => {
