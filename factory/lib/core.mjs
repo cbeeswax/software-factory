@@ -1531,6 +1531,13 @@ export function stageDurations(job, now = Date.now()) {
 const tokenCount = (n) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0);
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+// The shapes a value read from a transcript or its file name must have before it is stored. Anything
+// else is not stored: the values are bounded so free text cannot travel into job.json through them.
+export const TRANSCRIPT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const MODEL_ID = /^[a-z0-9.-]{1,64}$/;
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const isIsoTime = (v) => typeof v === 'string' && ISO_TIME.test(v);
+
 // Keys of usage buckets are free text (a stage, a model id), so an entry is created only when the
 // object has no own key of that name, and defined rather than assigned: `constructor` must not find
 // the prototype's member, and `__proto__` must not set the prototype.
@@ -1542,8 +1549,9 @@ function own(obj, key, init) {
 /**
  * Reads token usage out of a harness transcript (one JSON object per line). Only assistant lines
  * with a message id and a usage object count, and only the fields named here are read, so no text
- * of the conversation can reach factory state. One message id is counted once, with the values of
- * its last line, at the position of its first.
+ * of the conversation can reach factory state. A line whose id, model or time is not of a safe shape
+ * is skipped, as an unparsable line is. One message id is counted once, with the values of its last
+ * line, at the position of its first.
  */
 export function parseTranscriptUsage(lines) {
   const byId = new Map();
@@ -1555,12 +1563,14 @@ export function parseTranscriptUsage(lines) {
     try { entry = JSON.parse(line); } catch { skipped++; continue; }
     const m = entry?.message;
     if (entry?.type !== 'assistant' || !isPlainObject(m) || typeof m.id !== 'string' || !isPlainObject(m.usage)) continue;
+    if (m.model === '<synthetic>') { usageLines++; continue; }
+    if (!TRANSCRIPT_ID.test(m.id) || typeof m.model !== 'string' || !MODEL_ID.test(m.model) || !isIsoTime(entry.timestamp)) { skipped++; continue; }
     usageLines++;
     const u = m.usage;
     byId.set(m.id, {
       id: m.id,
-      at: typeof entry.timestamp === 'string' ? entry.timestamp : '',
-      model: typeof m.model === 'string' && m.model ? m.model : 'unknown',
+      at: entry.timestamp,
+      model: m.model,
       input: tokenCount(u.input_tokens),
       output: tokenCount(u.output_tokens),
       cacheRead: tokenCount(u.cache_read_input_tokens),
@@ -1570,7 +1580,7 @@ export function parseTranscriptUsage(lines) {
       usGeo: u.inference_geo === 'us',
     });
   }
-  const counted = (m) => m.model !== '<synthetic>' && m.input + m.output + m.cacheRead + m.cacheWrite > 0;
+  const counted = (m) => m.input + m.output + m.cacheRead + m.cacheWrite > 0;
   return { messages: [...byId.values()].filter(counted), usageLines, skipped };
 }
 
@@ -1588,12 +1598,14 @@ export function findMark(jobs, session, agent) {
 
 /**
  * The messages not recorded yet: those after the mark's message. When that message is gone (the file
- * was rewritten), those newer than its time, flagged as a fallback so the caller warns. Never the whole file again.
+ * was rewritten), those newer than its time, flagged as a fallback so the caller warns; when the mark
+ * has no usable time either, none, flagged `noTime` so the caller says so. Never the whole file again.
  */
 export function sliceAfterMark(messages, mark) {
   if (!mark) return { messages, fallback: false };
   const i = messages.findIndex((m) => m.id === mark.lastMessageId);
   if (i >= 0) return { messages: messages.slice(i + 1), fallback: false };
+  if (!isIsoTime(mark.lastAt)) return { messages: [], fallback: true, noTime: true };
   return { messages: messages.filter((m) => m.at > mark.lastAt), fallback: true };
 }
 

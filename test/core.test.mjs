@@ -1470,16 +1470,34 @@ test('parseTranscriptUsage reads only assistant usage lines, and counts usage li
     '{not json',
     '',
     '   ',
-    JSON.stringify({ type: 'assistant', message: { id: 'm2', usage: { input_tokens: -5, output_tokens: 'many', cache_read_input_tokens: Infinity, cache_creation_input_tokens: 8 } } }),
+    JSON.stringify({ type: 'assistant', timestamp: '2026-12-01T10:00:05Z', message: { id: 'm2', model: 'claude-sonnet-5-5', usage: { input_tokens: -5, output_tokens: 'many', cache_read_input_tokens: Infinity, cache_creation_input_tokens: 8 } } }),
   ];
   const r = parseTranscriptUsage(lines);
   assert.equal(r.usageLines, 2);
   assert.equal(r.skipped, 1);
   assert.deepEqual(r.messages, [
     { id: 'm1', at: '2026-12-01T10:00:00.000Z', model: 'claude-opus-5-5', input: 10, output: 20, cacheRead: 30, cacheWrite: 40, cacheWrite1h: 15, fast: true, usGeo: true },
-    { id: 'm2', at: '', model: 'unknown', input: 0, output: 0, cacheRead: 0, cacheWrite: 8, cacheWrite1h: 0, fast: false, usGeo: false },
+    { id: 'm2', at: '2026-12-01T10:00:05Z', model: 'claude-sonnet-5-5', input: 0, output: 0, cacheRead: 0, cacheWrite: 8, cacheWrite1h: 0, fast: false, usGeo: false },
   ]);
   assert.deepEqual(parseTranscriptUsage([]), { messages: [], usageLines: 0, skipped: 0 });
+});
+
+test('parseTranscriptUsage stores only ids, models and times of a safe shape, and counts the rest as skipped', () => {
+  const long = (n) => 'a'.repeat(n);
+  const kept = [
+    usageLine(long(128)), usageLine('Ab_9-x', { model: 'claude-opus-5-5.1', at: '2026-12-01T10:00:00+02:00' }), usageLine('noms', { at: '2026-12-01T10:00:00Z' }),
+  ];
+  const dropped = [
+    usageLine(long(129)), usageLine(''), usageLine('a/b'), usageLine('a b'), usageLine(`id${String.fromCharCode(10)}next`),
+    usageLine('m', { model: 'Claude-Opus' }), usageLine('m', { model: long(65) }), usageLine('m', { model: 'x<y>' }), usageLine('m', { model: '' }),
+    usageLine('m', { at: '' }), usageLine('m', { at: 'yesterday' }), usageLine('m', { at: '2026-12-01 10:00:00' }), usageLine('m', { at: `2026-12-01T10:00:00Z${long(10)}` }),
+    JSON.stringify({ type: 'assistant', message: { id: 'nomodel', usage: { input_tokens: 1 } }, timestamp: '2026-12-01T10:00:00Z' }),
+    JSON.stringify({ type: 'assistant', message: { id: 'notime', model: 'claude-opus-5-5', usage: { input_tokens: 1 } } }),
+  ];
+  const r = parseTranscriptUsage([...kept, ...dropped, usageLine('syn', { model: '<synthetic>', at: 'not a time' })]);
+  assert.deepEqual(r.messages.map((m) => m.id), [long(128), 'Ab_9-x', 'noms']);
+  assert.equal(r.skipped, dropped.length, 'each line of the wrong shape is skipped');
+  assert.equal(r.usageLines, kept.length + 1, 'a synthetic line is a usage line, left out but not skipped');
 });
 
 test('parseTranscriptUsage counts a message id once, with its last line, at its first position', () => {
@@ -1513,11 +1531,11 @@ test('no transcript text reaches the parser output or the records, and records h
 
 test('usageRecords writes one record per model in first-seen order, sharing run and slice, with ms on the first only', () => {
   const { messages } = parseTranscriptUsage([
-    usageLine('a', { model: 'm-x', at: 't1', input: 1, output: 1, cacheRead: 1, cacheWrite: 3, oneHour: 2 }),
-    usageLine('b', { model: 'm-y', at: 't2', input: 10, extra: { speed: 'fast' } }),
-    usageLine('c', { model: 'm-x', at: 't3', input: 1, output: 1, cacheRead: 1, cacheWrite: 1, extra: { inference_geo: 'us' } }),
+    usageLine('a', { model: 'm-x', at: '2026-12-01T00:00:01Z', input: 1, output: 1, cacheRead: 1, cacheWrite: 3, oneHour: 2 }),
+    usageLine('b', { model: 'm-y', at: '2026-12-01T00:00:02Z', input: 10, extra: { speed: 'fast' } }),
+    usageLine('c', { model: 'm-x', at: '2026-12-01T00:00:03Z', input: 1, output: 1, cacheRead: 1, cacheWrite: 1, extra: { inference_geo: 'us' } }),
   ]);
-  const slice = { session: 'S', agent: 'A', firstMessageId: 'a', lastMessageId: 'c', lastAt: 't3' };
+  const slice = { session: 'S', agent: 'A', firstMessageId: 'a', lastMessageId: 'c', lastAt: '2026-12-01T00:00:03Z' };
   assert.deepEqual(usageRecords(messages, { stage: 'build', session: 'S', agent: 'A', ms: 42, now: 'NOW' }), [
     { stage: 'build', model: 'm-x', source: 'transcript', input: 2, output: 2, cacheRead: 2, cacheWrite: 4, cacheWrite1h: 2, premium: { fast: 0, usGeo: 1 }, messages: 2, run: 'S:A:c', slice, ms: 42, recordedAt: 'NOW' },
     { stage: 'build', model: 'm-y', source: 'transcript', input: 10, output: 2, cacheRead: 3, cacheWrite: 4, cacheWrite1h: 0, premium: { fast: 1, usGeo: 0 }, messages: 1, run: 'S:A:c', slice, ms: null, recordedAt: 'NOW' },
@@ -1547,6 +1565,9 @@ test('sliceAfterMark returns what came after the mark, or falls back to newer ti
   assert.deepEqual(sliceAfterMark(msgs, { lastMessageId: 'b', lastAt: 'ignored' }), { messages: msgs.slice(2), fallback: false });
   assert.deepEqual(sliceAfterMark(msgs, { lastMessageId: 'd', lastAt: '' }), { messages: [], fallback: false });
   assert.deepEqual(sliceAfterMark(msgs, { lastMessageId: 'gone', lastAt: '2026-12-01T00:00:01Z' }), { messages: [msgs[1], msgs[3]], fallback: true });
+  for (const lastAt of ['', undefined, null, 'yesterday']) {
+    assert.deepEqual(sliceAfterMark(msgs, { lastMessageId: 'gone', lastAt }), { messages: [], fallback: true, noTime: true }, `a mark without a usable time recounts nothing (${lastAt})`);
+  }
 });
 
 const RATES = { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 };

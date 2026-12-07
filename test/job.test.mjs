@@ -1891,7 +1891,7 @@ test('usage --transcript records split tokens per model, keeps no text or path, 
     ]);
     const out = r.job('usage', id, '--stage', 'build', '--transcript', file, '--ms', '1500');
     assert.equal(out.code, 0, out.out);
-    assert.match(out.out, /skipped 1 lines/);
+    assert.match(out.out, /skipped 1 transcript lines/);
     assert.match(out.out, /^Recorded 3 messages for build: claude-opus-5-5 in 2k out 4k cache read 6k cache write 8k; claude-sonnet-5-5 in 10 out 20 cache read 30 cache write 40$/m);
     assert.doesNotMatch(out.out, new RegExp(t.dir.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')), 'the path is never printed');
     const recs = transcriptRecords(r, id);
@@ -1925,6 +1925,26 @@ test('usage --transcript records only what a resumed subagent added, and nothing
   } finally { t.cleanup(); r.cleanup(); }
 });
 
+test('usage --transcript records nothing, and says so, when the mark is gone and has no usable time', () => {
+  const r = makeRepo();
+  const t = transcripts();
+  try {
+    const id = toBuild(r, 'Lost mark');
+    const file = t.write('lost.jsonl', [tline('l1')]);
+    assert.equal(r.job('usage', id, '--stage', 'orchestrator', '--transcript', file).code, 0);
+    // An older record whose time is empty: rewrite the throwaway repo's state to hold one.
+    const jobJson = join(r.root, 'factory', 'jobs', id, 'job.json');
+    const state = r.state(id);
+    state.usage[0].slice.lastAt = '';
+    writeFileSync(jobJson, JSON.stringify(state, null, 2));
+    t.write('lost.jsonl', [tline('l2'), tline('l3')]);
+    const out = r.job('usage', id, '--stage', 'orchestrator', '--transcript', file);
+    assert.notEqual(out.code, 0);
+    assert.match(out.out, /its time is unknown; nothing recorded/);
+    assert.equal(r.state(id).usage.length, 1, 'nothing written');
+  } finally { t.cleanup(); r.cleanup(); }
+});
+
 test('usage --transcript charges a main session to two jobs without counting a message twice', () => {
   const r = makeRepo();
   const t = transcripts();
@@ -1955,21 +1975,26 @@ test('usage --transcript reads the key from the path, and refuses paths, files a
     }
     const count = r.state(id).usage.length;
     const usage = /Usage: usage <job> --stage/;
+    const named = /Usage: usage <job> --stage[^]*expected <session>\.jsonl or <session>\/subagents\/agent-<id>\.jsonl/;
     const refused = [
-      [['--transcript', t.write('s4/subagents/workflows/wf_1/journal.jsonl', good)], usage],
-      [['--transcript', t.write('loose/agent-abc.jsonl', good)], usage],
-      [['--transcript', t.write('s5/notes.txt', good)], usage],
+      [['--transcript', t.write('s4/subagents/workflows/wf_1/journal.jsonl', good)], named],
+      [['--transcript', t.write('loose/agent-abc.jsonl', good)], named],
+      [['--transcript', t.write('s5/notes.txt', good)], named],
+      [['--transcript', t.write('bad id!.jsonl', good)], named],
+      [['--transcript', t.write('s10/subagents/agent-x.y.jsonl', good)], named],
+      [['--transcript', t.write(`${'s'.repeat(129)}.jsonl`, good)], named],
       [['--transcript'], usage],
       [['--transcript', t.write('s6.jsonl', good), '--tokens', '5'], usage],
       [[], usage],
       [['--tokens'], usage],
-      [['--transcript', join(t.dir, 'missing.jsonl')], /Cannot read transcript .*missing\.jsonl/],
+      [['--transcript', join(t.dir, 'missing.jsonl')], /Cannot read transcript missing\.jsonl: ENOENT/],
       [['--transcript', t.write('s7.jsonl', [JSON.stringify({ type: 'user', message: {} })])], /no usage found in transcript; has the format changed\?/],
     ];
     for (const [args, message] of refused) {
       const out = r.job('usage', id, '--stage', 'build', ...args);
       assert.notEqual(out.code, 0, args.join(' '));
       assert.match(out.out, message, args.join(' '));
+      assert.equal(out.out.includes(t.dir), false, `the folder is not printed: ${args.join(' ')}`);
     }
     const noStage = r.job('usage', id, '--transcript', t.write('s8.jsonl', good));
     assert.notEqual(noStage.code, 0);
@@ -2001,9 +2026,9 @@ test('status shows cost, tokens by kind, stage and model, unpriced and legacy to
     ]);
     assert.equal(r.job('usage', id, '--stage', 'build', '--transcript', file).code, 0);
     status = r.job('status', id).out;
-    assert.match(status, /^cost: {3}~\$4\.00 at standard rates \(pricing 2026-12-06\)$/m);
+    assert.match(status, /^cost: {3}~\$4\.00 \+ unpriced at standard rates \(pricing 2026-12-06\)$/m, 'a partly unpriced total is never shown as complete');
     assert.match(status, /^tokens: in 1\.0M · out 0 · cache read 0 · cache write 0$/m);
-    assert.match(status, /^ {2}by stage: build ~\$4\.00$/m, 'the legacy-only spec stage is left out');
+    assert.match(status, /^ {2}by stage: build ~\$4\.00 \+ unpriced$/m, 'the legacy-only spec stage is left out');
     assert.match(status, /^ {2}by model: claude-opus-5-5 ~\$4\.00, claude-haiku-5-5 unpriced$/m);
     assert.match(status, /^ {2}unpriced: claude-haiku-5-5 30k tokens$/m);
     assert.match(status, /^ {2}legacy, unsplit: 1\.2M tokens/m);
