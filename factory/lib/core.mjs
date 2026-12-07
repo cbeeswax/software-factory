@@ -559,9 +559,9 @@ export function roundsUsed(job) {
   return { review: round - base, base };
 }
 
-/** Is there a round left under this cap? An unreadable count or cap says no, so the job goes to a human. */
-const under = (used, cap) => Number.isInteger(used) && Number.isInteger(cap) && used < cap;
 const readable = (used, cap) => Number.isInteger(used) && Number.isInteger(cap);
+/** Is there a round left under this cap? An unreadable count or cap says no, so the job goes to a human. */
+const under = (used, cap) => readable(used, cap) && used < cap;
 
 /** Once every reviewer in the round has reported: where does the job go? */
 export function afterReviews(job, cfg = DEFAULT_CONFIG) {
@@ -695,18 +695,16 @@ export function decideHostMerge(view, pinned, when) {
  */
 export function decideBaseCheck({ gatedHead, head, keepsPinned = null, baseInHead, worktree, merge, checks }, job, cfg = DEFAULT_CONFIG) {
   if (merge === 'conflict') {
-    const rule = 'base-conflict';
     const { base } = roundsUsed(job);
-    if (under(base, cfg.maxBaseRounds)) return { next: 'build', rule, reviewAgain: true, round: job.round + 1, baseRounds: base + 1 };
+    if (under(base, cfg.maxBaseRounds)) return { next: 'build', rule: 'base-conflict', reviewAgain: true, round: job.round + 1, baseRounds: base + 1 };
     const why = readable(base, cfg.maxBaseRounds)
       ? `all ${cfg.maxBaseRounds} base-conflict rounds (maxBaseRounds) are used`
       : "the base-conflict round cap (maxBaseRounds) or the job's count of base-conflict rounds cannot be read";
-    return { next: 'human', rule, reviewAgain: true, reason: `The base branch moved and merging it into the branch conflicts, and ${why}.` };
+    return { next: 'human', rule: 'base-conflict', reviewAgain: true, reason: `The base branch moved and merging it into the branch conflicts, and ${why}.` };
   }
   if (checks === 'fail') {
-    const rule = 'base-checks';
-    if (under(roundsUsed(job).review, cfg.maxRounds)) return { next: 'build', rule, reviewAgain: true, round: job.round + 1 };
-    return { next: 'human', rule, reviewAgain: true, reason: `The base branch moved and the gate fails on the merged head, and all ${cfg.maxRounds} rounds are used.` };
+    if (under(roundsUsed(job).review, cfg.maxRounds)) return { next: 'build', rule: 'base-checks', reviewAgain: true, round: job.round + 1 };
+    return { next: 'human', rule: 'base-checks', reviewAgain: true, reason: `The base branch moved and the gate fails on the merged head, and all ${cfg.maxRounds} rounds are used.` };
   }
   if (merge === 'clean' && checks === 'pass') return { next: 'merge', recheck: true, reviewAgain: false };
   if (merge === 'clean') throw new Error('A clean merge of the base must be gated before it is decided.');

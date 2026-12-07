@@ -566,6 +566,7 @@ test('afterReviews: base-conflict rounds do not use up review rounds, and an unr
   delete noCap.maxRounds;
   assert.deepEqual(failing({ round: 1 }, noCap), { done: true, stage: 'needs-human', failed: ['code'], reason: unreadable(1) });
   assert.equal(failing({ round: 3, baseRounds: 3 }).reason, unreadable(3));
+  assert.equal(failing({ round: 3, baseRounds: null }).reason, unreadable(3));
   assert.equal(failing({ round: 3, baseRounds: 1 }, { ...cfg, maxRounds: '3' }).reason, unreadable(3));
   assert.equal(failing({ round: 2, baseRounds: 1 }, { ...cfg, maxRounds: 1 }).reason, 'Still failing review after 1 review rounds (round 2): code');
   assert.equal(failing({ round: 1, baseRounds: 0 }, { ...cfg, maxRounds: 0 }).reason, 'Still failing review after 1 review rounds (round 1): code');
