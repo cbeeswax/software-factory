@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stageDurations, usageTotals, computeStats } from '../lib/core.mjs';
+import { stageDurations, summarizeUsage, computeStats } from '../lib/core.mjs';
 import { jobDir, jobFiles, listJobs, loadConfig } from '../lib/env.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -17,7 +17,7 @@ function state() {
   return {
     concurrency: cfg.concurrency,
     stats: computeStats(jobs, cfg.pricing),
-    jobs: jobs.map((j) => ({ ...j, files: jobFiles(j.id), durations: stageDurations(j), totals: usageTotals(j, cfg.pricing) })),
+    jobs: jobs.map((j) => ({ ...j, files: jobFiles(j.id), durations: stageDurations(j), usage: summarizeUsage(j.usage, cfg.pricing).total })),
   };
 }
 
