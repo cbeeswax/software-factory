@@ -4,6 +4,15 @@ An agentic software factory for Claude Code and GitHub Copilot: GitHub issues go
 
 Planted problems detected: 53 of 55; false positives: 0 of 34; replay findings: 3
 
+```text
+/plugin marketplace add cbeeswax/software-factory
+/plugin install software-factory@software-factory
+```
+
+Then start a new Claude Code session (or run `/reload-plugins`), open your project and type `/factory`. Newer Claude Code versions also take both in one step, `/plugin install software-factory --marketplace cbeeswax/software-factory` (checked on Claude Code 2.1.337).
+
+Or clone it and run the installer, which is the route for GitHub Copilot:
+
 ```bash
 git clone https://github.com/cbeeswax/software-factory.git
 node software-factory/install.mjs /path/to/your/project
@@ -119,7 +128,16 @@ There are no npm dependencies.
 
 ## Install it into a project
 
-The two commands at the top of this page clone the factory and run `install.mjs`, which copies the skill, the agents (for both Claude Code and Copilot) and the `factory/` folder into your project, adds a section to your `CLAUDE.md` and `AGENTS.md`, adds the ignore rules, installs any agent skills that are missing, registers a Claude Code hook that blocks credentials from being written, and creates the `factory` and `factory:triage` labels on GitHub. Run it again to upgrade; it never overwrites your config or lessons.
+Either route at the top of this page runs the factory's installer, `install.mjs`. It copies the skill, the agents (for both Claude Code and Copilot) and the `factory/` folder into your project, adds a section to your `CLAUDE.md` and `AGENTS.md`, adds the ignore rules, installs any agent skills that are missing, registers a Claude Code hook that blocks credentials from being written, and creates the `factory` and `factory:triage` labels on GitHub. Run it again to upgrade; it never overwrites your config or lessons.
+
+The Claude Code plugin copies nothing by itself. It adds only the `/factory` skill, and the first `/factory` in a project without the factory asks you, then runs the same installer, so the project ends up identical to one installed from a clone. It then asks you to start a new session, because the agents it copied load only then. The plugin does nothing for GitHub Copilot; use the clone route there.
+
+To upgrade a project installed through the plugin:
+
+1. `/plugin marketplace update software-factory`
+2. `/plugin update software-factory@software-factory`
+3. Start a new session in the project.
+4. Type `/software-factory:factory upgrade`. The plain `/factory` now runs the project's own copy, which cannot find the plugin's installer.
 
 Then:
 
