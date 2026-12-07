@@ -12,7 +12,7 @@ import {
   STAGES, countsAsRunning, localSplitStatus, nextLocalId, planStarts, stageDurations, blankRoots, editLesson,
   STALL_STAGES, STALL_FACTOR, STALL_MIN_VISITS, STALL_FLOOR_MS, stalledJobs,
 } from '../factory/lib/core.mjs';
-import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, HOSTILE_TAILS } from './hostile-inputs.mjs';
+import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, HOSTILE_TAILS, assertLinear, hostileTails } from './hostile-inputs.mjs';
 
 const cfg = DEFAULT_CONFIG;
 const noAudit = mergeConfig(cfg, { approval: { auditRate: 0, autoMerge: true } });
@@ -1131,7 +1131,6 @@ const keywordsOf = (re) => {
   const source = re.source.replace(/\\(.)/gs, (_, c) => (/[A-Za-z]/.test(c) ? ' ' : c));
   return ['', ...new Set(source.match(/[A-Za-z0-9@#!_.:\[\]-]+/g) ?? [])];
 };
-const elapsed = (fn) => { const started = performance.now(); fn(); return performance.now() - started; };
 
 test('SCAN_PATTERNS lists every scan regex, frozen, none global or sticky, one per suppression row', () => {
   assert.ok(Object.isFrozen(SCAN_PATTERNS));
@@ -1155,19 +1154,24 @@ test('keywordsOf feeds one-character prefixes and the Rust attribute opener thei
 });
 
 test('every scan regex runs in linear time on hostile input (lesson L28)', () => {
-  const tails = [`${' '.repeat(100_000)}x`, '('.repeat(100_000), 'a'.repeat(100_000)];
+  const tailsAt = (size) => [`${' '.repeat(size)}x`, '('.repeat(size), 'a'.repeat(size)];
+  const tails = { 12_500: tailsAt(12_500), 100_000: tailsAt(100_000) };
   for (const { name, re } of SCAN_PATTERNS) {
     for (const keyword of keywordsOf(re)) {
-      for (const tail of tails) assert.ok(elapsed(() => re.test(keyword + tail)) < 500, `${name} on ${JSON.stringify(keyword)}`);
+      for (let k = 0; k < tails[100_000].length; k++) {
+        assertLinear(`${name} on ${JSON.stringify(keyword)} and tail ${k}`, (size) => { const line = keyword + tails[size][k]; return () => re.test(line); });
+      }
     }
   }
   for (const { name, re } of SCAN_PATTERNS.filter((p) => p.name.includes('#'))) {
     for (const keyword of keywordsOf(re)) {
-      const diff = diffOf('src/h.js', [`${keyword}${' '.repeat(100_000)}x`]);
-      assert.ok(elapsed(() => scanDiff(diff, '', cfg)) < 500, `scanDiff: ${name} on ${JSON.stringify(keyword)}`);
+      assertLinear(`scanDiff: ${name} on ${JSON.stringify(keyword)}`, (size) => {
+        const diff = diffOf('src/h.js', [`${keyword}${tails[size][0]}`]);
+        return () => scanDiff(diff, '', cfg);
+      });
     }
   }
-  assert.ok(elapsed(() => scanDiff('', `A\t${'a'.repeat(100_000)}.ori`, cfg)) < 500, 'leftover path');
+  assertLinear('leftover path', (size) => { const nameStatus = `A\t${tails[size][2]}.ori`; return () => scanDiff('', nameStatus, cfg); });
 });
 
 test('the README gate paragraph and the DESIGN brake name the newer slop rules', () => {
@@ -1314,13 +1318,15 @@ test('gate-bypass rows run in linear time on CI and script paths, and long paths
   for (const { name, re } of SCAN_PATTERNS.filter((p) => p.name.startsWith('gate-bypass#'))) {
     for (const keyword of keywordsOf(re)) {
       for (const path of ['.github/workflows/h.yml', 'h.sh']) {
-        const diff = diffOf(path, [`${keyword}${' '.repeat(100_000)}x`]);
-        assert.ok(elapsed(() => scanDiff(diff, '', cfg)) < 500, `scanDiff: ${name} on ${JSON.stringify(keyword)} in ${path}`);
+        assertLinear(`scanDiff: ${name} on ${JSON.stringify(keyword)} in ${path}`, (size) => {
+          const diff = diffOf(path, [`${keyword}${' '.repeat(size)}x`]);
+          return () => scanDiff(diff, '', cfg);
+        });
       }
     }
   }
-  for (const path of ['a'.repeat(100_000), `${'a/'.repeat(50_000)}x.sh`]) {
-    assert.ok(elapsed(() => scanDiff(diffOf(path, ['x']), '', cfg)) < 500, `path of ${path.length} characters`);
+  for (const [label, pathOf] of [['long path', (size) => 'a'.repeat(size)], ['deep path', (size) => `${'a/'.repeat(size / 2)}x.sh`]]) {
+    assertLinear(label, (size) => { const diff = diffOf(pathOf(size), ['x']); return () => scanDiff(diff, '', cfg); });
   }
 });
 
@@ -1496,9 +1502,10 @@ test('swallowed error: near misses give no flag', () => {
 });
 
 test('swallowed error: a catch followed by a long run of spaces scans in linear time', () => {
-  const started = performance.now();
-  scanDiff(diffOf('src/a.js', [withCatch(`@C${' '.repeat(100_000)}x`)]), '', cfg);
-  assert.ok(performance.now() - started < 500, 'scan took too long');
+  assertLinear('catch then spaces', (size) => {
+    const diff = diffOf('src/a.js', [withCatch(`@C${' '.repeat(size)}x`)]);
+    return () => scanDiff(diff, '', cfg);
+  });
 });
 
 const SNAP = 'src/__tests__/__snapshots__/a.test.js.snap';
@@ -2985,10 +2992,9 @@ test('I/O trace: never throws, reads only string lists of anchors, and drops inv
   assert.deepEqual(missingIoTrace(spec, null), empty);
   assert.deepEqual(missingIoTrace(spec, { probes: { traceAnchors: [7, '', 'tryMerge'] } }).anchors, ['tryMerge']);
   assert.deepEqual(missingIoTrace(md('## Plan', `Change try${String.fromCharCode(0x200b)}Merge.`)).anchors, ['tryMerge']);
-  const big = withTrace(...Array.from({ length: 20000 }, (_, i) => `${i}. tryMerge ${'x'.repeat(50)}`), TICKS, '<!--');
-  const t0 = Date.now();
-  assert.deepEqual(trace(big), []);
-  assert.ok(Date.now() - t0 < 2000, 'linear in the spec length');
+  const specOf = (lines) => withTrace(...Array.from({ length: lines }, (_, i) => `${i}. tryMerge ${'x'.repeat(50)}`), TICKS, '<!--');
+  assert.deepEqual(trace(specOf(20_000)), []);
+  assertLinear('linear in the spec length', (lines) => { const spec = specOf(lines); return () => trace(spec); }, { small: 2_500, big: 20_000 });
 });
 
 test('ruleAnchors: the spec side, the config, and the default list', () => {
@@ -3122,11 +3128,9 @@ test('ruleAnchors: the diff side reads paths, changed lines, hunk headers and de
   ]) assert.deepEqual(ruleAnchors({ diff }).diff, want, label);
 });
 test('ruleAnchors: a long whitespace run in a context line is read in linear time', () => {
-  const diff = gd(CORE, ['+x', ` function${' '.repeat(40_000)}!`]);
-  let found;
-  const ms = elapsed(() => { found = ruleAnchors({ diff }).diff; });
-  assert.deepEqual(found, []);
-  assert.ok(ms < 100, `took ${ms} ms`);
+  const diffOfRun = (size) => gd(CORE, ['+x', ` function${' '.repeat(size)}!`]);
+  assert.deepEqual(ruleAnchors({ diff: diffOfRun(40_000) }).diff, []);
+  assertLinear('whitespace run', (size) => { const diff = diffOfRun(size); return () => ruleAnchors({ diff }); }, { small: 5_000, big: 40_000 });
 });
 
 test('missingProbesBeyond: one new, readable row passes; copies, fences, blanks and repeats do not', () => {
@@ -4584,19 +4588,23 @@ test('the manifest regexes are in SCAN_PATTERNS, and the dependency rules scan h
   for (const name of ['NPM_SECTION', 'NPM_ENTRY', 'CARGO_TABLE', 'TOML_KEY', 'GO_REQUIRE', 'GO_LOCAL_REPLACE', 'REQUIREMENTS_FILE', 'REQUIREMENT', 'POETRY_TABLE', 'PY_ARRAY_ENTRY']) {
     assert.ok(SCAN_PATTERNS.some((p) => p.name === name), name);
   }
-  const tail = `${' '.repeat(100_000)}x`;
-  const tracked = [...Array.from({ length: 10_000 }, (_, i) => `src/m${i}/package-lock.json`), 'package-lock.json'];
+  // The tail and the tracked list grow together: size / 10 nested lockfiles plus the root one.
+  const trackedAt = (size) => [...Array.from({ length: size / 10 }, (_, i) => `src/m${i}/package-lock.json`), 'package-lock.json'];
   const cases = [
-    ['package.json', ['  "dependencies": {', `+  "a"${tail}`, `+"${tail}`]],
-    ['Cargo.toml', [' [dependencies]', `+serde${tail}`, `+[${tail}`]],
-    ['go.mod', [' require (', `+replace${tail}`, `+require${tail}`, `+github.com/a/b${tail}`]],
-    ['requirements.txt', [' requests', `+requests${tail}`]],
+    ['package.json', (tail) => ['  "dependencies": {', `+  "a"${tail}`, `+"${tail}`]],
+    ['Cargo.toml', (tail) => [' [dependencies]', `+serde${tail}`, `+[${tail}`]],
+    ['go.mod', (tail) => [' require (', `+replace${tail}`, `+require${tail}`, `+github.com/a/b${tail}`]],
+    ['requirements.txt', (tail) => [' requests', `+requests${tail}`]],
   ];
-  for (const [path, lines] of cases) assert.ok(elapsed(() => scanDiff(hunkOf(path, lines), '', cfg, { tracked })) < 500, path);
-  const deep = `${'a/'.repeat(50_000)}package.json`;
-  let found;
-  const diff = hunkOf(deep, ['+  "dependencies": {', '+    "left-pad": "1"']);
-  assert.ok(elapsed(() => { found = lockRule(diff, tracked); }) < 500, 'deep path');
+  for (const [path, linesOf] of cases) {
+    assertLinear(path, (size) => {
+      const [diff, tracked] = [hunkOf(path, linesOf(`${' '.repeat(size)}x`)), trackedAt(size)];
+      return () => scanDiff(diff, '', cfg, { tracked });
+    });
+  }
+  const deepAt = (size) => hunkOf(`${'a/'.repeat(size / 2)}package.json`, ['+  "dependencies": {', '+    "left-pad": "1"']);
+  assertLinear('deep path', (size) => { const [diff, tracked] = [deepAt(size), trackedAt(size)]; return () => lockRule(diff, tracked); });
+  const found = lockRule(deepAt(100_000), trackedAt(100_000));
   assert.deepEqual(found.map((f) => [f.severity, f.detail]), [['flag', 'left-pad added; package-lock.json not changed (lockfile in a parent directory)']]);
 });
 
@@ -4726,14 +4734,17 @@ test('with no slop.rules key, the existing fixtures scan as with rules: []', () 
 });
 
 test('config rules scan hostile lines and deep paths in linear time', () => {
+  const tails = { 12_500: hostileTails(12_500), 100_000: HOSTILE_TAILS };
   for (const pattern of [...CATASTROPHIC, ...CAP_SHAPES]) {
     const c = withRules([{ name: 'hostile', pattern, message: 'm', severity: 'flag' }]);
-    for (const [k, tail] of HOSTILE_TAILS.entries()) assert.ok(elapsed(() => scanDiff(diffOf('src/h.js', [tail]), '', c)) < 500, `${pattern} on tail ${k}`);
+    for (let k = 0; k < HOSTILE_TAILS.length; k++) {
+      assertLinear(`${pattern} on tail ${k}`, (size) => { const diff = diffOf('src/h.js', [tails[size][k]]); return () => scanDiff(diff, '', c); });
+    }
   }
-  let r;
   const deep = withRules([{ name: 'deep', pattern: 'x', paths: ['**/**/**/*.css'], message: 'm', severity: 'flag' }]);
-  assert.ok(elapsed(() => { r = scanDiff(diffOf(`${'a/'.repeat(50_000)}x.css`, ['x']), '', deep); }) < 500);
-  assert.deepEqual(r.findings.map((f) => f.rule), ['deep']);
+  const deepAt = (size) => diffOf(`${'a/'.repeat(size / 2)}x.css`, ['x']);
+  assertLinear('deep path', (size) => { const diff = deepAt(size); return () => scanDiff(diff, '', deep); });
+  assert.deepEqual(scanDiff(deepAt(100_000), '', deep).findings.map((f) => f.rule), ['deep']);
 });
 
 test('jobOnlyFindings keeps the job findings main did not report, by whole-finding equality', () => {
