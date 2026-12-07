@@ -1327,8 +1327,8 @@ commands.list = ({ flags }) => {
   const stalled = stalledJobs(jobs);
   for (const j of jobs) {
     const line = `${j.stage.padEnd(12)} ${j.id.padEnd(44)} risk=${(j.risk || '?').padEnd(6)} round=${j.round}${j.stage === 'needs-human' ? `  <- ${j.blockedReason}` : ''}`;
-    const s = Object.hasOwn(stalled, j.id) ? stalled[j.id] : null;
-    say(s ? `${line}  stalled? ${formatDuration(s.inStageMs)} in ${s.stage}, typical ${formatDuration(s.typicalMs)}` : line);
+    const mark = Object.hasOwn(stalled, j.id) ? stalled[j.id] : null;
+    say(mark ? `${line}  stalled? ${formatDuration(mark.inStageMs)} in ${mark.stage}, typical ${formatDuration(mark.typicalMs)}` : line);
   }
 };
 
