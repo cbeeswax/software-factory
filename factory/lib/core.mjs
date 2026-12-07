@@ -2122,12 +2122,12 @@ function misreadName(name) {
  * Lines count from the first line inside the fence, as GitHub's "Parse error on line N" does. A line it cannot read passes.
  * The rules are read from mermaid 11.17.2's lexer; "Known gaps" in factory/DESIGN.md lists what they miss and over-report.
  */
-function lintSequence(body) {
+function lintSequence(body, at = (n) => `Sequence diagram, line ${n}: `) {
   const problems = [];
   for (const [i, raw] of body.split('\n').entries()) {
     const line = raw.trim();
     if (!line || line.startsWith('%%')) continue;
-    const at = `Sequence diagram, line ${i + 1}: `;
+    const prefix = at(i + 1);
     const colon = line.indexOf(':');
     const first = line.split(/\s/, 1)[0];
     const head = colon < 0 ? '' : line.slice(0, colon);
@@ -2139,15 +2139,15 @@ function lintSequence(body) {
         if (!reads) continue;
         const id = name.split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join('') || 'Participant';
         const safeId = KEYWORD_NAME.test(id) ? `${id}Participant` : id;
-        problems.push(`${at}"${name}" is a participant name in a message, and mermaid reads ${reads}. Declare it once as "participant ${safeId} as ${name}" and use ${safeId} in messages.`);
+        problems.push(`${prefix}"${name}" is a participant name in a message, and mermaid reads ${reads}. Declare it once as "participant ${safeId} as ${name}" and use ${safeId} in messages.`);
       }
     } else if (mayBeMessage && head.includes('>')) {
-      problems.push(`${at}"${head.trim()}" has no arrow mermaid knows. Use one of ->>, -->>, ->, -->.`);
+      problems.push(`${prefix}"${head.trim()}" has no arrow mermaid knows. Use one of ->>, -->>, ->, -->.`);
     }
     // Only a message's text is read for ";": a ";" in its names is reported above.
-    if ((ends ? line.slice(colon + 1) : line).replace(ENTITY, '').includes(';')) problems.push(at + SEMICOLON_FIX);
+    if ((ends ? line.slice(colon + 1) : line).replace(ENTITY, '').includes(';')) problems.push(prefix + SEMICOLON_FIX);
     const text = ends || (colon >= 0 && first.toLowerCase() === 'note') ? line.slice(colon + 1) : '';
-    if (text.replace(ENTITY, '').includes('#')) problems.push(at + HASH_FIX);
+    if (text.replace(ENTITY, '').includes('#')) problems.push(prefix + HASH_FIX);
   }
   return problems;
 }
@@ -2157,13 +2157,13 @@ const FLOW_END_START = /^end(?=\s*(?:[-[({>&@]|:::|==|~~~))/;
 const FLOW_END_AFTER = /(?:-->|---|===|==>|\.->|-\.+-|--[ox]|~~~)\s*(?:\|[^|]*\|\s*)?end(?!\w)/;
 
 /** The flowchart lines mermaid 11 cannot parse that a line-by-line reading can find, one message each. */
-function lintFlowchart(body) {
+function lintFlowchart(body, at = (n) => `Component diagram, line ${n}: `) {
   const problems = [];
   for (const [i, raw] of body.split('\n').entries()) {
     const line = raw.trim();
     if (line.startsWith('%%') || line === 'end') continue;
     if (FLOW_END_START.test(line) || FLOW_END_AFTER.test(line)) {
-      problems.push(`Component diagram, line ${i + 1}: "end" is a node id, and mermaid reads a lowercase end as the close of a subgraph. Rename the node, or write its id as End.`);
+      problems.push(`${at(i + 1)}"end" is a node id, and mermaid reads a lowercase end as the close of a subgraph. Rename the node, or write its id as End.`);
     }
   }
   return problems;
