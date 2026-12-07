@@ -80,6 +80,10 @@ For each: what stops it filing the same ticket twice.
 | Ratchet | Files nothing while a ratchet ticket for that check is open, and the path leaves the exception list when its fix merges. |
 | Decompose | The job remembers each ticket as it files it, so a retry continues where it stopped. A local split refuses a job that already filed tracker tickets. A local ticket's child records its `parent` and `ticket`; `create --parent` reports the existing child instead of making a second, and each new job claims its directory first, so two creates never write one id. |
 
+## Install
+
+There are two ways in, and they produce the same project. The installer, `node install.mjs <project>`, copies the skill, the agents and the program into the project and wires up its config, hook, labels and agent skills; it is the only route for GitHub Copilot. The Claude Code plugin (`.claude-plugin/`, with the repository root as both marketplace and plugin) ships only the `factory` skill. Its first `/factory` in a project without the factory runs that same installer from the plugin's folder, then stops for a new session, because agents copied mid-session load only in the next one. From then on everything runs from the project's own copy, and `/software-factory:factory upgrade` re-runs the installer from the plugin.
+
 ## Known gaps
 
 Where this factory does not yet meet the skill's definition. These are the next things to design, with the skill and a grilling session.
