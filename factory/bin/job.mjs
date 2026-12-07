@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
-  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, grillFormatProblems, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, TRANSCRIPT_ID, changedLines, findMark, parseTranscriptUsage, sliceAfterMark, summarizeUsage, usageRecords,
+  finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, grillFormatProblems, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, stalledJobs, TRANSCRIPT_ID, changedLines, findMark, parseTranscriptUsage, sliceAfterMark, summarizeUsage, usageRecords,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingIoTrace, missingProbesBeyond,
   changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput, renderFindings, isBlocking,
   isDependencyManifest, jobOnlyFindings, countsAsRunning, localSplitStatus, nextLocalId, planStarts,
@@ -273,10 +273,11 @@ commands.queue = () => {
     for (const j of running) if (names.some((n) => !existsSync(join(jobDir(j.id), n)))) writeBrief(j);
   }
   const slots = Math.max(0, cfg.concurrency - running.length);
+  const stalled = stalledJobs(jobs);
   say(JSON.stringify({
     concurrency: cfg.concurrency,
     freeSlots: slots,
-    running: running.map((j) => ({ id: j.id, stage: j.stage, round: j.round, next: nextHint(j) })),
+    running: running.map((j) => ({ id: j.id, stage: j.stage, round: j.round, next: nextHint(j), stalled: Object.hasOwn(stalled, j.id) })),
     toLearn: jobs.filter((j) => j.learn === 'pending').map((j) => ({ id: j.id, mistakes: j.mistakes.length, next: nextHint(j) })),
     needsHuman: active.filter((j) => j.stage === 'needs-human').map((j) => ({ id: j.id, title: j.title, reason: j.blockedReason })),
     pendingIssues: pending,
@@ -1327,7 +1328,12 @@ commands.list = ({ flags }) => {
   const jobs = listJobs();
   if (flags.json) return say(JSON.stringify(jobs, null, 2));
   if (!jobs.length) return say('No jobs yet.');
-  for (const j of jobs) say(`${j.stage.padEnd(12)} ${j.id.padEnd(44)} risk=${(j.risk || '?').padEnd(6)} round=${j.round}${j.stage === 'needs-human' ? `  <- ${j.blockedReason}` : ''}`);
+  const stalled = stalledJobs(jobs);
+  for (const j of jobs) {
+    const line = `${j.stage.padEnd(12)} ${j.id.padEnd(44)} risk=${(j.risk || '?').padEnd(6)} round=${j.round}${j.stage === 'needs-human' ? `  <- ${j.blockedReason}` : ''}`;
+    const mark = Object.hasOwn(stalled, j.id) ? stalled[j.id] : null;
+    say(mark ? `${line}  stalled? ${formatDuration(mark.inStageMs)} in ${mark.stage}, typical ${formatDuration(mark.typicalMs)}` : line);
+  }
 };
 
 commands.stats = () => {

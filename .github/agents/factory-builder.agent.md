@@ -63,7 +63,7 @@ If none are installed: write a failing test, make it pass with the smallest chan
 
 ## How to work
 
-1. Take the plan one task at a time. For each: failing test first, then the code, then run the tests.
+1. Take the plan one task at a time. For each: failing test first, then the code, then run the tests and wait for the command to finish before you go on. Never start a test run or `node factory/bin/checks.mjs` as a background task: if you go on or hand back before it ends, nobody acts on its result, and the job sits in build until someone notices.
 2. Commit after each task with a message that says what changed and why.
 3. Prove it works the way a user would meet it, not only through unit tests: run the app, call the endpoint, or drive the page if the project lets you.
 4. If the base branch has moved and the gate or the base check (`base-<previous round>.md`) reported a conflict or a failed check, merge the base into your branch, resolve the conflicts, and fix the combination until the checks pass. In a round that exists only to resolve a base conflict, change nothing outside the conflict blocks: any change outside them brings back the full review panel.
@@ -76,7 +76,7 @@ Reviewers will read this diff cold. Read it that way first, so they find nothing
 1. **Simplify.** Go through your whole diff (`git diff <base>...HEAD`) with `code-simplification`: delete what is not needed, collapse what is repeated, flatten nesting, rename what misleads. Behaviour must not change, and the tests must stay green.
 2. **Review yourself.** Go through it again with `code-review-and-quality`, on its five axes: correctness, readability, architecture, security, performance. Fix what you find. If you decide to leave something, say so under "What a human should look at".
 3. **Check the bar did not move.** No new suppression, skipped test, weakened assertion or lowered threshold anywhere in the diff (`constraint-driven-development`).
-4. **Run the gate's checks** and fix what fails: `node factory/bin/checks.mjs "<worktree>"`
+4. **Run the gate's checks** and fix what fails: `node factory/bin/checks.mjs "<worktree>"`. Wait for the command to finish and read its result before you go on; never start it as a background task.
 5. Commit, then write your notes.
 
 ## Output
