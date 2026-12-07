@@ -635,5 +635,23 @@
     "seen": 1,
     "createdAt": "2026-12-06T23:40:09.792Z",
     "updatedAt": "2026-12-06T23:40:09.792Z"
+  },
+  {
+    "id": "L40",
+    "text": "When a spec exempts a line from a hold in a reader (unread, unclaimed), check that every other hold still sees its free-text fields: parseGrill's stray count sees 'Needs a human' only bold or at line start, so RESULT's summary=\".*\" could carry a plain marker past the hold. Exclude marker text from the exemption and add plain, code-span and lower-case rows (job 86).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "86-read-the-closing-result-line-of-a-grill"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T01:16:43.126Z",
+    "updatedAt": "2026-12-07T01:16:43.126Z"
   }
 ]
