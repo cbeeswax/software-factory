@@ -2618,7 +2618,7 @@ function grillOutline(lines) {
  * grill-<n>.md read as the items the factory may answer. Never throws. Whatever it cannot read gives
  * fewer items, a `stray` marker, `unclaimed` lines (anything in the two sections that is not an item or a
  * bare "None."), a section count other than one, an `unread` heading with content under it, or
- * `unclosedFence`, and each of those keeps the job for a human.
+ * `unclosedFence`, and each of those is a format problem (grillFormatProblems).
  */
 export function parseGrill(text) {
   const lines = fenced(String(text ?? '').normalize('NFKC').replace(INVISIBLE, ''), true);
