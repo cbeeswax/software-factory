@@ -1,0 +1,86 @@
+// Pins the Claude Code plugin packaging: the two manifests in .claude-plugin/, what they expose, the skill's
+// bootstrap and the README's install lines. Reads the real repository files; needs no `claude` CLI.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join, relative, resolve, isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repo = fileURLToPath(new URL('..', import.meta.url));
+const read = (path) => readFileSync(join(repo, path), 'utf8');
+const readJson = (path) => JSON.parse(read(path));
+const plugin = readJson('.claude-plugin/plugin.json');
+const marketplace = readJson('.claude-plugin/marketplace.json');
+const skill = read('.claude/skills/factory/SKILL.md');
+// Written as a plain string: a template literal would read it as an interpolation.
+const PLUGIN_ROOT = '${CLAUDE_PLUGIN_ROOT}';
+const BOOTSTRAP = 'node "' + PLUGIN_ROOT + '/install.mjs" "<root>"';
+
+test('plugin.json has exactly the agreed keys and values, and no component keys', () => {
+  assert.deepEqual(Object.keys(plugin), ['name', 'description', 'author', 'homepage', 'repository', 'license', 'keywords', 'skills']);
+  assert.deepEqual(plugin, {
+    name: 'software-factory',
+    description: readJson('package.json').description,
+    author: { name: 'cbeeswax' },
+    homepage: 'https://github.com/cbeeswax/software-factory',
+    repository: 'https://github.com/cbeeswax/software-factory',
+    license: 'Unlicense',
+    keywords: ['software-factory', 'agents', 'code-review', 'github-issues'],
+    skills: ['./.claude/skills/factory'],
+  });
+  for (const key of ['agents', 'hooks', 'commands', 'mcpServers', 'lspServers', 'outputStyles', 'version']) {
+    assert.equal(Object.hasOwn(plugin, key), false, `plugin.json must not have "${key}"`);
+  }
+});
+
+test('marketplace.json lists the one plugin at the repository root', () => {
+  assert.deepEqual(Object.keys(marketplace), ['name', 'description', 'owner', 'plugins']);
+  assert.equal(marketplace.name, 'software-factory');
+  assert.equal(marketplace.owner.name, 'cbeeswax');
+  assert.equal(marketplace.plugins.length, 1);
+  assert.deepEqual(Object.keys(marketplace.plugins[0]), ['name', 'source']);
+  assert.equal(marketplace.plugins[0].source, './');
+  assert.equal(marketplace.plugins[0].name, plugin.name);
+});
+
+test('the skills path holds SKILL.md, and the root holds no default plugin component location', () => {
+  const dir = resolve(repo, plugin.skills[0]);
+  const rel = relative(repo, dir);
+  assert.ok(rel && !rel.startsWith('..') && !isAbsolute(rel), `${plugin.skills[0]} must resolve inside the repository`);
+  assert.ok(statSync(dir).isDirectory());
+  assert.ok(existsSync(join(dir, 'SKILL.md')));
+  for (const name of ['skills', 'agents', 'commands', 'hooks', 'bin', 'output-styles', 'workflows', 'themes', 'monitors', '.mcp.json', '.lsp.json']) {
+    assert.equal(existsSync(join(repo, name)), false, `the repository root must not hold ${name}: Claude Code would load it from the plugin`);
+  }
+});
+
+test('SKILL.md names the plugin root once, in the installer command', () => {
+  assert.equal(skill.split(PLUGIN_ROOT).length - 1, 1);
+  assert.ok(skill.includes(BOOTSTRAP), `SKILL.md must contain ${BOOTSTRAP}`);
+});
+
+test('SKILL.md checks the factory is installed before the skills step', () => {
+  const installed = skill.search(/^## Is the factory installed here\?\r?$/m);
+  const skills = skill.search(/^## Before the first job: skills\r?$/m);
+  assert.ok(installed >= 0, 'the section "Is the factory installed here?" is missing');
+  assert.ok(skills > installed, 'it must come before "Before the first job: skills"');
+});
+
+test('SKILL.md has an upgrade command row', () => {
+  assert.match(skill, /^\| `upgrade` \|/m);
+});
+
+test('README gives the plugin install lines built from the manifest names, and the upgrade command', () => {
+  const readme = read('README.md');
+  for (const line of [
+    `/plugin marketplace add cbeeswax/${marketplace.name}`,
+    `/plugin install ${plugin.name}@${marketplace.name}`,
+    `/${plugin.name}:factory upgrade`,
+  ]) {
+    assert.ok(readme.includes(line), `README.md must contain ${line}`);
+  }
+});
+
+test('CLAUDE.md and AGENTS.md are identical', () => {
+  assert.equal(read('CLAUDE.md'), read('AGENTS.md'));
+});

@@ -1,0 +1,10 @@
+{
+  "name": "software-factory",
+  "description": "An agentic software factory for Claude Code: GitHub issues in, reviewed pull requests out.",
+  "author": { "name": "cbeeswax" },
+  "homepage": "https://github.com/cbeeswax/software-factory",
+  "repository": "https://github.com/cbeeswax/software-factory",
+  "license": "Unlicense",
+  "keywords": ["software-factory", "agents", "code-review", "github-issues"],
+  "skills": ["./.claude/skills/factory"]
+}
