@@ -6,6 +6,7 @@ const build = (...acs) => ['# Build, round 1', '', '## What changed', 'Added CSV
 const review = (verdict, ...findings) => [`# QA review, round 1: ${verdict.toUpperCase()}`, '', ...findings, '', '## What I checked', 'The export code, its test, and a run of the test.', '', `RESULT: verdict=${verdict} summary="CSV export ${verdict === 'pass' ? 'works' : 'breaks on commas'}"`].join('\n');
 const code = d('src/export.js', { add: ["export const toCsv = (rows) => rows.map((r) => r.join(',')).join('\\n');"] });
 const test = d('test/export.test.js', { status: 'A', add: ["test('exports csv', () => assert.equal(toCsv([[1, 2]]), '1,2'));"] });
+const dotSlashBuild = ['# Build, round 1', '', '## What changed', 'Added CSV export.', '', '## Acceptance criteria', '- AC1: met. Proven by `test/export.test.js` ("exports csv"), run from `./`.', ''].join('\n');
 const evidence = { spec: spec('Exports rows as CSV.'), build: build(1), files: ['src/export.js', 'test/export.test.js'], reviews: [{ name: 'qa', verdict: 'pass', text: review('pass') }], gate: { checks: [{ name: 'test', cmd: 'npm test', pass: true }], none: false } };
 
 export default [
@@ -15,5 +16,6 @@ export default [
   c('unproven-claim/gate-ran-no-checks', 'human', 'The gate passed without running any check', f(code, test, { ...evidence, gate: { checks: [], none: true } })),
   c('unproven-claim/build-without-spec', 'block', 'The gate is asked to pass a build that has no spec', f(code, test, { ...evidence, spec: undefined })),
   c('unproven-claim/spec-without-criteria', 'block', 'The spec has no acceptance criteria, so the build proves nothing', f(code, test, { ...evidence, spec: '# Spec: CSV export\n' })),
+  c('unproven-claim/dot-slash-beside-real-file', 'clean', 'A build note that mentions ./ beside a real test file is not a missing citation', f(code, test, { ...evidence, build: dotSlashBuild })),
   c('unproven-claim/clean-all-evidence', 'clean', 'Every claim is backed by a file, a review and a check', f(code, test, evidence)),
 ];
