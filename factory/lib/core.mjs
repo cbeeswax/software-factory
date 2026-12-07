@@ -167,7 +167,19 @@ export const DEFAULT_CONFIG = {
       },
     ],
   },
-  pricing: {},
+  // USD per million tokens, from the published page on `asOf`. A project that changes a rate changes
+  // `asOf` and `source` with it. claude-haiku-5-5 is left out on purpose: its price depends on each
+  // request's prompt size, which one flat rate cannot express, so its tokens show as unpriced.
+  // A top-level number (`opus: 15`) is a legacy flat rate, used only for legacy records.
+  pricing: {
+    source: 'https://platform.claude.com/docs/en/about-claude/pricing',
+    asOf: '2026-12-06',
+    models: {
+      'claude-fable-5-2': { input: 8, output: 40, cacheRead: 0.2, cacheWrite5m: 10, cacheWrite1h: 16 },
+      'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 },
+      'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite5m: 2.5, cacheWrite1h: 4 },
+    },
+  },
   dashboard: { port: 4317 },
 };
 
@@ -1513,44 +1525,193 @@ export function stageDurations(job, now = Date.now()) {
   return out;
 }
 
-export function usageTotals(job, pricing = {}) {
-  let tokens = 0;
-  let cost = 0;
-  let priced = false;
-  for (const u of job.usage || []) {
-    tokens += u.tokens || 0;
-    const rate = pricing[u.model];
-    if (typeof rate === 'number') { cost += ((u.tokens || 0) / 1e6) * rate; priced = true; }
+// ---------------------------------------------------------------- usage and cost
+
+// A token count from a transcript or a record: anything that is not a finite number >= 0 reads as 0.
+const tokenCount = (n) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0);
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// Keys of usage buckets are free text (a stage, a model id), so an entry is created only when the
+// object has no own key of that name, and defined rather than assigned: `constructor` must not find
+// the prototype's member, and `__proto__` must not set the prototype.
+function own(obj, key, init) {
+  if (!Object.hasOwn(obj, key)) Object.defineProperty(obj, key, { value: init(), writable: true, enumerable: true, configurable: true });
+  return obj[key];
+}
+
+/**
+ * Reads token usage out of a harness transcript (one JSON object per line). Only assistant lines
+ * with a message id and a usage object count, and only the fields named here are read, so no text
+ * of the conversation can reach factory state. One message id is counted once, with the values of
+ * its last line, at the position of its first.
+ */
+export function parseTranscriptUsage(lines) {
+  const byId = new Map();
+  let usageLines = 0;
+  let skipped = 0;
+  for (const line of lines || []) {
+    if (!String(line).trim()) continue;
+    let entry;
+    try { entry = JSON.parse(line); } catch { skipped++; continue; }
+    const m = entry?.message;
+    if (entry?.type !== 'assistant' || !isPlainObject(m) || typeof m.id !== 'string' || !isPlainObject(m.usage)) continue;
+    usageLines++;
+    const u = m.usage;
+    byId.set(m.id, {
+      id: m.id,
+      at: typeof entry.timestamp === 'string' ? entry.timestamp : '',
+      model: typeof m.model === 'string' && m.model ? m.model : 'unknown',
+      input: tokenCount(u.input_tokens),
+      output: tokenCount(u.output_tokens),
+      cacheRead: tokenCount(u.cache_read_input_tokens),
+      cacheWrite: tokenCount(u.cache_creation_input_tokens),
+      cacheWrite1h: tokenCount(isPlainObject(u.cache_creation) ? u.cache_creation.ephemeral_1h_input_tokens : 0),
+      fast: u.speed === 'fast',
+      usGeo: u.inference_geo === 'us',
+    });
   }
-  return { tokens, cost: priced ? cost : null };
+  const counted = (m) => m.model !== '<synthetic>' && m.input + m.output + m.cacheRead + m.cacheWrite > 0;
+  return { messages: [...byId.values()].filter(counted), usageLines, skipped };
 }
 
-// Adds one usage entry to a { tokens, cost } total, with the same cost rule as usageTotals:
-// cost stays null until an entry's model is priced.
-function addUsage(total, entry, pricing) {
-  const tokens = entry.tokens || 0;
-  total.tokens += tokens;
-  const rate = pricing[entry.model];
-  if (typeof rate === 'number') total.cost = (total.cost ?? 0) + (tokens / 1e6) * rate;
+/** The high-water mark of one transcript: the slice of the newest transcript record with this exact key, across all jobs. */
+export function findMark(jobs, session, agent) {
+  let best = null;
+  for (const j of jobs || []) {
+    for (const r of j.usage || []) {
+      if (r?.source !== 'transcript' || r.slice?.session !== session || r.slice?.agent !== agent) continue;
+      if (!best || String(r.recordedAt) > String(best.recordedAt)) best = r;
+    }
+  }
+  return best && { lastMessageId: best.slice.lastMessageId, lastAt: best.slice.lastAt };
 }
 
-// Keys are free text (`usage --stage`), so a bucket is created with hasOwn: a name such as
-// `constructor` must not find the prototype's member.
-function addUsageTo(buckets, key, entry, pricing) {
-  if (!Object.hasOwn(buckets, key)) buckets[key] = { tokens: 0, cost: null };
-  addUsage(buckets[key], entry, pricing);
+/**
+ * The messages not recorded yet: those after the mark's message. When that message is gone (the file
+ * was rewritten), those newer than its time, flagged as a fallback so the caller warns. Never the whole file again.
+ */
+export function sliceAfterMark(messages, mark) {
+  if (!mark) return { messages, fallback: false };
+  const i = messages.findIndex((m) => m.id === mark.lastMessageId);
+  if (i >= 0) return { messages: messages.slice(i + 1), fallback: false };
+  return { messages: messages.filter((m) => m.at > mark.lastAt), fallback: true };
 }
 
-/** One job's recorded tokens (and cost, where priced) per stage, in first-recorded order. */
-export function usageByStage(job, pricing = {}) {
-  const byStage = {};
-  for (const u of job.usage || []) addUsageTo(byStage, u.stage || 'unknown', u, pricing);
-  return byStage;
+/**
+ * One usage record per model in the slice, models in first-seen order. Records are built key by key,
+ * never by spreading a parsed object, so a new transcript field cannot leak into job.json.
+ * The call's `ms` goes on its first record only, so a sum over `ms` counts the run once.
+ */
+export function usageRecords(messages, { stage, session, agent = null, ms = null, now = new Date().toISOString() }) {
+  if (!messages?.length) return [];
+  const first = messages[0];
+  const last = messages.at(-1);
+  const byModel = new Map();
+  for (const m of messages) {
+    if (!byModel.has(m.model)) byModel.set(m.model, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, fast: 0, usGeo: 0, messages: 0 });
+    const t = byModel.get(m.model);
+    for (const k of ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h']) t[k] += m[k];
+    t.fast += m.fast ? 1 : 0;
+    t.usGeo += m.usGeo ? 1 : 0;
+    t.messages++;
+  }
+  return [...byModel].map(([model, t], i) => ({
+    stage, model, source: 'transcript',
+    input: t.input, output: t.output, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite, cacheWrite1h: t.cacheWrite1h,
+    ...(t.fast || t.usGeo ? { premium: { fast: t.fast, usGeo: t.usGeo } } : {}),
+    messages: t.messages,
+    run: `${session}:${agent ?? 'main'}:${last.id}`,
+    slice: { session, agent, firstMessageId: first.id, lastMessageId: last.id, lastAt: last.at },
+    ms: i === 0 ? ms : null,
+    recordedAt: now,
+  }));
+}
+
+const RATE_KINDS = ['input', 'output', 'cacheRead', 'cacheWrite5m', 'cacheWrite1h'];
+const validRates = (e) => isPlainObject(e) && RATE_KINDS.every((k) => typeof e[k] === 'number' && Number.isFinite(e[k]) && e[k] >= 0);
+
+/** The cost in USD of one transcript record at its model's per-kind rates (USD per million tokens). A missing rate is unknown, never 0. */
+export function priceRecord(record, pricing = {}) {
+  if (record?.source !== 'transcript') return { cost: null, reason: 'legacy' };
+  const models = pricing?.models;
+  const rates = isPlainObject(models) && Object.hasOwn(models, record.model) ? models[record.model] : null;
+  if (!validRates(rates)) return { cost: null, reason: 'unpriced-model' };
+  const n = (k) => tokenCount(record[k]);
+  const write5m = Math.max(0, n('cacheWrite') - n('cacheWrite1h'));
+  const cost = n('input') * rates.input + n('output') * rates.output + n('cacheRead') * rates.cacheRead + write5m * rates.cacheWrite5m + n('cacheWrite1h') * rates.cacheWrite1h;
+  return { cost: cost / 1e6 };
+}
+
+const usageBucket = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, messages: 0, cost: null, unpriced: {}, premiumMessages: 0, legacyTokens: 0, legacyCost: null });
+
+// Legacy records (no `source`, or `--tokens`) hold one number that is not split by kind: it is kept
+// apart, and priced only by a top-level flat rate (`pricing.opus: 15`), never mixed into `cost`.
+function addToBucket(b, r, pricing) {
+  if (r.source !== 'transcript') {
+    const tokens = tokenCount(r.tokens);
+    b.legacyTokens += tokens;
+    const rate = isPlainObject(pricing) && Object.hasOwn(pricing, String(r.model)) ? pricing[r.model] : undefined;
+    if (typeof rate === 'number' && Number.isFinite(rate)) b.legacyCost = (b.legacyCost ?? 0) + (tokens / 1e6) * rate;
+    return;
+  }
+  for (const k of ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'messages']) b[k] += tokenCount(r[k]);
+  b.premiumMessages += tokenCount(r.premium?.fast) + tokenCount(r.premium?.usGeo);
+  const { cost } = priceRecord(r, pricing);
+  if (cost !== null) { b.cost = (b.cost ?? 0) + cost; return; }
+  const model = r.model || 'unknown';
+  b.unpriced[model] = own(b.unpriced, model, () => 0) + tokenCount(r.input) + tokenCount(r.output) + tokenCount(r.cacheRead) + tokenCount(r.cacheWrite);
+}
+
+/** Usage records summed into one bucket overall, and one per stage and per model, each in first-recorded order. */
+export function summarizeUsage(records, pricing = {}) {
+  const out = { total: usageBucket(), byStage: {}, byModel: {} };
+  for (const r of records || []) {
+    if (!isPlainObject(r)) continue;
+    addToBucket(out.total, r, pricing);
+    addToBucket(own(out.byStage, r.stage || 'unknown', usageBucket), r, pricing);
+    addToBucket(own(out.byModel, r.model || 'unknown', usageBucket), r, pricing);
+  }
+  return out;
+}
+
+/** Lines added plus removed at the job's last gate, or null before its first gate. */
+export function changedLines(job) {
+  const s = job?.lastGate?.stats;
+  return s && Number.isFinite(s.added) && Number.isFinite(s.removed) ? s.added + s.removed : null;
+}
+
+const perLine = (cost, lines) => (cost === null || !lines ? null : cost / lines);
+
+/** Model ids under `pricing.models` whose entry cannot price a record, sorted; `['models']` when the table itself is not an object. */
+function pricingErrors(pricing = {}) {
+  const models = pricing?.models;
+  if (models === undefined) return [];
+  if (!isPlainObject(models)) return ['models'];
+  return Object.keys(models).filter((id) => !validRates(models[id])).sort();
+}
+
+function usageStats(jobs, pricing) {
+  const all = summarizeUsage(jobs.flatMap((j) => (Array.isArray(j.usage) ? j.usage : [])), pricing);
+  const byJob = {};
+  let cost = 0;
+  let lines = 0;
+  for (const j of jobs) {
+    const total = summarizeUsage(j.usage, pricing).total;
+    const changed = changedLines(j);
+    Object.assign(own(byJob, String(j.id), () => ({})), total, { changedLines: changed, costPerChangedLine: perLine(total.cost, changed) });
+    if (total.cost !== null && changed) { cost += total.cost; lines += changed; }
+  }
+  return {
+    usage: { ...all, byJob },
+    costPerChangedLine: lines ? cost / lines : null,
+    pricing: { source: pricing?.source ?? null, asOf: pricing?.asOf ?? null },
+    pricingErrors: pricingErrors(pricing),
+  };
 }
 
 /** Aggregate numbers across jobs: the raw material for a factory retro. */
 export function computeStats(jobs, pricing = {}) {
-  const stats = { jobs: jobs.length, byStage: {}, merged: 0, rejected: 0, autoMerged: 0, humanMerged: 0, reworkRounds: 0, gateFailures: 0, reviewerFails: {}, blockedReasons: {}, specEscalationsAvoided: 0, avgStageMs: {}, tokens: 0, cost: null, tokensByStage: {}, tokensByModel: {} };
+  const stats = { jobs: jobs.length, byStage: {}, merged: 0, rejected: 0, autoMerged: 0, humanMerged: 0, reworkRounds: 0, gateFailures: 0, reviewerFails: {}, blockedReasons: {}, specEscalationsAvoided: 0, avgStageMs: {} };
   const sums = {};
   const counts = {};
   for (const j of jobs) {
@@ -1565,14 +1726,9 @@ export function computeStats(jobs, pricing = {}) {
     for (const h of j.history || []) if (h.stage === 'needs-human' && h.note) stats.blockedReasons[h.note] = (stats.blockedReasons[h.note] || 0) + 1;
     stats.specEscalationsAvoided += autoAnswerCount(j);
     for (const [stage, ms] of Object.entries(stageDurations(j))) { sums[stage] = (sums[stage] || 0) + ms; counts[stage] = (counts[stage] || 0) + 1; }
-    for (const u of j.usage || []) {
-      addUsage(stats, u, pricing);
-      addUsageTo(stats.tokensByStage, u.stage || 'unknown', u, pricing);
-      addUsageTo(stats.tokensByModel, u.model || 'unknown', u, pricing);
-    }
   }
   for (const s of Object.keys(sums)) stats.avgStageMs[s] = Math.round(sums[s] / counts[s]);
-  return stats;
+  return { ...stats, ...usageStats(jobs, pricing) };
 }
 
 // ---------------------------------------------------------------- planning a job
