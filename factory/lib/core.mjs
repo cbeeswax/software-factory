@@ -1867,6 +1867,8 @@ const DIAGRAM_CLASSES = {
   unchanged: 'fill:#eaeef2,stroke:#8c959f,color:#24292f',
 };
 const DIAGRAM_LEGEND = '**Legend:** green = newly added, amber = changed, grey = not changed.';
+// GitHub measures HTML labels before its font loads and clips them; SVG labels are measured as drawn.
+const FLOWCHART_INIT = '%%{init: {"flowchart": {"htmlLabels": false}}}%%';
 
 function sectionBody(text, heading) {
   const start = text.indexOf(heading);
@@ -1877,6 +1879,49 @@ function sectionBody(text, heading) {
 }
 
 const mermaidBlocks = (body) => [...body.matchAll(/```mermaid\n([\s\S]*?)```/g)].map((m) => m[1]);
+
+// Longest first, so the first one found at a position is the longest arrow there.
+const SEQUENCE_ARROWS = ['<<-->>', '<<->>', '-->>', '->>', '-->', '--x', '--)', '->', '-x', '-)'];
+const SEQUENCE_KEYWORDS = new Set('participant actor Note note loop alt else opt par and end rect critical option break box activate deactivate autonumber create destroy title link links'.split(' '));
+
+/** The participant names on either side of the first arrow in a message's head, or null when it has none. */
+function sequenceEnds(head) {
+  for (let i = 0; i < head.length; i++) {
+    const arrow = SEQUENCE_ARROWS.find((a) => head.startsWith(a, i));
+    if (!arrow) continue;
+    const end = i + arrow.length + (/[+-]/.test(head.charAt(i + arrow.length)) ? 1 : 0);
+    return [head.slice(0, i).trim(), head.slice(end).trim()];
+  }
+  return null;
+}
+
+/**
+ * The parse errors GitHub's mermaid renderer is known to hit in a sequence diagram, one message each.
+ * Lines count from the first line inside the fence, as GitHub's "Parse error on line N" does. A line it cannot read passes.
+ */
+function lintSequence(body) {
+  const problems = [];
+  for (const [i, raw] of body.split('\n').entries()) {
+    const line = raw.trim();
+    const colon = line.indexOf(':');
+    if (colon < 0 || line.startsWith('%%') || SEQUENCE_KEYWORDS.has(line.split(/\s/, 1)[0])) continue;
+    const at = `Sequence diagram, line ${i + 1}: `;
+    const head = line.slice(0, colon);
+    const ends = sequenceEnds(head);
+    if (!ends) {
+      if (head.includes('>')) problems.push(`${at}"${head.trim()}" has no arrow mermaid knows. Use one of ->>, -->>, ->, -->.`);
+      continue;
+    }
+    for (const name of ends) {
+      const part = ['--', '<', '>', ';'].find((s) => name.includes(s)) ?? (name.endsWith('-') ? '-' : null);
+      if (!part) continue;
+      const id = name.split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join('') || 'Participant';
+      const reads = part === ';' ? '";" as the end of a statement' : `"${part}" as part of an arrow`;
+      problems.push(`${at}"${name}" is a participant name in a message, and mermaid reads ${reads}. Declare it once as "participant ${id} as ${name}" and use ${id} in messages.`);
+    }
+  }
+  return problems;
+}
 
 /** What is wrong with a pull request description, as a list the builder can fix. Empty means valid. */
 export function validatePrDescription(text) {
@@ -1903,12 +1948,19 @@ export function validatePrDescription(text) {
   const seq = mermaidBlocks(sectionBody(t, '## Sequence diagram'))[0];
   if (!seq) problems.push('"## Sequence diagram" needs a mermaid code block.');
   else if (!/^\s*sequenceDiagram\b/m.test(seq)) problems.push('The sequence diagram must be a mermaid sequenceDiagram.');
+  else problems.push(...lintSequence(seq));
   return problems;
 }
 
-/** Gives every component diagram the same colours and legend, whatever the builder wrote. */
+/**
+ * Gives every component diagram the same colours and legend, whatever the builder wrote,
+ * and puts FLOWCHART_INIT on top of every flowchart that has no config of its own.
+ */
 export function finishPrDescription(text) {
-  const t = String(text || '').replace(/\r\n/g, '\n').trim();
+  return withFlowchartInit(colourComponentDiagram(String(text || '').replace(/\r\n/g, '\n').trim()));
+}
+
+function colourComponentDiagram(t) {
   const start = t.indexOf('## Component diagram');
   const end = t.indexOf('## Sequence diagram');
   if (start < 0 || end < start) return t;
@@ -1921,6 +1973,17 @@ export function finishPrDescription(text) {
     .replace(new RegExp(`(\\n\\n${DIAGRAM_LEGEND.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})+`, 'g'), `\n\n${DIAGRAM_LEGEND}`);
   return `${t.slice(0, start)}${section.trimEnd()}\n\n${t.slice(end)}`;
 }
+
+// A block's kind is its first line that is not blank or a %% line, so frontmatter (---) is never taken for a flowchart.
+// A builder's own %%{init wins over ours: mermaid takes one config.
+const withFlowchartInit = (text) => text.replace(/```mermaid\n([\s\S]*?)```/g, (block, body) => {
+  const lines = body.split('\n');
+  const trimmed = lines.map((l) => l.trim());
+  const kind = trimmed.find((l) => l && !l.startsWith('%%')) ?? '';
+  if (!/^(flowchart|graph)\b/.test(kind)) return block;
+  if (!trimmed.includes(FLOWCHART_INIT) && trimmed.some((l) => l.startsWith('%%{init'))) return block;
+  return `\`\`\`mermaid\n${[FLOWCHART_INIT, ...lines.filter((_, i) => trimmed[i] !== FLOWCHART_INIT)].join('\n')}\`\`\``;
+});
 
 // ---------------------------------------------------------------- evidence: build notes and reviews
 
