@@ -520,6 +520,40 @@ function makeHost(r) {
   return { origin, host, log: () => readFileSync(`${file}.log`, 'utf8'), tip: (id) => r.g('ls-remote', origin, r.state(id).branch).split('\t')[0] };
 }
 
+test('host: every issue comment has the local roots blanked, and local state keeps the raw text (#92)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  const forms = (p) => [p, p.replaceAll('\\', '/'), p.replaceAll('/', '\\')].map((f) => f.toLowerCase());
+  const postedComment = (before) => {
+    const lines = h.log().slice(before).split('\n').filter((l) => l.startsWith('issue comment 7 --body '));
+    assert.equal(lines.length, 1);
+    return lines[0];
+  };
+  try {
+    const id = toBuild(r, 7);
+    const { worktree } = r.state(id);
+    const win = ['C:', 'Users', 'Ann'].join('\\');
+    Object.assign(r.env, { HOME: win, USERPROFILE: win });
+    const reason = [r.root, r.root.replaceAll('\\', '/'), r.root.replaceAll('/', '\\'), r.root.toUpperCase(), `${worktree}/a.txt`,
+      `${win}\\b.txt`, `${win.replaceAll('\\', '/').toUpperCase()}/b.txt`, `${tmpdir()}/c.txt`].join(' ');
+    let before = h.log().length;
+    assert.equal(r.job('block', id, '--reason', reason).code, 0);
+    const blocked = postedComment(before);
+    assert.ok(blocked.includes(`**Factory** (job \`${id}\`): needs a human.`));
+    assert.ok(blocked.includes('<root>'));
+    for (const needle of [r.root, worktree, win, tmpdir()].flatMap(forms)) assert.ok(!blocked.toLowerCase().includes(needle), needle);
+    assert.equal(r.state(id).blockedReason, reason, 'local state keeps the raw reason');
+    assert.equal(r.state(id).history.at(-1).note, reason);
+
+    Object.assign(r.env, { HOME: '/home/ann', USERPROFILE: '/home/ann' });
+    before = h.log().length;
+    assert.equal(r.job('reject', id, '--reason', `${r.root}/z /home/ann/z`).code, 0);
+    const rejected = postedComment(before);
+    assert.ok(rejected.includes('rejected. <root>/z <root>/z'), rejected);
+    for (const needle of [r.root, '/home/ann'].flatMap(forms)) assert.ok(!rejected.toLowerCase().includes(needle), needle);
+  } finally { r.cleanup(); }
+});
+
 test('host: the merge is pinned to the reviewed commit, a refusal waits, and a stale view still merges with the pin (#30, #37)', () => {
   const r = makeRepo();
   const h = makeHost(r);
@@ -1706,6 +1740,54 @@ test('memory: mistakes are recorded, a lesson is learned, and the next job is br
     assert.match(r.job('lesson', 'seen', 'L1').out, /gone wrong 3 times\. Advice is not working/);
     assert.equal(JSON.parse(r.job('stats').out).lessonsToPromote[0].id, 'L1');
     assert.match(readFileSync(join(r.root, 'factory', 'LESSONS.md'), 'utf8'), /Keeps happening: turn these into checks/);
+  } finally { r.cleanup(); }
+});
+
+test('memory: lesson edit rewords or retags a lesson and keeps its seen count and jobs (#92)', () => {
+  const r = makeRepo();
+  const memory = () => ['memory/lessons.json', 'LESSONS.md'].map((f) => readFileSync(join(r.root, 'factory', f), 'utf8'));
+  const lesson = () => JSON.parse(memory()[0])[0];
+  try {
+    const first = toBuild(r, 'First job');
+    const oldText = 'Dates are formatted with formatDate in src/lib/format.js; do not add another formatter.';
+    const newText = 'Format every date with formatDate from src/lib/format.js and never write a second formatter.';
+    assert.equal(r.job('lesson', 'add', '--job', first, '--agents', 'builder', '--text', oldText).code, 0);
+    assert.equal(r.job('lesson', 'seen', 'L1').code, 0);
+
+    const edited = r.job('lesson', 'edit', 'L1', '--text', newText);
+    assert.equal(edited.code, 0);
+    assert.match(edited.out, /^Edited lesson L1 \(seen=2 kept\)\.$/m);
+    assert.deepEqual([lesson().text, lesson().seen, lesson().jobs], [newText, 2, [first]]);
+    assert.ok(memory()[1].includes(newText) && !memory()[1].includes(oldText));
+    assert.ok(r.job('lesson', 'list').out.includes(`L1  seen=2  [builder]\n     ${newText}`));
+
+    assert.equal(r.job('lesson', 'edit', 'L1', '--agents', 'spec,grill').code, 0);
+    assert.equal(r.job('lesson', 'edit', 'L1', '--surfaces', 'logic,pii').code, 0);
+    assert.deepEqual([lesson().agents, lesson().surfaces], [['spec', 'grill'], ['logic', 'pii']]);
+    assert.equal(r.job('lesson', 'edit', 'L1', '--surfaces', '').code, 0);
+    assert.deepEqual([lesson().surfaces, lesson().text, lesson().seen], [[], newText, 2]);
+
+    const valid = 'A perfectly valid lesson about something else entirely.';
+    const usage = 'lesson edit <id> [--text "..."] [--agents <csv>] [--types <csv>] [--surfaces <csv>]';
+    const noJob = 'lesson edit does not take --job: an edit is not a sighting (use lesson seen).';
+    const needs = (flag) => `--${flag} needs a value; give "" to clear it.`;
+    const failures = [
+      [['L1', '--text'], '--text needs a value.'],
+      [['L1', '--types'], needs('types')], [['L1', '--agents'], needs('agents')], [['L1', '--surfaces'], needs('surfaces')],
+      [['L1'], 'Nothing to change: give text, agents, types or surfaces.'],
+      [['L99', '--text', valid], 'No lesson L99'],
+      [['L1', '--text', valid, '--job', first], noJob], [['L1', '--text', valid, '--job', 'nosuch'], noJob], [['L1', '--text', valid, '--job'], noJob],
+      [[], usage],
+      [['--job', 'x'], usage], [['L1', '--job', '--types'], noJob], [['L1', '--text', '--types'], '--text needs a value.'], [['L99', '--types'], needs('types')],
+    ];
+    const before = memory();
+    for (const [args, message] of failures) {
+      const out = r.job('lesson', 'edit', ...args);
+      assert.notEqual(out.code, 0, args.join(' '));
+      assert.ok(out.out.includes(message), `${args.join(' ')}: ${out.out}`);
+      assert.deepEqual(memory(), before, `${args.join(' ')} leaves the lesson files alone`);
+    }
+    assert.ok(r.job('lesson').out.includes(`[--job <job>]\n       ${usage}\n       lesson seen <id>`), 'the edit line sits between add and seen');
   } finally { r.cleanup(); }
 });
 
