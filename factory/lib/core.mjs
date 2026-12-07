@@ -2307,6 +2307,7 @@ const FLOW_SHAPES = [
 const FLOW_STRAY = new Set(['(', ')', '[', ']', '{', '}', '|', '"']);
 const FLOW_SKIPPED = new Set(['style', 'classDef', 'class', 'linkStyle', 'click']);
 const FLOW_END_LINE = /^end(?:\s*;)?\s*(?:%%.*)?$/;
+const CLASS_NAME = /[\w-]+/y; // sticky, so a name is read at a position without copying the line
 const MD_OPEN = '"`';
 const MD_CLOSE = '`"';
 const isWordChar = (c) => c !== undefined && /\w/.test(c);
@@ -2392,7 +2393,8 @@ function flowchartSyntax(lines, kindAt, at) {
         if (line.startsWith('%%', j)) break;
         if (line.startsWith('@{', j)) { mode = 'meta'; j += 2; continue; }
         if (line.startsWith(':::', j)) {
-          const name = line.slice(j + 3).match(/^[\w-]+/);
+          CLASS_NAME.lastIndex = j + 3;
+          const name = CLASS_NAME.exec(line);
           if (name) use(name[0], n);
           j += 3 + (name ? name[0].length : 0);
           continue;
@@ -2525,11 +2527,13 @@ export function relativeLinks(text) {
     };
     const reference = referenceTarget(line);
     if (reference !== null) { add(reference); continue; }
+    // Once a <target> finds no closing > before the line ends, none after it can, so it is not read again (linear time).
+    let noAngleClose = line.length;
     for (let from = line.indexOf(']('); from >= 0; from = line.indexOf('](', from)) {
       let j = from + 2;
       while (line[j] === ' ' || line[j] === '\t') j++;
-      const read = readInlineTarget(line, j);
-      if (!read) { from += 2; continue; }
+      const read = line[j] === '<' && j > noAngleClose ? null : readInlineTarget(line, j);
+      if (!read) { noAngleClose = Math.min(noAngleClose, j); from += 2; continue; }
       const [target, end] = read;
       let k = end;
       while (line[k] === ' ' || line[k] === '\t') k++;

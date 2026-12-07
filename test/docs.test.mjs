@@ -14,10 +14,6 @@ for (const rel of docFiles(root)) {
   });
 }
 
-test('docs: README.md is the first file checked', () => {
-  assert.equal(docFiles(root)[0], 'README.md');
-});
-
 /** A throwaway directory holding `files` (path to text), removed after the test. */
 function fixture(t, files) {
   const dir = mkdtempSync(join(tmpdir(), 'docs-check-'));
@@ -30,6 +26,7 @@ function fixture(t, files) {
 }
 
 test('docs: docFiles lists README.md, then the top-level docs/*.md files that are files, sorted', (t) => {
+  assert.equal(docFiles(root)[0], 'README.md', 'this repository');
   const dir = fixture(t, { 'README.md': '', 'docs/b.md': '', 'docs/a.md': '', 'docs/notes.txt': '', 'docs/sub/x.md': '' });
   assert.deepEqual(docFiles(dir), ['README.md', 'docs/a.md', 'docs/b.md']);
   let linked = true;
