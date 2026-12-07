@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, rmdirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
-  AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, blankRoots, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
+  AUTO_ANSWER_NOTE, LESSON_AGENTS, PR_SECTIONS, RISKS, SURFACES, TERMINAL, TYPES, addLesson, afterGrill, afterReviews, blankRoots, editLesson, checkBuildNote, checkReview, checkSpecCriteria, computeStats, decideApproval, decideBaseCheck, formatDuration,
   finishPrDescription, lessonsToPromote, markSeen, parseDependencies, parseGrill, parseTrackerCommand, planJob, sampled, validateTickets, validatePrDescription, renderBrief, renderBriefs, BRIEF_ROLES, renderEvidence, renderLessons, scanDiff, slugify, stageDurations, TRANSCRIPT_ID, changedLines, findMark, parseTranscriptUsage, sliceAfterMark, summarizeUsage, usageRecords,
   decideGateBase, decideHeadPin, decideHostMerge, HOST_NEXT_STEP, jobRules, combineRuleSets, SHA, decidePanel, decideReviewRanges, lastReviewed, reviewRange, renderCheck, roundReviewers, summarizeTestOutput, missingBoundaryProbes, missingIoTrace, missingProbesBeyond,
   changedPaths, decideReroute, renderReroute, charterFiles, charterGlobs, failureSignature, decideGateFailure, renderStall, checkLogNames, renderCheckOutput, renderFindings, isBlocking,
@@ -1354,8 +1354,27 @@ commands.brief = ({ _, flags }) => {
 
 const csv = (v) => (v && v !== true ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : []);
 
+const LESSON_USAGE = `Usage: lesson add --text "<what to do differently>" [--agents ${LESSON_AGENTS.join(',')}] [--types ${TYPES.join(',')}] [--surfaces <csv>] [--job <job>]
+       lesson edit <id> [--text "..."] [--agents <csv>] [--types <csv>] [--surfaces <csv>]
+       lesson seen <id> [--job <job>]   |   lesson remove <id>   |   lesson list`;
+
+/** `lesson edit`: only the flags given change, and --job is refused because an edit is not a sighting. */
+function editLessonCommand(id, flags) {
+  if (!id) fail(LESSON_USAGE);
+  if (Object.hasOwn(flags, 'job')) fail('lesson edit does not take --job: an edit is not a sighting (use lesson seen).');
+  if (flags.text === true) fail('--text needs a value.');
+  for (const key of ['agents', 'types', 'surfaces']) if (flags[key] === true) fail(`--${key} needs a value; give "" to clear it.`);
+  const changes = {};
+  if (Object.hasOwn(flags, 'text')) changes.text = flags.text;
+  for (const key of ['agents', 'types', 'surfaces']) if (Object.hasOwn(flags, key)) changes[key] = csv(flags[key]);
+  const r = editLesson(loadLessons(), id, changes);
+  saveLessons(r.lessons, renderLessons(r.lessons, cfg));
+  say(`Edited lesson ${id} (seen=${r.lesson.seen} kept).`);
+}
+
 commands.lesson = ({ _, flags }) => {
   const [action, id] = _;
+  if (action === 'edit') return editLessonCommand(id, flags);
   let lessons = loadLessons();
   const job = flags.job && flags.job !== true ? loadJob(flags.job).id : undefined;
   if (action === 'list') return say(lessons.length ? lessons.map((l) => `${l.id}  seen=${l.seen}  [${l.agents.join(',')}]${l.types.length ? ` types=${l.types.join(',')}` : ''}${l.surfaces.length ? ` surfaces=${l.surfaces.join(',')}` : ''}\n     ${l.text}`).join('\n') : 'No lessons yet.');
@@ -1377,8 +1396,7 @@ commands.lesson = ({ _, flags }) => {
     saveLessons(lessons, renderLessons(lessons, cfg));
     return say(`Removed lesson ${id}.`);
   }
-  fail(`Usage: lesson add --text "<what to do differently>" [--agents ${LESSON_AGENTS.join(',')}] [--types ${TYPES.join(',')}] [--surfaces <csv>] [--job <job>]
-       lesson seen <id> [--job <job>]   |   lesson remove <id>   |   lesson list`);
+  fail(LESSON_USAGE);
 };
 
 commands.learned = ({ _ }) => {
@@ -1407,7 +1425,7 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   block <job> --reason "..."              Stop and wait for a human
   reject <job> --reason "..."             Drop the job
   usage <job> --stage --transcript <f>    Record an agent run's or the session's spend (--tokens <n> [--model] if no transcript)
-  lesson add|seen|remove|list             The factory's memory of its own mistakes
+  lesson add|seen|edit|remove|list        The factory's memory of its own mistakes
   learned <job>                           The retro for a finished job is done
   pr-preview <job>                        Check pr.md and print the pull request description as it will be posted
   brief <job> [--role <role>]             Print the job's brief, or one stage's (intake, design, spec, grill, builder, reviewers)
