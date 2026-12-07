@@ -139,7 +139,7 @@ Everything is in `factory/factory.config.json`. Every setting with its default a
 
 ## Before you trust it with production
 
-Read [docs/production.md](docs/production.md) before you let the factory near a production codebase: what to leave off at first, what the gate can and cannot catch, why issue text is untrusted, what it costs, where it runs, what has not been exercised yet, and every point where it stops for a human.
+Read [docs/production.md](docs/production.md) before you let the factory near a production codebase: what to leave off at first, what the gate can and cannot catch, why issue text is untrusted, what it costs, where it runs, what has not been exercised yet, and the main points where it stops for a human.
 
 ## Benchmark
 
