@@ -1432,7 +1432,7 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** `text` with each root (longest first; as given, all-`/` and all-`\`; any case) replaced by `<root>`. */
-function blankRoots(text, roots) {
+export function blankRoots(text, roots) {
   const list = (Array.isArray(roots) ? roots : []).filter((r) => typeof r === 'string' && r.length >= 2).sort((a, b) => b.length - a.length);
   let out = text;
   for (const r of list) {

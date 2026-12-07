@@ -9,7 +9,7 @@ import {
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
   CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings, isBlocking, isFlag,
   checkSlopScopes, SCAN_PATTERNS, addedDependencies, isDependencyManifest, BUILTIN_RULES, MAX_SLOP_RULES, compileSlopRules, jobOnlyFindings,
-  STAGES, countsAsRunning, localSplitStatus, nextLocalId, planStarts,
+  STAGES, countsAsRunning, localSplitStatus, nextLocalId, planStarts, blankRoots,
 } from '../factory/lib/core.mjs';
 import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, HOSTILE_TAILS } from './hostile-inputs.mjs';
 
@@ -90,6 +90,30 @@ test('memory: lessons are deduplicated, validated and selected by relevance', ()
   assert.deepEqual(ids({ type: 'feature', surfaces: ['ui'] }).sort(), ['L2', 'L3']);
   assert.deepEqual(ids({ type: 'docs', surfaces: ['docs'] }), ['L3']);
   assert.equal(selectLessons(again.lessons, { type: 'feature', surfaces: ['ui', 'data'] }, 1).length, 1);
+});
+
+test('blankRoots: Windows and POSIX roots in either slash form or case', () => {
+  const cases = [
+    [['C:\\Users\\Ann\\proj'], 'see C:\\Users\\Ann\\proj\\x.txt', 'see <root>\\x.txt'],
+    [['C:\\Users\\Ann\\proj'], 'see C:/Users/Ann/proj/x.txt', 'see <root>/x.txt'],
+    [['C:\\Users\\Ann\\proj'], 'see c:\\users\\ann\\PROJ\\x.txt', 'see <root>\\x.txt'],
+    [['C:\\Users\\Ann\\proj'], 'see C:/USERS/ann/proj/x.txt', 'see <root>/x.txt'],
+    [['/home/ann/proj'], 'see /home/ann/proj/x.txt', 'see <root>/x.txt'],
+    [['/home/ann/proj'], 'see \\home\\ann\\proj\\x.txt', 'see <root>\\x.txt'],
+    [['/home/ann/proj'], 'see /HOME/Ann/proj/x.txt', 'see <root>/x.txt'],
+  ];
+  for (const [roots, input, expected] of cases) {
+    const out = blankRoots(input, roots);
+    assert.equal(out, expected, input);
+    assert.doesNotMatch(out, /ann/i);
+  }
+});
+
+test('blankRoots: nested roots go longest first, and unusable roots are ignored', () => {
+  const roots = ['/home/ann', '/home/ann/proj/.factory/worktrees/9-x', '/home/ann/proj'];
+  assert.equal(blankRoots('a /home/ann/proj/.factory/worktrees/9-x/f b /home/ann/proj/g c /home/ann/h', roots), 'a <root>/f b <root>/g c <root>/h');
+  assert.equal(blankRoots('x /a/b y', [undefined, null, 42, '', '/']), 'x /a/b y');
+  assert.equal(blankRoots('', ['/home/ann']), '');
 });
 
 test('selectLessons: ranks by matched surfaces, then seen, then recency', () => {
