@@ -2928,9 +2928,53 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
     + 'missingProbesBeyond|ruleAnchors|grillOutline|grillItem|grillItems|grillLabels|GRILL_HEADINGS|NONE_LINE|beyondConflict|conflictRegions|hunkInside|parseBoundaryProbes|'
     + 'fullPassingRun|hashFraction|autoAnswerCount|path:factory.config.json|probeTable|readTag|probeCoverage|specAnchors|diffAnchors|anchorHits|codeSpans|'
     + 'tableCells|looksLike|DECLARATION|EXPECTED|grillPaths|probeKey|INVISIBLE|NEW_PROBE|COUNT_NAME|commentedLines|GRILL_TITLE|GRILL_HEADING|CLAIM_HELD|'
-    + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS|lastReviewed|decideReviewRanges|reviewRange|charterFiles|touchedPaths|surfacesFromPaths|decideReroute|surfacePaths|GRILL_RESULT';
+    + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS|lastReviewed|decideReviewRanges|reviewRange|charterFiles|touchedPaths|surfacesFromPaths|decideReroute|surfacePaths|GRILL_RESULT|'
+    + 'specCriteria|noteItems|itemEvidence|sectionLines|sectionBody|fenced|checkReview|validatePrDescription';
   assert.deepEqual(DEFAULT_CONFIG.probes.anchors, list.split('|'));
-  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 82);
+  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 90);
+});
+
+test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', () => {
+  const READERS = ['specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription'];
+  const anchors = DEFAULT_CONFIG.probes.anchors;
+  const OLD = anchors.filter((a) => !READERS.includes(a));
+  assert.deepEqual(anchors, [...OLD, ...READERS]);
+  assert.equal(new Set(anchors).size, 90);
+  assert.equal(anchors.filter((a) => a === 'parseBoundaryProbes').length, 1);
+  const plan = (line) => `# Spec\n\n## Plan\n\n${line}\n`;
+  const span = (name) => `\`${name}\``;
+  const spec = (t) => ruleAnchors({ spec: t }).spec;
+  const diff = (t) => ruleAnchors({ diff: t }).diff;
+
+  const named = plan('1. Make `specCriteria` accept AC16a.');
+  const held = missingBoundaryProbes(named);
+  assert.deepEqual([held.anchors, rules(held)], [['specCriteria'], ['probes-missing']]);
+  assert.match(held.problems[0].message, /^Lesson L10: the spec names specCriteria/);
+  assert.deepEqual(missingBoundaryProbes(named, mergeConfig(DEFAULT_CONFIG, { probes: { anchors: OLD } })), { anchors: [], problems: [] });
+
+  for (const name of READERS) {
+    assert.deepEqual(spec(plan(`1. Change ${span(name)}.`)), [name], name);
+    assert.deepEqual(rules(missingBoundaryProbes(plan(`1. Change ${span(name)}.`))), ['probes-missing'], name);
+  }
+  assert.deepEqual(spec(plan(`1. ${READERS.map(span).join(', ')}.`)), READERS);
+  assert.deepEqual(spec(plan('1. `specCriteria` and `specCriteria`.')), ['specCriteria']);
+
+  const exempt = '# Spec\n\n## Plan\n\n1. Export CSV.\n\n## Out of scope\n\n- `specCriteria`\n\n## Assumptions\n\n- `fenced`\n';
+  assert.deepEqual(spec(exempt), []);
+  assert.deepEqual(missingBoundaryProbes(exempt), { anchors: [], problems: [] });
+
+  assert.deepEqual(spec(plan('A fenced code block.')), [], 'an all-lower-case reader is not read in prose');
+  assert.deepEqual(spec(plan('Change `fenced`.')), ['fenced']);
+  assert.deepEqual(spec(plan('```js\nfenced(text)\n```')), ['fenced']);
+  assert.deepEqual(spec(plan('Change specCriteria in prose.')), ['specCriteria']);
+  assert.deepEqual(spec(plan('1. `checkSpecCriteria`, `specCriteriaX`, `noteItemsList` and `isfenced`.')), []);
+
+  assert.deepEqual(diff(gd(CORE, ['+  const lines = fenced(text);'])), ['fenced']);
+  assert.deepEqual(diff(gd(CORE, ['-  sectionBody(x);'])), ['sectionBody']);
+  assert.deepEqual(diff(gd(CORE, ['   const lines = fenced(text);'])), []);
+  assert.deepEqual(diff(gd(CORE, [' function fenced(text, anyIndent = false) {'])), ['fenced']);
+  assert.deepEqual(diff(gd('test/core.test.mjs', ['+  fenced(x);'])), []);
+  assert.deepEqual(diff(gd('README.md', ['+Use `fenced`.'])), []);
 });
 
 test('ruleAnchors: the diff side reads paths, changed lines, hunk headers and declaring context lines, and skips prose and test files', () => {
