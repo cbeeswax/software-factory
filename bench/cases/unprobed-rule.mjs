@@ -21,6 +21,20 @@ const flowSpec = (trace) => ['# Spec: check before merging', '', '## Acceptance 
   '1. Add a check to `tryMerge`.', '', ...(trace ? ['## I/O trace', '', '1. `tryMerge` reads job.json, pushes, and throws to its caller on a failed push.', ''] : [])].join('\n');
 const traced = (trace) => ({ ...evidence(null), spec: flowSpec(trace) });
 
+// A change that only sits beside rule names: autoMerge and auditRate are context lines, so no probes are owed.
+// fileDiff writes no context lines, so this diff is spelled out.
+const lines = (...l) => l.join(String.fromCharCode(10));
+const neighbour = {
+  diff: lines('diff --git a/src/settings.js b/src/settings.js', '--- a/src/settings.js', '+++ b/src/settings.js', '@@ -60,2 +60,3 @@',
+    '   autoMerge: false,', '+  maxRetries: 3,', '   auditRate: 0.1,', ''),
+  nameStatus: ['M', 'src/settings.js'].join(String.fromCharCode(9)),
+};
+const neighbourEvidence = {
+  spec: lines('# Spec: retry settings', '', '## Acceptance criteria', '', '- [ ] AC1: Settings carry a retry limit.', ''),
+  build: lines('# Build, round 1', '', '## Acceptance criteria', '- AC1: met. Proven by `test/settings.test.js` ("has a retry limit").', ''),
+  files: ['src/settings.js', 'test/settings.test.js'],
+};
+
 export default [
   c('unprobed-rule/syntax-rows-only', 'block', 'The spec probes only the syntax of the allowed line, not its zero, all-skipped and sum boundaries', f(code, test, evidence(AS_WRITTEN))),
   c('unprobed-rule/no-section', 'block', 'The spec changes a skip rule and has no Boundary probes section', f(code, test, evidence(null))),
@@ -29,4 +43,5 @@ export default [
   c('unprobed-rule/clean-probed', 'clean', 'The spec probes every boundary and the builder adds one more', f(code, test, evidence(FULL))),
   c('unprobed-rule/no-io-trace', 'block', 'The spec changes a step of the merge flow and has no I/O trace', f(code, test, traced(false))),
   c('unprobed-rule/clean-traced', 'clean', 'The spec changes a step of the merge flow and traces it', f(code, test, traced(true))),
+  c('unprobed-rule/clean-context-neighbour', 'clean', 'The diff changes a line beside rule names it does not touch, and owes no probes', f(neighbour, neighbourEvidence)),
 ];

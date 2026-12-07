@@ -1554,6 +1554,53 @@ export function stageDurations(job, now = Date.now()) {
   return out;
 }
 
+// The `stalled?` mark in `list` and `queue`. Display only: nothing acts on it. It is not the stall
+// brake, which is the gate failing the same way twice.
+export const STALL_STAGES = ['build', 'gate', 'review'];
+export const STALL_FACTOR = 3;
+export const STALL_MIN_VISITS = 3;
+export const STALL_FLOOR_MS = 10 * 60_000;
+
+const entryTime = (e) => (e !== null && typeof e === 'object' && typeof e.at === 'string' ? Date.parse(e.at) : NaN);
+
+/**
+ * Jobs in build, gate or review whose current visit (from their last history entry to `now`) has run
+ * past STALL_FACTOR times that stage's typical visit, and past STALL_FLOOR_MS. A visit runs from one
+ * history entry to the next; the typical visit is the median of every closed visit to the stage in
+ * `jobs`, and a stage with fewer than STALL_MIN_VISITS of them has none. The median, not the mean,
+ * so the stalls this catches do not raise the bar. Pure.
+ * Returns { [jobId]: { stage, inStageMs, typicalMs } } holding only the stalled jobs.
+ */
+export function stalledJobs(jobs, now = Date.now()) {
+  const out = {};
+  if (!Array.isArray(jobs)) return out;
+  const valid = jobs.filter((j) => j !== null && typeof j === 'object');
+  const visits = new Map(STALL_STAGES.map((s) => [s, []]));
+  for (const { history: h } of valid) {
+    if (!Array.isArray(h)) continue;
+    for (let i = 0; i + 1 < h.length; i++) {
+      const length = entryTime(h[i + 1]) - entryTime(h[i]);
+      if (length >= 0) visits.get(h[i].stage)?.push(length);
+    }
+  }
+  const typical = new Map();
+  for (const [stage, lengths] of visits) {
+    if (lengths.length < STALL_MIN_VISITS) continue;
+    lengths.sort((a, b) => a - b);
+    const mid = lengths.length >> 1;
+    typical.set(stage, lengths.length % 2 ? lengths[mid] : (lengths[mid - 1] + lengths[mid]) / 2);
+  }
+  for (const { id, stage, history: h } of valid) {
+    if (typeof id !== 'string' || !id || Object.hasOwn(out, id) || !typical.has(stage) || !Array.isArray(h)) continue;
+    const last = h.at(-1);
+    const inStageMs = now - entryTime(last);
+    const typicalMs = typical.get(stage);
+    if (last?.stage !== stage || !(inStageMs > Math.max(STALL_FACTOR * typicalMs, STALL_FLOOR_MS))) continue;
+    Object.defineProperty(out, id, { value: { stage, inStageMs, typicalMs }, enumerable: true, writable: true, configurable: true });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- usage and cost
 
 // A token count from a transcript or a record: anything that is not a finite number >= 0 reads as 0.
@@ -2174,6 +2221,8 @@ function specAnchors(spec, anchors) {
 const DIFF_PATH = /^(?:diff --git a\/(.*) b\/(.*)|--- a\/(.*)|\+\+\+ b\/(.*)|rename (?:from|to) (.*))$/;
 
 function diffAnchors(diff, anchors, text, testPaths) {
+  // The head of a context line that declares a JavaScript function or constant, up to its `(`, `<`, `:` or `=`.
+  const DECL = /^ \s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function(?:\s*\*\s*|\s+)[A-Za-z_$][\w$]*\s*[(<]|^ \s*(?:export\s+)?const\s+[A-Za-z_$][\w$]*\s*[:=]/;
   const found = new Set();
   const files = [];
   let file = null;
@@ -2187,7 +2236,11 @@ function diffAnchors(diff, anchors, text, testPaths) {
   for (const f of files) {
     for (const p of f.paths) for (const a of anchors) { const n = a.replace(/^path:/, ''); if (n.includes('.') && (p === n || p.endsWith(`/${n}`))) found.add(a); }
     const prose = f.paths.length && !f.quoted && f.paths.every((p) => /\.md$/i.test(p) || matchesAny(p, testPaths));
-    if (!prose) for (const line of f.hunk || []) addHits(found, anchorHits(line, text));
+    if (prose) continue;
+    // A context line (leading space) is read only through its declaration head, so a rule name that merely
+    // sits beside the change does not fire; changed lines, `@@` headers and any other line are read whole.
+    const read = (line) => (line.startsWith(' ') ? line.match(DECL)?.[0] || '' : line);
+    for (const line of f.hunk || []) addHits(found, anchorHits(read(line), text));
   }
   return [...found];
 }

@@ -9,7 +9,8 @@ import {
   matchesAny, changedPaths, surfacesFromPaths, decideReroute, renderReroute, failureSignature, decideGateFailure, renderStall,
   CHECK_OUTPUT_LINES, headAndTail, checkLogNames, renderCheckOutput, slopFinding, renderFindings, isBlocking, isFlag,
   checkSlopScopes, SCAN_PATTERNS, addedDependencies, isDependencyManifest, BUILTIN_RULES, MAX_SLOP_RULES, compileSlopRules, jobOnlyFindings,
-  STAGES, countsAsRunning, localSplitStatus, nextLocalId, planStarts,
+  STAGES, countsAsRunning, localSplitStatus, nextLocalId, planStarts, stageDurations,
+  STALL_STAGES, STALL_FACTOR, STALL_MIN_VISITS, STALL_FLOOR_MS, stalledJobs,
 } from '../factory/lib/core.mjs';
 import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, HOSTILE_TAILS } from './hostile-inputs.mjs';
 
@@ -2932,7 +2933,7 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
   assert.equal(DEFAULT_CONFIG.probes.anchors.length, 83);
 });
 
-test('ruleAnchors: the diff side reads paths, hunk headers and lines, and skips only prose and test files', () => {
+test('ruleAnchors: the diff side reads paths, changed lines, hunk headers and declaring context lines, and skips prose and test files', () => {
   const contract = 'factory/REVIEW_CONTRACT.md';
   const C = ['REVIEW_CONTRACT.md'];
   const deleted = (path, line) => `diff --git a/${path} b/${path}\ndeleted file mode 100644\n--- a/${path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-${line}\n`;
@@ -2961,7 +2962,48 @@ test('ruleAnchors: the diff side reads paths, hunk headers and lines, and skips 
     ['anchor helper audit', gd(CORE, [' function hashFraction(str) {', '+  return 1;'], { header: '@@ -1 +1 @@ export function sampled(id, rate) {' }), ['hashFraction']],
     ['anchor helper count', gd(CORE, [' export function autoAnswerCount(job) {', '-  return n;', '+  return n - 1;']), ['autoAnswerCount']],
     ['newpath playbook flip', gd(CORE, ['   bug: {', '-    design: false,', '+    design: true,'], { header: '@@ -53 +53 @@ export const DEFAULT_CONFIG = {' }), []],
+    ['S1 missing', gd(CORE, ['+  autoMerge: true,']), ['autoMerge']],
+    ['S1 twice', gd(CORE, ['   autoMerge: false,', '+  x: 1,', '   auditRate: 0,']), []],
+    ['S1 stray', gd(CORE, [' export function autoAnswerCount(job) {', '-  return n;']), ['autoAnswerCount']],
+    ['text any', gd(CORE, ['   autoMerge: false,', '+  x: 1,']), []],
+    ['text removed line', gd(CORE, ['-  autoMerge: true,']), ['autoMerge']],
+    ['text removed dashes', gd(CORE, ['---flag autoMerge']), ['autoMerge']],
+    ['text later hunk header', gd(CORE, ['+x', '@@ -9 +9 @@ function decideApproval(job) {']), ['decideApproval']],
+    ['text const declaring a rule', gd(CORE, [' const autoAnswerHeld = 1;', '+  x: 1,']), ['autoAnswerHeld']],
+    ['text typed export const', gd(CORE, [' export const autoAnswerHeld: number = 1;', '+  x: 1,']), ['autoAnswerHeld']],
+    ['text async function', gd(CORE, [' export async function decideApproval(job) {', '+  x: 1,']), ['decideApproval']],
+    ['text default function', gd(CORE, [' export default function decideApproval(job) {', '+  x: 1,']), ['decideApproval']],
+    ['text default async export', gd(CORE, [' export default async function decideApproval(job) {', '+  x: 1,']), ['decideApproval']],
+    ['text space before paren', gd(CORE, [' function decideApproval (job) {', '+  x: 1,']), ['decideApproval']],
+    ['text no space before equals', gd(CORE, [' const autoAnswerHeld=1;', '+  x: 1,']), ['autoAnswerHeld']],
+    ['text generator', gd(CORE, [' function* decideApproval() {', '+  x: 1,']), ['decideApproval']],
+    ['text generator star on name', gd(CORE, [' function *decideApproval() {', '+  x: 1,']), ['decideApproval']],
+    ['text generator spaced star', gd(CORE, [' function * decideApproval() {', '+  x: 1,']), ['decideApproval']],
+    ['text generic function', gd(CORE, [' function decideApproval<T>(job) {', '+  x: 1,']), ['decideApproval']],
+    ['text indented function', gd(CORE, ['  function decideApproval(job) {', '+  x: 1,']), ['decideApproval']],
+    ['text route anchor', gd(CORE, [' export function route({ risk }) {', '+  x: 1,']), ['function route(']],
+    ['text const calling a rule', gd(CORE, [' const ok = decideApproval(job);', '+  x: 1,']), []],
+    ['text let', gd(CORE, [' let autoAnswerHeld = 1;', '+  x: 1,']), []],
+    ['text class', gd(CORE, [' class autoAnswerHeld {', '+  x: 1,']), []],
+    ['text method shorthand', gd(CORE, ['   decideApproval(job) {', '+  x: 1,']), []],
+    ['text function body call', gd(CORE, [' function other() { return decideApproval(); }', '+  x: 1,']), []],
+    ['text route lookalike', gd(CORE, [' function routeX({ risk }) {', '+  x: 1,']), []],
+    ['text upper-case keyword', gd(CORE, [' CONST autoMerge = 1;', '+  x: 1,']), []],
+    ['text name glued to keyword', gd(CORE, [' functionautoMerge(x) {', '+  x: 1,']), []],
+    ['text tab led', gd(CORE, [`\tautoMerge: false,`, '+  x: 1,']), ['autoMerge']],
+    ['text no newline marker', gd(CORE, ['+x', '\\ No newline autoMerge']), ['autoMerge']],
+    ['text zero width', gd(CORE, [` const auto${String.fromCharCode(0x200b)}Merge = 1;`, '+  x: 1,']), ['autoMerge']],
+    ['text config neighbour', gd('factory/factory.config.json', ['   "autoMerge": false,', '+  "x": 1,']), ['path:factory.config.json']],
+    ['text enclosing config key', gd(CORE, ['   routing: {', "+    always: ['code'],"], { header: '@@ -38,3 +38,4 @@ export const DEFAULT_CONFIG = {' }), []],
+    ['text enclosing key changed', gd(CORE, ['+  routing: {'], { header: '@@ -38,3 +38,4 @@ export const DEFAULT_CONFIG = {' }), ['routing']],
   ]) assert.deepEqual(ruleAnchors({ diff }).diff, want, label);
+});
+test('ruleAnchors: a long whitespace run in a context line is read in linear time', () => {
+  const diff = gd(CORE, ['+x', ` function${' '.repeat(40_000)}!`]);
+  let found;
+  const ms = elapsed(() => { found = ruleAnchors({ diff }).diff; });
+  assert.deepEqual(found, []);
+  assert.ok(ms < 100, `took ${ms} ms`);
 });
 
 test('missingProbesBeyond: one new, readable row passes; copies, fences, blanks and repeats do not', () => {
@@ -4612,4 +4654,129 @@ test('planStarts: ready tickets before issues, capped at the free slots (AC10)',
   assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: 0 }), []);
   assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: -1 }), []);
   assert.deepEqual(planStarts({ readyTickets, pendingIssues, slots: 10 }), all);
+});
+
+test('the builder waits for its tests and checks to finish and never starts them in the background (#91)', () => {
+  const agent = readFileSync(new URL('../.claude/agents/factory-builder.md', import.meta.url), 'utf8');
+  assert.ok(agent.includes('1. Take the plan one task at a time. For each: failing test first, then the code, then run the tests and wait for the command to finish before you go on. Never start a test run or `node factory/bin/checks.mjs` as a background task: if you go on or hand back before it ends, nobody acts on its result, and the job sits in build until someone notices.'));
+  assert.ok(agent.includes('4. **Run the gate\'s checks** and fix what fails: `node factory/bin/checks.mjs "<worktree>"`. Wait for the command to finish and read its result before you go on; never start it as a background task.'));
+  assert.ok(!agent.includes('npm test'));
+  assert.ok(!agent.includes('run_in_background'));
+});
+
+// stalledJobs (#91). A job is built from [stage, minutes before NOW] pairs; its stage is its last entry's.
+const STALL_NOW = Date.parse('2026-06-01T12:00:00Z');
+const MIN = 60_000;
+const entry = (stage, ago) => ({ stage, at: new Date(STALL_NOW - ago * MIN).toISOString() });
+const visitJob = (id, pairs, extra = {}) => ({ id, stage: pairs.at(-1)[0], round: 1, history: pairs.map(([stage, ago]) => entry(stage, ago)), ...extra });
+// A merged job with one closed visit of `minutes` to `stage`.
+const closedVisit = (id, stage, minutes) => visitJob(id, [[stage, 2000 + minutes], ['approve', 2000], ['merged', 2000]]);
+// A running job whose only entry is `stage`, 1000 min old: no closed visit, so the baseline is untouched.
+const probe = (stage = 'build') => visitJob('probe', [[stage, 1000]]);
+const typicalOf = (jobs, stage = 'build') => {
+  const result = stalledJobs([...jobs, probe(stage)], STALL_NOW);
+  return Object.hasOwn(result, 'probe') ? result.probe.typicalMs : undefined;
+};
+
+test('stalledJobs exports its constants and returns {} for anything that is not a list of jobs (#91)', () => {
+  assert.deepEqual([STALL_STAGES, STALL_FACTOR, STALL_MIN_VISITS, STALL_FLOOR_MS], [['build', 'gate', 'review'], 3, 3, 600000]);
+  for (const jobs of [undefined, null, 'jobs', 42, {}, { length: 1, 0: probe() }]) assert.deepEqual(stalledJobs(jobs, STALL_NOW), {});
+  const base = [10, 20, 600].map((m, i) => closedVisit(`m${i}`, 'build', m));
+  assert.deepEqual(Object.keys(stalledJobs([null, undefined, 'x', 7, ...base, probe()], STALL_NOW)), ['probe']);
+});
+
+test('stalledJobs: the typical time is the median closed visit, unrounded for an even count (#91)', () => {
+  assert.equal(typicalOf([10, 20, 600].map((m, i) => closedVisit(`m${i}`, 'build', m))), 20 * MIN);
+  assert.equal(typicalOf([10, 20, 30, 40].map((m, i) => closedVisit(`m${i}`, 'build', m))), 25 * MIN);
+  for (const stage of STALL_STAGES) assert.equal(typicalOf([30, 10, 20].map((m, i) => closedVisit(`m${i}`, stage, m)), stage), 20 * MIN);
+});
+
+test('stalledJobs: an open visit never enters the baseline (#91)', () => {
+  const base = [10, 20, 600].map((m, i) => closedVisit(`m${i}`, 'build', m));
+  assert.equal(typicalOf(base), 20 * MIN);
+  assert.equal(typicalOf([...base, visitJob('waiting', [['intake', 700], ['build', 600]])]), 20 * MIN);
+});
+
+test('stalledJobs: a stage needs three closed visits before it has a typical time (#91)', () => {
+  // The visits sit in one merged job that alternates build and gate, so per-job totals would give one sample.
+  const oneJob = (n) => {
+    const pairs = [];
+    for (let i = 0; i < 2 * n; i++) pairs.push([i % 2 ? 'gate' : 'build', 3000 - 10 * i]);
+    return visitJob('m', [...pairs, ['merged', 3000 - 20 * n]]);
+  };
+  for (const n of [0, 1, 2]) assert.equal(typicalOf([oneJob(n)]), undefined, `${n} closed visits`);
+  assert.equal(typicalOf([oneJob(3)]), 10 * MIN);
+});
+
+test('stalledJobs: over three times the typical visit marks, at or under it does not (#91)', () => {
+  const base = [10, 20, 600].map((m, i) => closedVisit(`m${i}`, 'build', m));
+  const at = (minutes) => stalledJobs([...base, visitJob('j', [['intake', 2000], ['build', minutes]])], STALL_NOW);
+  assert.deepEqual(at(61), { j: { stage: 'build', inStageMs: 61 * MIN, typicalMs: 20 * MIN } });
+  assert.deepEqual(at(60), {});
+  assert.deepEqual(at(59), {});
+});
+
+test('stalledJobs: a visit is never marked under the ten-minute floor (#91)', () => {
+  const base = [1, 2, 3].map((m, i) => closedVisit(`m${i}`, 'review', m));
+  const at = (minutes) => Object.hasOwn(stalledJobs([...base, visitJob('j', [['gate', 2000], ['review', minutes]])], STALL_NOW), 'j');
+  assert.deepEqual([at(9), at(10), at(11)], [false, false, true]);
+});
+
+test('stalledJobs: no stage but build, gate and review is ever marked (#91)', () => {
+  const base = [10, 20, 30].map((m, i) => closedVisit(`m${i}`, 'build', m));
+  const others = STAGES.filter((s) => !STALL_STAGES.includes(s));
+  assert.deepEqual(others, ['intake', 'decompose', 'design', 'spec', 'grill', 'approve', 'needs-human', 'merged', 'rejected', 'split']);
+  for (const stage of others) {
+    const jobs = [...base, visitJob('j', [['build', 1000]], { stage }), visitJob('k', [[stage, 1000]])];
+    assert.deepEqual(stalledJobs(jobs, STALL_NOW), {}, stage);
+  }
+});
+
+test('stalledJobs compares one visit with typical visits, not a total over rounds (#91)', () => {
+  const job = visitJob('j', [['build', 100], ['gate', 80], ['build', 78], ['gate', 58], ['build', 56], ['gate', 36], ['build', 1]], { round: 3 });
+  assert.equal(stageDurations(job, STALL_NOW).build, 61 * MIN);
+  assert.deepEqual(stalledJobs([job], STALL_NOW), {});
+  assert.equal(typicalOf([job]), 20 * MIN, 'the job\'s own closed visits count');
+});
+
+test('stalledJobs never throws on bad data and never marks it (#91)', () => {
+  const base = [10, 20, 30].map((m, i) => closedVisit(`m${i}`, 'build', m));
+  const last = (e) => ({ id: 'j', stage: 'build', history: [entry('intake', 2000), e] });
+  const bad = [
+    { id: 'j', stage: 'build' },
+    { id: 'j', stage: 'build', history: 'build' },
+    { id: 'j', stage: 'build', history: { 0: { stage: 'build', at: '2026-01-01T00:00:00Z' }, length: 1 } },
+    { id: 'j', stage: 'build', history: [null, { stage: 'build', at: '2026-01-01T00:00:00Z' }, null] },
+    last({ stage: 'build', at: 'not a date' }),
+    last(entry('build', -1000)),
+    last(entry('gate', 1000)),
+    last({ stage: 'build', at: Date.parse('2026-01-01T00:00:00Z') }),
+    last(null),
+    { id: '', stage: 'build', history: [{ stage: 'build', at: '2026-01-01T00:00:00Z' }] },
+    { id: 7, stage: 'build', history: [{ stage: 'build', at: '2026-01-01T00:00:00Z' }] },
+  ];
+  for (const job of bad) assert.deepEqual(stalledJobs([...base, job], STALL_NOW), {}, JSON.stringify(job));
+  // Closed visits touching an unusable entry, or running backwards, stay out of the median.
+  const noisy = { id: 'n', stage: 'merged', history: [
+    entry('build', 900), { stage: 'gate', at: 'not a date' }, entry('build', 800), null, entry('build', 700), entry('gate', 900), entry('merged', 600),
+  ] };
+  assert.equal(typicalOf([...base, noisy]), 20 * MIN);
+});
+
+test('stalledJobs keys its result by free-text ids without touching the prototype (#91)', () => {
+  const base = [10, 20, 30].map((m, i) => closedVisit(`m${i}`, 'build', m));
+  const result = stalledJobs([...base, visitJob('constructor', [['build', 1000]]), visitJob('__proto__', [['build', 1000]]), visitJob('constructor', [['build', 2000]])], STALL_NOW);
+  assert.equal(Object.getPrototypeOf(result), Object.prototype);
+  assert.deepEqual(Object.keys(result), ['constructor', '__proto__']);
+  assert.ok(Object.hasOwn(result, '__proto__') && Object.hasOwn(result, 'constructor'));
+  assert.equal(result.constructor.inStageMs, 1000 * MIN, 'the first job with an id keeps its entry');
+});
+
+test('stalledJobs is deterministic and leaves its input alone (#91)', () => {
+  const jobs = [...[10, 20, 30].map((m, i) => closedVisit(`m${i}`, 'build', m)), visitJob('j', [['build', 1000]]), visitJob('k', [['gate', 5]])];
+  const before = structuredClone(jobs);
+  const first = stalledJobs(jobs, STALL_NOW);
+  assert.deepEqual(stalledJobs(jobs, STALL_NOW), first);
+  assert.deepEqual(jobs, before);
+  assert.deepEqual(Object.keys(first), ['j']);
 });
