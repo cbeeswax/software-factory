@@ -2086,7 +2086,7 @@ test('pull request diagrams: a participant name with an arrow-like part fails an
 });
 
 test('pull request diagrams: valid mermaid messages pass, including hyphens and x inside names', () => {
-  for (const line of ['pr-preview->>B: x', 'Index->>Box: x', 'A-)B: x', 'A--xB: x', 'A->>+B: x', 'B-->>-A: x', 'A->>A: self', 'A<<->>B: x', 'A<<-->>B: x', 'A--)B: x', 'A-xB: x', 'A-->B: x', 'A->B: x']) {
+  for (const line of ['pr-preview->>B: x', 'Index->>Inbox: x', 'A-)B: x', 'A--xB: x', 'A->>+B: x', 'B-->>-A: x', 'A->>A: self', 'A<<->>B: x', 'A<<-->>B: x', 'A--)B: x', 'A-xB: x', 'A-->B: x', 'A->B: x']) {
     assert.deepEqual(sequenceProblems(line), [], line);
   }
 });
@@ -2105,13 +2105,157 @@ test('pull request diagrams: keyword, comment, blank and colon-less lines are ne
   for (const k of keywords) assert.deepEqual(sequenceProblems(`${k} a--b->>c<d: x`), [], k);
   assert.deepEqual(sequenceProblems('', '%% a--b->>c: x', 'A->>node --test', 'Plain words: a=b and c'), []);
   assert.deepEqual(sequenceProblems('Then: x>y'), [], 'only the text before the first colon is read');
-  assert.equal(sequenceProblems('Loop a->>b--c: x').length, 1, 'keywords are matched case-sensitively');
+  assert.equal(sequenceProblems('Loop a->>b--c: x').length, 2, 'keywords are matched case-sensitively');
 });
 
 test('pull request diagrams: lines the lint cannot read pass, and flowcharts are not linted', () => {
   assert.deepEqual(sequenceProblems('A ->> B: spaced', 'rect rgb(0,0,0)', 'end', 'A-B: no arrow'), []);
   assert.deepEqual(validatePrDescription(withComponent('flowchart LR', '  a[x (y)]:::added -> B:::unchanged', '  A -> B')), []);
   assert.deepEqual(validatePrDescription(withComponent('%%{init: {"theme": "dark"}}%%', 'flowchart LR', '  a:::added --> b:::unchanged')), [], 'a directive line before the keyword is fine');
+});
+
+// The sequence and flowchart rules below are read from mermaid 11.17.2's lexer (see "Known gaps" in factory/DESIGN.md).
+const FIX_SEMICOLON = ['";"', 'comma', '#59;'];
+const FIX_HASH = ['"#"', '#35;'];
+const PROBLEM_FORMAT = /^(Sequence|Component) diagram, line \d+: [^.]+\. .+\.$/;
+const flowchartProblems = (...lines) => validatePrDescription(withComponent('flowchart LR', '  a:::added --> b:::unchanged', ...lines));
+
+test('pull request diagrams: the #172 line with a semicolon in its message text is named, with the fix', () => {
+  const problems = sequenceProblems('Factory->>Check: spec check names a protected path; is a plan review ahead?');
+  assert.equal(problems.length, 1, problems.join('\n'));
+  assert.ok(problems[0].startsWith('Sequence diagram, line 2: '), problems[0]);
+  for (const part of FIX_SEMICOLON) assert.ok(problems[0].includes(part), `${part} in ${problems[0]}`);
+});
+
+test('pull request diagrams: the #73 line with a semicolon in its message text is named, with the fix', () => {
+  const problems = sequenceProblems('Gate-->>Reviewer: gate file; fails only on blocking findings');
+  assert.equal(problems.length, 1, problems.join('\n'));
+  assert.ok(problems[0].startsWith('Sequence diagram, line 2: '), problems[0]);
+  for (const part of FIX_SEMICOLON) assert.ok(problems[0].includes(part), `${part} in ${problems[0]}`);
+});
+
+test('pull request diagrams: a semicolon outside an entity is one problem per line, on any line that is not a %% comment', () => {
+  const lines = ['A->>B: a; b; c', 'A->>B: hi;', 'A->>B: hi; B->>A: yo', 'A->>B: 50%% done; x', 'A->>B: a #59; ; b', 'Note over A: a; b', 'NOTE over A: a; b',
+    'note right of A: a; b', 'loop every 5s; retry', 'alt ok; fine', 'rect rgb(0,0,0); x', 'title A; B', 'participant A as Foo; bar', 'end %% done; ok', 'A->>B %% x; y', 'A->>B; B->>A'];
+  for (const line of lines) {
+    const problems = sequenceProblems(line);
+    assert.equal(problems.length, 1, `${line}: ${problems.join(' | ')}`);
+    assert.ok(problems[0].startsWith('Sequence diagram, line 2: '), problems[0]);
+    for (const part of FIX_SEMICOLON) assert.ok(problems[0].includes(part), `${part} in ${problems[0]}`);
+  }
+  const arrowFirst = sequenceProblems('A=>B;C: x');
+  assert.equal(arrowFirst.length, 2, arrowFirst.join(' | '));
+  assert.match(arrowFirst[0], /has no arrow mermaid knows/);
+  assert.ok(arrowFirst[1].includes('#59;'), arrowFirst[1]);
+});
+
+test('pull request diagrams: entities, comments, the fullwidth semicolon and plain commas pass', () => {
+  const lines = ['%% a; b #c', '   %% a; b', 'A->>B: a #59; b', 'A->>B: a #quot;b#quot;', 'A->>B: a #9829; b', 'A->>B: a #_x9; b', 'A->>B: a #59; b #59; c',
+    'A->>B: a #59;#35; b', 'A->>B: a\uFF1Bb', 'A->>B: a, b and the end', 'A->>B: a %% b', 'Note over A,B: a, b'];
+  for (const line of lines) assert.deepEqual(sequenceProblems(line), [], line);
+  assert.deepEqual(validatePrDescription(PR_OK.replace(/sequenceDiagram\n[\s\S]*?```/, 'sequenceDiagram\n```')), [], 'an empty diagram body');
+});
+
+test('pull request diagrams: a hash outside an entity in message or note text is named, with the fix', () => {
+  for (const line of ['A->>B: fixes #182 now', 'A->>B: a #59 b', 'A->>B: see #59', 'A->>B: #', 'Note right of A: issue #7', 'NOTE over A: x # y']) {
+    const problems = sequenceProblems(line);
+    assert.equal(problems.length, 1, `${line}: ${problems.join(' | ')}`);
+    assert.ok(problems[0].startsWith('Sequence diagram, line 2: '), problems[0]);
+    for (const part of FIX_HASH) assert.ok(problems[0].includes(part), `${part} in ${problems[0]}`);
+  }
+  const both = sequenceProblems('A->>B: a #x-y; b');
+  assert.equal(both.length, 2, both.join(' | '));
+  assert.ok(both[0].includes('";"') && both[1].includes('"#"'), both.join(' | '));
+  for (const line of ['loop retry #2', 'box #fff Group', 'A->>B#2: x']) assert.deepEqual(sequenceProblems(line), [], line);
+});
+
+test('pull request diagrams: a participant name mermaid reads as a keyword is named, with an id that is not one', () => {
+  const cases = [
+    ['A->>Box: x', 'Box', 'Box', 'BoxParticipant'],
+    ['Index->>Box: x', 'Box', 'Box', 'BoxParticipant'],
+    ['A->>End: x', 'End', 'End', 'EndParticipant'],
+    ['A->>end: x', 'end', 'end', 'EndParticipant'],
+    ['End user->>B: x', 'End user', 'End', 'EndUser'],
+    ['A->>Note taker: x', 'Note taker', 'Note', 'NoteTaker'],
+    ['A->>Over: x', 'Over', 'Over', 'OverParticipant'],
+    ['A->>left of x: y', 'left of x', 'left of', 'LeftOfX'],
+    ['A->>Title: x', 'Title', 'Title', 'TitleParticipant'],
+    ['A->>end-user: x', 'end-user', 'end', 'EndUser'],
+    ['Title user->>B: x', 'Title user', 'Title', 'TitleUser'],
+  ];
+  for (const [line, name, keyword, id] of cases) {
+    const problems = sequenceProblems(line);
+    assert.equal(problems.length, 1, `${line}: ${problems.join(' | ')}`);
+    assert.ok(problems[0].startsWith('Sequence diagram, line 2: '), problems[0]);
+    for (const part of [`"${name}"`, `reads "${keyword}" as a keyword`, `participant ${id} as ${name}`, `use ${id} in messages`]) assert.ok(problems[0].includes(part), `${part} in ${problems[0]}`);
+  }
+  const passing = ['A->>Inbox: x', 'A->>endpoint: x', 'A->>Options: x', 'A->>Notes: x', 'A->>Parser: x', 'A->>Android: x', 'A->>end_x: x', 'A->>Titles: x',
+    'end user->>B: x', 'loop runner->>B: x', 'note taker->>B: x', 'A->>CI/CD: x', 'A->>job (gate): x'];
+  for (const line of passing) assert.deepEqual(sequenceProblems(line), [], line);
+  const arrowPart = sequenceProblems('A->>end--x: y');
+  assert.equal(arrowPart.length, 1, arrowPart.join(' | '));
+  assert.match(arrowPart[0], /as part of an arrow/, 'a name with an arrow-like part keeps only that problem');
+});
+
+test('pull request diagrams: a lowercase end used as a node id in the component flowchart is named', () => {
+  const failing = ['end[Done]:::added --> b:::unchanged', 'end --> b', 'end:::added', 'end@{ shape: rect }', 'end-user --> b', 'a:::added --> end', 'a --> end[Done]', 'a -.-> end',
+    'a -..-> end', 'a -. go .-> end', 'a ==> end', 'a -->|yes| end', 'a ---> end', 'a --> end-user', 'a["go --> end"] --> b'];
+  for (const line of failing) {
+    const problems = flowchartProblems(`  ${line}`);
+    assert.equal(problems.length, 1, `${line}: ${problems.join(' | ')}`);
+    assert.equal(problems[0], 'Component diagram, line 3: "end" is a node id, and mermaid reads a lowercase end as the close of a subgraph. Rename the node, or write its id as End.');
+  }
+  const passing = ['end', '      end', 'end;', 'end %% close group', 'End[Done]', 'END', 'a --> End', 'a --> endpoint', 'a --> end_x', 'a[the end]:::added --> b', 'a -- end --> b',
+    'a -. the end .-> b', '%% a --> end', 'subgraph end_group', 'a --> default[Defaults]'];
+  for (const line of passing) assert.deepEqual(flowchartProblems(line), [], line);
+  const withInit = validatePrDescription(withComponent('%%{init: {"theme": "dark"}}%%', 'flowchart LR', '  a:::added --> b:::unchanged', '  a --> end', '  end --> b'));
+  assert.deepEqual(withInit.map((p) => p.split(':')[0]), ['Component diagram, line 4', 'Component diagram, line 5'], 'counted from the directive line, one problem per line');
+});
+
+test('pull request diagrams: the flowchart rule runs only on a flowchart, after the component checks and before the sequence ones', () => {
+  assert.deepEqual(validatePrDescription(withComponent('pie', '  end --> b')).filter((p) => p.startsWith('Component diagram, line')), []);
+  const text = withSequence('A->>B: a; b').replace(/```mermaid\nflowchart LR\n[\s\S]*?```/, '```mermaid\nflowchart LR\n  a --> end\n```');
+  const problems = validatePrDescription(text);
+  assert.equal(problems.length, 4, problems.join('\n'));
+  assert.match(problems[0], /marks nothing as added or changed/);
+  assert.match(problems[1], /shows no unchanged component/);
+  assert.ok(problems[2].startsWith('Component diagram, line 2: '), problems[2]);
+  assert.ok(problems[3].startsWith('Sequence diagram, line 2: '), problems[3]);
+});
+
+test('pull request diagrams: problems come in line order, names then semicolon then hash, each as the problem and then the fix', () => {
+  const problems = sequenceProblems('A->>B: fine', 'Box->>node --test: a; #1', 'Note over A: b; c');
+  assert.equal(problems.length, 5, problems.join('\n'));
+  const [left, right, semicolon, hash, note] = problems;
+  assert.ok(left.startsWith('Sequence diagram, line 3: "Box"'), left);
+  assert.ok(right.startsWith('Sequence diagram, line 3: "node --test"'), right);
+  assert.ok(semicolon.startsWith('Sequence diagram, line 3: ') && semicolon.includes('";"'), semicolon);
+  assert.ok(hash.startsWith('Sequence diagram, line 3: ') && hash.includes('"#"'), hash);
+  assert.ok(note.startsWith('Sequence diagram, line 4: ') && note.includes('";"'), note);
+  const inputs = [
+    ['Factory->>Check: spec check names a protected path; is a plan review ahead?'], ['A=>B;C: x'], ['A->>B: a #x-y; b'], ['NOTE over A: x # y'], ['A->>Box: x'],
+    ['End user->>B: x'], ['A->>left of x: y'], ['Title user->>B: x'], ['loop every 5s; retry'], ['end %% done; ok'],
+  ].map((lines) => sequenceProblems(...lines)).concat([flowchartProblems('  a -. go .-> end'), flowchartProblems('  end@{ shape: rect }'), problems]);
+  for (const p of inputs.flat()) assert.match(p, PROBLEM_FORMAT);
+  assert.ok(sequenceProblems('A->>Box v1.2: x')[0].includes('participant BoxV12 as Box v1.2'), 'a full stop in a name is accepted in the first sentence');
+});
+
+// The two mermaid blocks of each description, as merged on 2026-12-07 (gh pr view <n> --json body).
+const MERGED_DIAGRAMS = {
+  PR73: ["flowchart LR\n  diff[Diff reader]:::changed --> scan[Slop and secrets scan]:::changed\n  finding[Finding builder]:::added --> scan\n  scan --> render[Gate file renderer]:::added\n  render --> gate[Gate command]:::changed\n  gate --> file[(Gate file)]:::unchanged\n  file --> reviewers[Reviewers and review contract]:::changed\n  scan --> bench[Benchmark adapter]:::changed\n  scan --> stall[Stall brake]:::unchanged\n  classDef added fill:#d1f5d9,stroke:#1a7f37,stroke-width:2px,color:#0b3d1a\n  classDef changed fill:#fff1c2,stroke:#9a6700,stroke-width:2px,color:#4d3300\n  classDef unchanged fill:#eaeef2,stroke:#8c959f,color:#24292f\n", "sequenceDiagram\n  participant Gate as Gate command\n  participant Scan as Slop and secrets scan\n  participant Builder as Finding builder\n  participant Render as Gate file renderer\n  actor Reviewer\n  Gate->>Scan: scan the branch's diff\n  Scan->>Builder: build each finding with its severity\n  Builder-->>Scan: finding, blocking only if a block in fail mode\n  Scan-->>Gate: findings and whether any blocks\n  Gate->>Render: write the scan sections\n  Render-->>Gate: block rows, then a Flags for reviewers section\n  Gate-->>Reviewer: gate file, fails only on blocking findings\n  Reviewer->>Reviewer: answers each flag in the review\n"],
+  PR82: ["flowchart LR\n  orch[Factory orchestrator skill]:::changed --> cli[Job command line]:::changed\n  cli --> core[Decision rules]:::changed\n  cli --> env[Job files and git]:::changed\n  cli --> gh[GitHub tracker]:::unchanged\n  env --> jobs[(Job folders)]:::unchanged\n  decompose[Decompose agent]:::unchanged --> jobs\n  classDef added fill:#d1f5d9,stroke:#1a7f37,stroke-width:2px,color:#0b3d1a\n  classDef changed fill:#fff1c2,stroke:#9a6700,stroke-width:2px,color:#4d3300\n  classDef unchanged fill:#eaeef2,stroke:#8c959f,color:#24292f\n", "sequenceDiagram\n  actor Orchestrator\n  Orchestrator->>Job command line: split the oversized local job\n  Job command line->>Job command line: check tickets, store them on the parent, end it as split\n  Orchestrator->>Job command line: queue\n  Job command line->>Decision rules: work out each ticket's state from the child jobs\n  Decision rules-->>Job command line: ready, waiting, running, merged, rejected or dropped\n  Job command line-->>Orchestrator: start commands for the ready tickets\n  Orchestrator->>Job command line: create the child job for one ticket\n  Job command line-->>Orchestrator: child job in intake, cut from code that holds its dependencies\n  Orchestrator->>Job command line: next on the parent\n  Job command line-->>Orchestrator: TRACKING until every ticket is settled, then DONE\n"],
+  PR172: ["%%{init: {\"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  grill[Spec check command]:::changed --> decide[Spec check decision]:::changed\n  decide --> ahead[Plan review ahead check]:::added\n  accept[Spec accepted step]:::changed --> ahead\n  ahead --> config[(Factory settings)]:::unchanged\n  ahead --> job[(Job record)]:::unchanged\n  grill --> note[Waived note text]:::added\n  grill --> feedback[(Job feedback file)]:::changed\n  grill --> issue[Ticket comment]:::changed\n  agent[Spec check agent instructions]:::changed --> grill\n  bench[Benchmark cases]:::changed --> decide\n  classDef added fill:#d1f5d9,stroke:#1a7f37,stroke-width:2px,color:#0b3d1a\n  classDef changed fill:#fff1c2,stroke:#9a6700,stroke-width:2px,color:#4d3300\n  classDef unchanged fill:#eaeef2,stroke:#8c959f,color:#24292f\n", "sequenceDiagram\n  actor Human\n  participant Factory\n  participant Check as Plan review ahead check\n  Factory->>Check: spec check names a protected path, is a plan review ahead?\n  Check-->>Factory: yes, planned at intake or asked for by the settings\n  Factory->>Factory: accept recommendations, write reasons to feedback file\n  Factory-->>Human: ticket comment with the count of reasons let through\n  Factory->>Factory: spec rewritten with the decisions, spec check passes\n  Factory->>Check: spec accepted, is a plan review ahead?\n  Check-->>Factory: yes\n  Factory-->>Human: waiting for plan approval before any code\n"],
+  PR177: ["%%{init: {\"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  agent[Spec check agent instructions]:::changed --> file[(Spec check file)]:::unchanged\n  orch[Orchestrator skill]:::changed --> cmd[grill command]:::changed\n  file --> cmd\n  cmd --> fmt[Format check]:::added\n  cmd --> beyond[Probes beyond check]:::unchanged\n  cmd --> after[Spec check outcome]:::changed\n  after --> fmt\n  bench[Benchmark]:::changed --> fmt\n  cmd --> state[(Job state)]:::unchanged\n  classDef added fill:#d1f5d9,stroke:#1a7f37,stroke-width:2px,color:#0b3d1a\n  classDef changed fill:#fff1c2,stroke:#9a6700,stroke-width:2px,color:#4d3300\n  classDef unchanged fill:#eaeef2,stroke:#8c959f,color:#24292f\n", "sequenceDiagram\n  actor Orchestrator\n  participant Agent as Spec check agent\n  participant Cmd as grill command\n  participant Check as Format check\n  Agent-->>Orchestrator: wrote a revise file with a bad line\n  Orchestrator->>Cmd: record the result as revise\n  Cmd->>Check: is the file readable?\n  Check-->>Cmd: one problem, quoting the line\n  Cmd-->>Orchestrator: refused, lists the problem, job unchanged\n  Orchestrator->>Agent: rewrite it, with the listed problem\n  Agent-->>Orchestrator: wrote a readable file\n  Orchestrator->>Cmd: record the result again\n  Cmd-->>Orchestrator: accepted, job moves on\n"],
+  PR183: ["%%{init: {\"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  grill[Spec check instructions]:::changed --> copy[Copilot copy of the instructions]:::changed\n  edit[lesson edit command]:::unchanged --> lessons[(Lessons memory)]:::changed\n  lessons --> md[Lessons page]:::changed\n  lessons --> brief[Job briefs]:::unchanged\n  brief --> grill\n  tests[Core tests]:::changed --> grill\n  classDef added fill:#d1f5d9,stroke:#1a7f37,stroke-width:2px,color:#0b3d1a\n  classDef changed fill:#fff1c2,stroke:#9a6700,stroke-width:2px,color:#4d3300\n  classDef unchanged fill:#eaeef2,stroke:#8c959f,color:#24292f\n", "sequenceDiagram\n  participant Factory\n  participant Brief as Job brief\n  participant Grill as Spec check\n  participant Spec as Spec writer\n  Factory->>Brief: build brief from matching lessons\n  Factory->>Grill: check the spec, with its standing steps 1 to 8\n  Grill->>Grill: finds one missing case of a class\n  Grill-->>Spec: one gap asking for the whole class\n  Spec-->>Factory: revised spec covering every case in one round\n"],
+};
+
+test('pull request diagrams: the diagrams of #73, #82, #172, #177 and #183 as merged pass', () => {
+  for (const [name, [component, sequence]] of Object.entries(MERGED_DIAGRAMS)) {
+    const body = PR_OK.replace(/```mermaid\nflowchart LR\n[\s\S]*?```/, () => `\`\`\`mermaid\n${component}\`\`\``)
+      .replace(/```mermaid\nsequenceDiagram\n[\s\S]*?```/, () => `\`\`\`mermaid\n${sequence}\`\`\``);
+    assert.ok(body.includes(component) && body.includes(sequence), name);
+    assert.deepEqual(validatePrDescription(body), [], name);
+  }
 });
 
 test('pull request diagrams: every flowchart gets one htmlLabels directive on top, and nothing else changes', () => {
