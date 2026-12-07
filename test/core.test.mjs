@@ -60,6 +60,7 @@ import {
   jobOnlyFindings,
   jobRules,
   lastReviewed,
+  lintMermaid,
   localSplitStatus,
   matchesAny,
   mergeConfig,
@@ -80,6 +81,7 @@ import {
   planReviewAhead,
   planStarts,
   priceRecord,
+  relativeLinks,
   renderBrief,
   renderBriefs,
   renderCheck,
@@ -2463,6 +2465,299 @@ test('pull request diagrams: every flowchart gets one htmlLabels directive on to
 
   const extra = PR_OK.replace('reads it on load.', 'reads it on load.\n\n```mermaid\n\ngraph TD\n  a --> b\n```');
   assert.ok(finishPrDescription(extra).includes(`\`\`\`mermaid\n${FLOWCHART_INIT}\n\ngraph TD\n`), 'a flowchart outside the component diagram gets it too');
+});
+
+// ---------------------------------------------------------------- docs diagrams: lintMermaid (#184)
+
+// A mermaid block whose body is a kind line and the given lines; the first given line is at N = 2 and F = 3.
+const fc = (...lines) => ['```mermaid', 'flowchart LR', ...lines, '```'].join('\n');
+const sq = (...lines) => ['```mermaid', 'sequenceDiagram', ...lines, '```'].join('\n');
+const mm = (...lines) => ['```mermaid', ...lines, '```'].join('\n');
+const at = (f, n, k = 1) => `Line ${f} (mermaid block ${k}, line ${n}): `;
+const FLOW = {
+  stray: (c) => `The character ${c} inside an unquoted label breaks the diagram. Quote the whole label, as in id["text"].`,
+  closer: (c) => `The character ${c} closes no open shape, so the diagram breaks. Delete it, or open the shape it closes.`,
+  unclosed: (c) => `This line opens a label or string that is never closed, so the diagram breaks. Close it with ${c}.`,
+  strayEnd: '"end" closes no open subgraph, so the diagram breaks. Delete it, or add the subgraph it closes.',
+  openSubgraph: 'This subgraph is never closed, so the diagram breaks. Add an end line after its contents.',
+  noClass: (c) => `Class "${c}" has no classDef, so the node renders without the style. Add classDef ${c} with a style, or fix the name.`,
+  endId: '"end" is a node id, and mermaid reads a lowercase end as the close of a subgraph. Rename the node, or write its id as End.',
+  noKind: 'The block has no diagram type, so it renders as an error. Start the block with a diagram type such as flowchart LR or sequenceDiagram.',
+  unknownKind: (w) => `"${w}" is not a mermaid diagram type, so the block renders as an error. Start the block with a diagram type such as flowchart LR or sequenceDiagram.`,
+};
+const PROBLEM_SHAPE = /^Line \d+ \(mermaid block \d+, line \d+\): [^.]+\. .+\.$/;
+
+test('docs diagrams: no mermaid block, or input that is not a string, gives no problem and never throws', () => {
+  for (const input of [undefined, null, 42, '', '# Title\n\nText.\n', '```js\nA[x (y)]\n```\n']) assert.deepEqual(lintMermaid(input), [], String(input));
+  assert.deepEqual(lintMermaid(readFileSync(new URL('../README.md', import.meta.url), 'utf8')), [], "today's README.md");
+  for (const input of ['```mermaid', '```mermaid\n', '```mermaid\n---', '```mermaid\n%%{', '```mermaid\nflowchart\n"`', '```mermaid\nflowchart\n@{', 'FEFF\r\n'])
+    assert.ok(Array.isArray(lintMermaid(input)), JSON.stringify(input));
+});
+
+test('docs diagrams: a block is any fence whose info string starts with the word mermaid', () => {
+  const broken = '  A[x (y)] --> B';
+  for (const [open, close] of [['```mermaid', '```'], ['~~~mermaid', '~~~'], ['````mermaid', '````'], ['```mermaid title="x"', '```'], ['```  mermaid', '```']]) {
+    assert.deepEqual(lintMermaid([open, 'flowchart LR', broken, close].join('\n')), [at(3, 2) + FLOW.stray('(')], open);
+  }
+  const listItem = ['- A list item:', '', '      ```mermaid', '      flowchart LR', '        A[x (y)] --> B', '      ```'].join('\n');
+  assert.deepEqual(lintMermaid(listItem), [at(5, 2) + FLOW.stray('(')], 'an opener indented inside a list item');
+  for (const open of ['```Mermaid', '```mermaidjs', '```text']) assert.deepEqual(lintMermaid([open, 'flowchart LR', broken, '```'].join('\n')), [], open);
+  assert.deepEqual(lintMermaid(['````md', '```mermaid', 'flowchart LR', broken, '```', '````'].join('\n')), [], 'a mermaid fence inside an outer fence is code');
+  const text = ['# Doc', '', fc(broken), '', fc('  A[x] --> B]')].join('\n');
+  assert.deepEqual(lintMermaid(text.replace(/\n/g, '\r\n')), lintMermaid(text), 'CRLF');
+  assert.deepEqual(lintMermaid(`FEFF${text}`), lintMermaid(text), 'a leading BOM');
+  assert.equal(lintMermaid(text).length, 2);
+});
+
+test('docs diagrams: a problem names its line in the file, its mermaid block and its line in the block', () => {
+  assert.deepEqual(lintMermaid('# Doc\n\n```text\nx\n```\n\n```mermaid\nflowchart LR\n  A[x (y)] --> B\n```\n'),
+    ['Line 9 (mermaid block 1, line 2): The character ( inside an unquoted label breaks the diagram. Quote the whole label, as in id["text"].']);
+  assert.deepEqual(lintMermaid([fc('  A --> B'), '', '```text', 'x', '```', fc('  A[x (y)] --> B')].join('\n')), [at(11, 2, 2) + FLOW.stray('(')]);
+});
+
+test('docs diagrams: the kind line comes after blank lines, frontmatter and %% lines, and is matched case-sensitively', () => {
+  assert.deepEqual(lintMermaid(mm('flowchar LR', '  A --> B')), [at(2, 1) + FLOW.unknownKind('flowchar')]);
+  assert.deepEqual(lintMermaid(mm('Flowchart LR', '  A --> B')), [at(2, 1) + FLOW.unknownKind('Flowchart')]);
+  assert.deepEqual(lintMermaid(mm('', '%% note', 'flowchar;')), [at(4, 3) + FLOW.unknownKind('flowchar')], 'the word stops at a semicolon');
+  for (const body of [[], [''], ['', '%% a comment'], ['%%{init: {"theme": "dark"}}%%'], ['---', 'title: x'], ['%%{', '  init: {}', 'flowchart LR'], [';']])
+    assert.deepEqual(lintMermaid(mm(...body)), [at(2, 1) + FLOW.noKind], JSON.stringify(body));
+  for (const kind of ['sequenceDiagram', 'flowchart', 'graph', 'flowchart-elk', 'pie', 'stateDiagram-v2', 'C4Context', 'zenuml', 'architecture-beta', 'treeView-beta', 'swimlane-beta', 'railroad-ebnf-beta'])
+    assert.deepEqual(lintMermaid(mm(kind)), [], kind);
+});
+
+test('docs diagrams: only flowchart and sequence blocks are read past the kind line', () => {
+  for (const kind of ['pie', 'stateDiagram-v2', 'gantt', 'mindmap']) assert.deepEqual(lintMermaid(mm(kind, '  A[x (y)]')), [], kind);
+  for (const kind of ['flowchart TD', 'graph LR', 'flowchart-elk TB']) assert.deepEqual(lintMermaid(mm(kind, '  A[x (y)]')), [at(3, 2) + FLOW.stray('(')], kind);
+});
+
+test('docs diagrams: frontmatter and directives before the kind line are not read as diagram text', () => {
+  for (const body of [
+    ['---', 'title: a; b (c', '---', 'flowchart LR', '  A --> B'],
+    ['%%{init: {"theme": "dark"}}%%', 'graph LR', '  A --> B'],
+    ['%%{', '  init: {"theme": "dark"}', '}%%', 'graph TD;', '  A --> B'],
+    ['---', 'title: a; b', '---', 'sequenceDiagram', '  A->>B: x'],
+    ['', '', 'flowchart LR', '  A --> B'],
+  ]) assert.deepEqual(lintMermaid(mm(...body)), [], body.join(' / '));
+  assert.deepEqual(lintMermaid(mm('---', 'title: x', '---', 'flowchart LR', '  A[x (y)]')), [at(6, 5) + FLOW.stray('(')], 'lines keep their numbers');
+});
+
+test('docs diagrams: a sequence block gets the pull request sequence rules, with the block prefix', () => {
+  assert.deepEqual(lintMermaid(sq('  A->>B: a; b')), ['Line 3 (mermaid block 1, line 2): mermaid reads ";" as the end of a statement, so the rest of the line breaks the diagram. Write a comma instead, or #59; where a semicolon is really meant.']);
+  assert.deepEqual(lintMermaid(sq('  A->>node --test: x')), ['Line 3 (mermaid block 1, line 2): "node --test" is a participant name in a message, and mermaid reads "--" as part of an arrow. Declare it once as "participant NodeTest as node --test" and use NodeTest in messages.']);
+  for (const line of ['  A->>B: fixes #12', '  A->>Box: x', '  A=>B: hi']) {
+    const problems = lintMermaid(sq(line));
+    assert.equal(problems.length, 1, line);
+    assert.ok(problems[0].startsWith(at(3, 2)), line);
+  }
+  assert.deepEqual(lintMermaid(sq('  participant A', '  A->>B: a #59; b', '  pr-preview->>B: x')), []);
+});
+
+test('docs diagrams: flowchart shapes, arrows, comments, meta and edge text that mermaid parses pass', () => {
+  for (const block of [
+    fc('  A[x] --> B(r) & C((c)) & D{d} & E{{e}} & F[(f)] & G([g]) & H[[h]] & I(((i)))'),
+    fc('  A --> B>asym] & C[/lean/] & D[\\lean\\] & E[/trap\\] & F[\\trap/] & G(-e-)'),
+    fc('  1[One] --> 2', '  box-->B', '  A o--o B', '  A x--x B', '  A --o B', '  A <--> B', '  A ==> B', '  A --- B', '  A -- text --> B', '  A -. text .-> B', '  A --> B & C'),
+    fc('  A -- one<br>two --> B'), fc('  A -- <b>bold</b> text --> B'), fc('  A[one<br>two] --> B'), fc('  A[x] --> B %% see (x'),
+    fc('  A[x] --> B@{ shape: rect, label: "x (y)" }'), fc('  A[x ~~~ y] --> B'), fc('  A[a; b --> c] --> B'), fc('  A[one<br>two<br/>three] --> B'),
+    fc('  A[say #quot;hi#quot;] --> B'), fc('  A[first', '  second] --> B'), fc('  endpoint[E] --> backend'), fc('  A -- v2>v1 --> B'), fc('  A -- a ( b --> B'),
+    fc('  A -- a [ b --> B'), fc('  A -- step 1) --> B'), fc('  A -- step (1) --> B'), fc('  A == a (b) ==> B'), fc('  A -. a [b] .-> B'), fc('  A -.text.-> B'),
+    fc('  A -- say "hi" --> B'), fc('  A -- "a --> (b" --> B'), fc('  A -- a {b', '  c} --> B'), fc('  A -.-> B', '  C -..-> D[x]'), fc('  A -- x:::nope --> B'),
+    fc('  A -- no arrow', '  B[x (y)]'),
+  ]) assert.deepEqual(lintMermaid(block), [], block);
+});
+
+test('docs diagrams: a bracket, brace, pipe or quote inside an unquoted label is named once (F1)', () => {
+  assert.deepEqual(lintMermaid(fc('  A[x (y)] --> B')), ['Line 3 (mermaid block 1, line 2): The character ( inside an unquoted label breaks the diagram. Quote the whole label, as in id["text"].']);
+  for (const [line, c] of [
+    ['  A[x "y" z] --> B', '"'], ['  A["x" y] --> B', '"'], ['  A[x "y"] --> B', '"'], ['  A[a {b}] --> B', '{'],
+    ['  A[a|b] --> B', '|'], ['  A -->|a (b)| B', '('], ['  A[x (y) (z)] --> B', '('],
+  ]) assert.deepEqual(lintMermaid(fc(line)), [at(3, 2) + FLOW.stray(c)], line);
+  assert.deepEqual(lintMermaid(fc('  subgraph one [Title (x)]', '  A', '  end')), [at(3, 2) + FLOW.stray('(')]);
+  for (const block of [
+    fc('  A["x (y)"] --> B'), fc('  A["x; y --> (z) [w] {v} |u| ~~~"]'), fc('  A["`**bold** (x)`"]'), fc('  A["first', '  second (x)"]'),
+    fc('  A[ "x (y)" ]'), fc('  n_2[("x (y)")]'), fc('  A -->|"a (b)"| B'), fc('  A -->|yes| B{d}'), fc('  subgraph gh ["GitHub (host)"]', '  A', '  end'),
+  ]) assert.deepEqual(lintMermaid(block), [], block);
+});
+
+test('docs diagrams: a closer outside any shape is named (F3)', () => {
+  assert.deepEqual(lintMermaid(fc('  A[x] --> B]')), ['Line 3 (mermaid block 1, line 2): The character ] closes no open shape, so the diagram breaks. Delete it, or open the shape it closes.']);
+  assert.deepEqual(lintMermaid(fc('  A[x] --> B )')), [at(3, 2) + FLOW.closer(')')]);
+  assert.deepEqual(lintMermaid(fc('  A[x]] --> B')), [at(3, 2) + FLOW.closer(']')]);
+  assert.deepEqual(lintMermaid(fc('  A --> B}')), [at(3, 2) + FLOW.closer('}')]);
+});
+
+test('docs diagrams: a label or string still open at the end of the block is named where it opened (F4)', () => {
+  assert.deepEqual(lintMermaid(fc('  A[x --> B')), [at(3, 2) + FLOW.unclosed(']')]);
+  assert.deepEqual(lintMermaid(fc('  A["x] --> B')), [at(3, 2) + FLOW.unclosed('"')]);
+  assert.deepEqual(lintMermaid(fc('  A -->|yes B')), [at(3, 2) + FLOW.unclosed('|')]);
+  assert.deepEqual(lintMermaid(fc('  A["`x --> B')), [at(3, 2) + FLOW.unclosed('`"')], 'a markdown string');
+  assert.deepEqual(lintMermaid(fc('  A[(x] --> B')), [at(3, 2) + FLOW.stray(']'), at(3, 2) + FLOW.unclosed(')]')]);
+  assert.deepEqual(lintMermaid(fc('  A(x] --> B')), [at(3, 2) + FLOW.stray(']'), at(3, 2) + FLOW.unclosed(')')]);
+  assert.deepEqual(lintMermaid(fc('  A -- say "hi --> B')), ['Line 3 (mermaid block 1, line 2): This line opens a label or string that is never closed, so the diagram breaks. Close it with ".']);
+  assert.deepEqual(lintMermaid(fc('  A --> B', '  C -- x "y --> D', '  E --> F')), [at(4, 3) + FLOW.unclosed('"')]);
+  assert.deepEqual(lintMermaid(fc('  A[x', '  y', '  z')), [at(3, 2) + FLOW.unclosed(']')], 'named at the line it opened');
+  assert.deepEqual(lintMermaid(['```mermaid', 'flowchart LR', '  A[x'].join('\n')), ['Line 3 (mermaid block 1, line 2): ' + FLOW.unclosed(']')], 'an unclosed fence runs to the end of the text');
+  assert.deepEqual(lintMermaid(fc('  A@{ shape: rect')), [], 'a block ending in meta');
+  assert.deepEqual(lintMermaid(fc('  A -- text')), [], 'a block ending in edge text with no quote open');
+});
+
+test('docs diagrams: subgraph and end lines must pair up (F5)', () => {
+  assert.deepEqual(lintMermaid(fc('  subgraph one', '  A')), [at(3, 2) + FLOW.openSubgraph]);
+  assert.deepEqual(lintMermaid(fc('  A --> B', '  end')), [at(4, 3) + FLOW.strayEnd]);
+  assert.deepEqual(lintMermaid(fc('  subgraph s', '  A', '  End')), [at(3, 2) + FLOW.openSubgraph]);
+  assert.deepEqual(lintMermaid(fc('  subgraph one; A; end')), [at(3, 2) + FLOW.openSubgraph], 'a known over-report');
+  assert.deepEqual(lintMermaid(fc('  subgraph a', '  A', '  end', '  end')), [at(6, 5) + FLOW.strayEnd]);
+  assert.deepEqual(lintMermaid(fc('  subgraph a', '  subgraph b')), [at(3, 2) + FLOW.openSubgraph, at(4, 3) + FLOW.openSubgraph], 'in opening order');
+  for (const block of [
+    fc('  subgraph one', '  A', '  end', '  subgraph two', '  subgraph inner', '  B', '  end', '  end'),
+    fc('  subgraph one [Title]', '  direction TB', '  A', '  end;'),
+    fc('  subgraph x', '  A', '  end %% done'),
+    fc('  subgraph endgame', '  A', '  end'),
+  ]) assert.deepEqual(lintMermaid(block), [], block);
+});
+
+test('docs diagrams: a class with no classDef is named once, at its first use (F6)', () => {
+  assert.deepEqual(lintMermaid(fc('  a:::nope')), ['Line 3 (mermaid block 1, line 2): Class "nope" has no classDef, so the node renders without the style. Add classDef nope with a style, or fix the name.']);
+  assert.deepEqual(lintMermaid(fc('  class a nope')), [at(3, 2) + FLOW.noClass('nope')]);
+  assert.deepEqual(lintMermaid(fc('  a:::nope --> b:::nope')), [at(3, 2) + FLOW.noClass('nope')]);
+  assert.deepEqual(lintMermaid(fc('  a:::constructor')), [at(3, 2) + FLOW.noClass('constructor')]);
+  assert.deepEqual(lintMermaid(fc('  a:::two', '  b:::one', '  c:::two')), [at(3, 2) + FLOW.noClass('two'), at(4, 3) + FLOW.noClass('one')], 'first-use order');
+  for (const block of [
+    fc('  a:::default'), fc('  a:::late', '  classDef late fill:#fff'), fc('  classDef x,y fill:#fff', '  a:::y', '  class b x;'),
+    fc('  classDef constructor fill:#fff', '  a:::constructor'), fc('  a["x:::nope"]'),
+  ]) assert.deepEqual(lintMermaid(block), [], block);
+});
+
+test('docs diagrams: a lowercase end as a node id is named with the block prefix', () => {
+  assert.deepEqual(lintMermaid(fc('  end[E] --> B')), ['Line 3 (mermaid block 1, line 2): "end" is a node id, and mermaid reads a lowercase end as the close of a subgraph. Rename the node, or write its id as End.']);
+  assert.deepEqual(lintMermaid(fc('  A[x] --> end')), [at(3, 2) + FLOW.endId]);
+});
+
+test('docs diagrams: problems come block by block, and in a flowchart by rule', () => {
+  assert.deepEqual(lintMermaid(fc('  subgraph s', '  A[x (y)] --> B]', '  c:::nope', '  D[open')),
+    [at(4, 3) + FLOW.stray('('), at(4, 3) + FLOW.closer(']'), at(6, 5) + FLOW.unclosed(']'), at(3, 2) + FLOW.openSubgraph, at(5, 4) + FLOW.noClass('nope')]);
+  assert.deepEqual(lintMermaid(fc('  end --> B[x (y)]')), [at(3, 2) + FLOW.endId, at(3, 2) + FLOW.stray('(')], 'the end rule first');
+  assert.deepEqual(lintMermaid([sq('  A->>B: a; b'), fc('  A]')].join('\n')), [at(3, 2) + SEMICOLON_PROBLEM, at(7, 2, 2) + FLOW.closer(']')]);
+});
+const SEMICOLON_PROBLEM = 'mermaid reads ";" as the end of a statement, so the rest of the line breaks the diagram. Write a comma instead, or #59; where a semicolon is really meant.';
+
+const CLEAN_FLOWCHART = [
+  '---',
+  'title: The factory (overview)',
+  '---',
+  '%%{init: {"flowchart": {"htmlLabels": false}}}%%',
+  'flowchart LR',
+  '  %% stages',
+  '  subgraph factory [The factory]',
+  '    direction TB',
+  '    intake[Intake]:::stage --> spec[Spec<br>and check]:::stage',
+  '    spec --> build[(Build)]:::stage',
+  '  end',
+  '  subgraph gh ["GitHub (host)"]',
+  '    issue([Issue]) -->|"labelled factory"| intake',
+  '    pr{{Pull request}}',
+  '  end',
+  '  build -- opens --> pr',
+  '  n1["quoted; with --> and (brackets)"] -.-> pr',
+  '  m["`**Markdown** text`"]',
+  '  legend[Legend: green is new, grey is not]:::added',
+  '  endpoint --> backend',
+  '  classDef stage fill:#eef,stroke:#333',
+  '  classDef added,changed fill:#d1f5d9',
+  '  class pr stage',
+  '  style legend fill:#fff',
+  '  linkStyle 0 stroke:#f00',
+  '  click issue "https://github.com" "Open"',
+];
+
+test('docs diagrams: a clean flowchart using every construct the lint reads passes, with LF or CRLF', () => {
+  assert.deepEqual(lintMermaid(mm(...CLEAN_FLOWCHART)), []);
+  assert.deepEqual(lintMermaid(mm(...CLEAN_FLOWCHART).replace(/\n/g, '\r\n')), []);
+});
+
+test('docs diagrams: every problem is one sentence on what breaks and one on the fix, after the prefix', () => {
+  const problems = [
+    fc('  A[x (y)] --> B]', '  c:::nope', '  end', '  end[E] --> B', '  D[open'), fc('  subgraph s', '  A -->|a (b)| B'), fc('  A["x] --> B'),
+    fc('  A -- say "hi --> B'), fc('  A["`x'), mm('flowchar LR'), mm(), sq('  A->>B: a; b', '  A->>node --test: x', '  A->>B: fixes #12', '  A->>Box: x', '  A=>B: hi'),
+  ].flatMap((b) => lintMermaid(b));
+  assert.ok(problems.length >= 15);
+  for (const p of problems) assert.match(p, PROBLEM_SHAPE);
+});
+
+test('docs diagrams: validatePrDescription runs none of the new flowchart rules', () => {
+  const body = withComponent('flowchart LR', '  subgraph s', '  a:::added --> b:::unchanged');
+  assert.deepEqual(validatePrDescription(body), []);
+});
+
+// Boundary probes S1 to S5, S8 and S9: the input lines go after the kind line, before a classDef for "ok".
+const probeFlow = (...lines) => mm('flowchart LR', ...lines.map((l) => `  ${l}`), '  classDef ok fill:#fff');
+
+test('docs diagrams: boundary probes for flowchart blocks', () => {
+  const pass = [
+    [], ['A[x] --> B', 'A[x] --> B'], ['1[One] --> 2'], ['endpoint[E] --> backend'], ['A[x ~~~ y] --> B'], ['A[a; b --> c] --> B'],
+    ['A[one<br>two<br/>three] --> B'], ['A[say #quot;hi#quot;] --> B'], ['A[Legend: green is new, 50%] --> B'], ['A[first', 'second] --> B'],
+    ['A[x] --> B(r) & C((c)) & D{d} & E{{e}} & F[(f)] & G([g]) & H[[h]] & I(((i)))'],
+    ['A --> B>asym] & C[/lean/] & D[\\lean\\] & E[/trap\\] & F[\\trap/] & G(-e-)'],
+    ['A[x] -- text --> B'], ['A -- one<br>two --> B'], ['A -- <b>bold</b> text --> B'], ['A[x] -. text .-> B'], ['A -- v2>v1 --> B'],
+    ['A -- a ( b --> B'], ['A -- a [ b --> B'], ['A -- step 1) --> B'], ['A -- step (1) --> B'], ['A == a (b) ==> B'], ['A -. a [b] .-> B'],
+    ['A -- say "hi" --> B'], ['A <-- text --> B'], ['A -- text --x B'], ['A x-- a ( b --o B'], ['A -.. text ..-> B'], ['A -- text', 'B --> C'],
+    ['A -- "a --> (b" --> B'], ['A -- no arrow', 'B[x (y)]'], ['A -.-> B', 'C -..-> D[x]'],
+    ['box-->B', 'A o--o B', 'A x--x B', 'A --o B', 'A <--> B', 'A ==> B', 'A --- B', 'A --> B & C'],
+    ['A[x] --> B %% see (x'], ['A[x] --> B@{ shape: rect, label: "x (y)" }'], ['A[x] --> B'], ['A["a (b)"] --> B["c [d]"]'], ['q1["x"]'],
+    ['n_2[("x (y)")]'], ['A["x; y --> (z) [w] {v} |u| ~~~"]'], ['A["`**bold** (x)`"]'], ['A["first', 'second (x)"]'], ['A[ "x (y)" ]'],
+    ['A --> B'], ['A -->|yes| B', 'A -->|yes| B'], ['A[x] -->|yes| B'], ['A -->|"a (b)"| B'], ['A -->|a; b| B'], ['A -->|yes| B{d}'],
+    ['subgraph one', 'A', 'end', 'subgraph two', 'subgraph inner', 'B', 'end', 'end'], ['subgraph one [Title]', 'direction TB', 'A', 'end;'],
+    ['subgraph gh ["GitHub (host)"]', 'A', 'end %% done'], ['subgraph endgame', 'A', 'end'], ['a:::ok --> b:::ok'], ['endpoint:::ok'],
+    ['a:::default'], ['a:::late', 'classDef late fill:#fff'], ['classDef x,y fill:#fff', 'a:::y', 'class b x;'],
+    ['classDef constructor fill:#fff', 'a:::constructor'], ['a["x:::nope"]'],
+  ];
+  const hold = [
+    ['A[x (y)] --> B'], ['A[x] --> B]'], ['A[x "y" z] --> B'], ['A[x --> B'], ['A[a {b}] --> B'], ['A[a|b] --> B'], ['A[x] --> B )'],
+    ['A[x]] --> B'], ['A[(x] --> B'], ['A(x] --> B'], ['end[E] --> B'], ['A -- "go --> end" --> B'], ['A -- 5" screen --> B'],
+    ['A -- use --force ( x --> B'], ['A -- say "hi --> B'], ['A[x] --> end'], ['A["x" y] --> B'], ['A["x] --> B'], ['A[x "y"] --> B'],
+    ['A -->|a (b)| B'], ['A -->|yes B'], ['subgraph one', 'A'], ['A --> B', 'end'], ['subgraph one; A; end'], ['subgraph s', 'A', 'End'],
+    ['subgraph a', 'A', 'end', 'end'], ['subgraph one [Title (x)]', 'A', 'end'], ['a:::nope'], ['class a nope'], ['a:::constructor'],
+  ];
+  for (const lines of pass) assert.deepEqual(lintMermaid(probeFlow(...lines)), [], lines.join(' / '));
+  for (const lines of hold) assert.notDeepEqual(lintMermaid(probeFlow(...lines)), [], lines.join(' / '));
+});
+
+test('docs diagrams: boundary probes for the kind line and sequence blocks', () => {
+  const pass = [
+    ['flowchart LR', 'flowchart LR', 'A --> B'], ['graph TD', 'A --> B'], ['flowchart-elk TB', 'A --> B'], ['stateDiagram-v2', 'A[x (y)]'],
+    ['pie'], ['C4Context'], ['---', 'title: a; b (c', '---', 'flowchart LR', 'A --> B'], ['%%{init: {"theme": "dark"}}%%', 'graph LR', 'A --> B'],
+    ['%%{', 'init: {"theme": "dark"}', '}%%', 'graph LR', 'A --> B'], ['graph TD;', 'A --> B'], ['flowchart', 'A --> B'], ['graph TD; A[x (y)] --> B'],
+  ];
+  const hold = [[], ['flowchar LR'], ['Flowchart LR'], ['---', 'title: x'], ['%% a comment'], ['%%{init: {"theme": "dark"}}%%']];
+  for (const body of pass) assert.deepEqual(lintMermaid(mm(...body)), [], body.join(' / '));
+  for (const body of hold) assert.notDeepEqual(lintMermaid(mm(...body)), [], body.join(' / '));
+  const seqPass = [['participant A'], ['A->>B: hi', 'A->>B: hi'], ['pr-preview->>B: x'], ['A->>B: a #59; b']];
+  const seqHold = [['A->>B: a; b'], ['A->>node --test: x'], ['A->>Box: x'], ['A->>B: fixes #12']];
+  for (const lines of seqPass) assert.deepEqual(lintMermaid(sq(...lines.map((l) => `  ${l}`))), [], lines.join(' / '));
+  for (const lines of seqHold) assert.notDeepEqual(lintMermaid(sq(...lines.map((l) => `  ${l}`))), [], lines.join(' / '));
+});
+
+// ---------------------------------------------------------------- docs links: relativeLinks (#184)
+
+test('docs links: relativeLinks reads inline links, images and reference definitions outside code', () => {
+  for (const input of [undefined, null, 42, {}]) assert.deepEqual(relativeLinks(input), []);
+  const one = (target, line = 1) => [{ line, target }];
+  for (const [input, want] of [
+    ['See [a](docs/a.md) and ![i](img/x.png).', [{ line: 1, target: 'docs/a.md' }, { line: 1, target: 'img/x.png' }]],
+    ['[![b](LICENSE)](docs/a.md)', [{ line: 1, target: 'LICENSE' }, { line: 1, target: 'docs/a.md' }]], ['[a](docs/a.md#sec)', one('docs/a.md')],
+    ['[a](<my file.md>)', one('my file.md')], ['[a](a.md "T")', one('a.md')], ["[a](a.md 'T')", one('a.md')], ['[a](a.md (T))', one('a.md')],
+    ['[a](my%20file.md)', one('my file.md')], ['[a](bad%zz.md)', one('bad%zz.md')], ['[w](wiki/Foo_(bar).md)', one('wiki/Foo_(bar).md')],
+    ['[a](a.md?raw=1)', one('a.md')], ['[a](/docs/a.md)', one('/docs/a.md')], ['[r]: docs/ref.md "T"', one('docs/ref.md')],
+    ['   [r]: <docs/ref.md>', one('docs/ref.md')], ["[r]: LICENSE 'T'", one('LICENSE')], ['x\r\n[a](b.md)', one('b.md', 2)], ['FEFF[a](b.md)', one('b.md')],
+    ['[a](a\\_b.md)', one('a_b.md')], ['[a](a\\).md)', one('a).md')], ['[a](a\\(b.md)', one('a(b.md')], ['[a](<a\\>b.md>)', one('a>b.md')],
+    ['[r]: a\\_b.md', one('a_b.md')], ['[a](a\\\\b.md)', one('a\\b.md')], ['[a](a\\\\)', one('a\\')], ['[a](docs\\Guide.md)', one('docs\\Guide.md')],
+    ['[a](a\\#b.md)', one('a')], ['[a](a&amp;b.md)', one('a&amp;b.md')], ['[a](  LICENSE  )', one('LICENSE')], ['`x` [a](b.md) `[c](d.md)`', one('b.md')],
+    ['[a](one.md)\n\n```\n[b](two.md)\n```\n[c](three.md)', [{ line: 1, target: 'one.md' }, { line: 6, target: 'three.md' }]],
+    ['- item\n\n      ```\n      [b](two.md)\n      ```', []], ['[a](https://x.example)', []], ['[m](mailto:a@example.com)', []], ['[h](#top)', []],
+    ['[e]()', []], ['[p](//cdn.example.com/x)', []], ['[q](?x=1)', []], ['[a](b c)', []], ['[a](unclosed', []], ['`[a](missing.md)`', []], ['    [r]: x.md', []],
+    ['[^1]: a footnote', []], ['[r]:', []], ['[Note]: see the gate section below', []], ['[r]: nope.md and more words', []], ['[a](<no close)', []],
+    ['```\n[a](missing.md)\n```', []],
+  ]) assert.deepEqual(relativeLinks(input), want, JSON.stringify(input));
 });
 
 test('start slow: nothing merges without a human until auto-merge is switched on', () => {

@@ -2152,12 +2152,12 @@ function misreadName(name) {
  * Lines count from the first line inside the fence, as GitHub's "Parse error on line N" does. A line it cannot read passes.
  * The rules are read from mermaid 11.17.2's lexer; "Known gaps" in factory/DESIGN.md lists what they miss and over-report.
  */
-function lintSequence(body) {
+function lintSequence(body, at = (n) => `Sequence diagram, line ${n}: `) {
   const problems = [];
   for (const [i, raw] of body.split('\n').entries()) {
     const line = raw.trim();
     if (!line || line.startsWith('%%')) continue;
-    const at = `Sequence diagram, line ${i + 1}: `;
+    const prefix = at(i + 1);
     const colon = line.indexOf(':');
     const first = line.split(/\s/, 1)[0];
     const head = colon < 0 ? '' : line.slice(0, colon);
@@ -2169,15 +2169,15 @@ function lintSequence(body) {
         if (!reads) continue;
         const id = name.split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join('') || 'Participant';
         const safeId = KEYWORD_NAME.test(id) ? `${id}Participant` : id;
-        problems.push(`${at}"${name}" is a participant name in a message, and mermaid reads ${reads}. Declare it once as "participant ${safeId} as ${name}" and use ${safeId} in messages.`);
+        problems.push(`${prefix}"${name}" is a participant name in a message, and mermaid reads ${reads}. Declare it once as "participant ${safeId} as ${name}" and use ${safeId} in messages.`);
       }
     } else if (mayBeMessage && head.includes('>')) {
-      problems.push(`${at}"${head.trim()}" has no arrow mermaid knows. Use one of ->>, -->>, ->, -->.`);
+      problems.push(`${prefix}"${head.trim()}" has no arrow mermaid knows. Use one of ->>, -->>, ->, -->.`);
     }
     // Only a message's text is read for ";": a ";" in its names is reported above.
-    if ((ends ? line.slice(colon + 1) : line).replace(ENTITY, '').includes(';')) problems.push(at + SEMICOLON_FIX);
+    if ((ends ? line.slice(colon + 1) : line).replace(ENTITY, '').includes(';')) problems.push(prefix + SEMICOLON_FIX);
     const text = ends || (colon >= 0 && first.toLowerCase() === 'note') ? line.slice(colon + 1) : '';
-    if (text.replace(ENTITY, '').includes('#')) problems.push(at + HASH_FIX);
+    if (text.replace(ENTITY, '').includes('#')) problems.push(prefix + HASH_FIX);
   }
   return problems;
 }
@@ -2187,13 +2187,13 @@ const FLOW_END_START = /^end(?=\s*(?:[-[({>&@]|:::|==|~~~))/;
 const FLOW_END_AFTER = /(?:-->|---|===|==>|\.->|-\.+-|--[ox]|~~~)\s*(?:\|[^|]*\|\s*)?end(?!\w)/;
 
 /** The flowchart lines mermaid 11 cannot parse that a line-by-line reading can find, one message each. */
-function lintFlowchart(body) {
+function lintFlowchart(body, at = (n) => `Component diagram, line ${n}: `) {
   const problems = [];
   for (const [i, raw] of body.split('\n').entries()) {
     const line = raw.trim();
     if (line.startsWith('%%') || line === 'end') continue;
     if (FLOW_END_START.test(line) || FLOW_END_AFTER.test(line)) {
-      problems.push(`Component diagram, line ${i + 1}: "end" is a node id, and mermaid reads a lowercase end as the close of a subgraph. Rename the node, or write its id as End.`);
+      problems.push(`${at(i + 1)}"end" is a node id, and mermaid reads a lowercase end as the close of a subgraph. Rename the node, or write its id as End.`);
     }
   }
   return problems;
@@ -2262,6 +2262,317 @@ const withFlowchartInit = (text) => text.replace(/```mermaid\n([\s\S]*?)```/g, (
   if (!trimmed.includes(FLOWCHART_INIT) && trimmed.some((l) => l.startsWith('%%{init'))) return block;
   return `\`\`\`mermaid\n${[FLOWCHART_INIT, ...lines.filter((_, i) => trimmed[i] !== FLOWCHART_INIT)].join('\n')}\`\`\``;
 });
+
+// ---------------------------------------------------------------- docs: mermaid blocks and relative links
+
+// The words the detectors of mermaid 11.17.2 match, for the diagrams packages/mermaid/src/diagram-api/diagram-orchestration.ts
+// registers; zenuml is the external plugin's.
+const MERMAID_KINDS = new Set(`C4Context C4Container C4Component C4Dynamic C4Deployment kanban classDiagram classDiagram-v2 erDiagram gantt info pie
+  requirement requirementDiagram sequenceDiagram flowchart flowchart-elk graph timeline gitGraph stateDiagram stateDiagram-v2 journey quadrantChart
+  sankey sankey-beta packet packet-beta xychart xychart-beta block block-beta mindmap architecture architecture-beta radar radar-beta treemap
+  treemap-beta zenuml swimlane-beta treeView-beta eventmodeling ishikawa ishikawa-beta venn-beta wardley-beta cynefin-beta railroad-beta
+  railroad-ebnf-beta railroad-abnf-beta railroad-peg-beta`.split(/\s+/));
+const FLOWCHART_KINDS = new Set(['flowchart', 'flowchart-elk', 'graph']);
+const MERMAID_FENCE = /^[ \t]*(?:`{3,}|~{3,})[ \t]*mermaid(?:[ \t]|$)/;
+const KIND_FIX = 'Start the block with a diagram type such as flowchart LR or sequenceDiagram.';
+
+/** The index of a mermaid body's kind line, past blank lines, YAML frontmatter, %% lines and %%{ directives; -1 when there is none. */
+function kindLineIndex(lines) {
+  let i = 0;
+  while (i < lines.length && !lines[i].trim()) i++;
+  if (lines[i]?.trim() === '---') {
+    do i++; while (i < lines.length && lines[i].trim() !== '---');
+    i++;
+  }
+  for (; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (t && !t.startsWith('%%')) return i;
+    if (t.startsWith('%%{') && !t.includes('}%%')) {
+      do i++; while (i < lines.length && !lines[i].includes('}%%'));
+    }
+  }
+  return -1;
+}
+
+/**
+ * The problems in every mermaid block of a Markdown text, each prefixed `Line F (mermaid block K, line N): `, where F is the
+ * line in the text and N the line in the block, as GitHub's "Parse error on line N" counts. Sequence blocks get the same rules
+ * as a pull request's sequence diagram, flowcharts the `end` rule and flowchartSyntax, other known kinds nothing.
+ * It reads mermaid 11.17.2's rules; it does not prove a diagram renders. "Known gaps" in factory/DESIGN.md lists its limits.
+ */
+export function lintMermaid(text) {
+  const lines = fenced(typeof text === 'string' ? text : '', true);
+  const problems = [];
+  let k = 0;
+  for (const [opener, l] of lines.entries()) {
+    if (!l.opens || !MERMAID_FENCE.test(l.line)) continue;
+    let end = opener + 1;
+    while (end < lines.length && lines[end].inFence && !lines[end].opens) end++;
+    // `end` is past the closing line, unless the last fence never closes.
+    const closed = end < lines.length || !lines.unclosed;
+    const body = lines.slice(opener + 1, closed ? end - 1 : end).map((b) => b.line);
+    const block = ++k;
+    const at = (n) => `Line ${opener + 1 + n} (mermaid block ${block}, line ${n}): `;
+    problems.push(...lintBlock(body, at));
+  }
+  return problems;
+}
+
+function lintBlock(body, at) {
+  const kindAt = kindLineIndex(body);
+  const word = kindAt < 0 ? '' : body[kindAt].trim().match(/^[^\s;]*/)[0];
+  if (!word) return [`${at(1)}The block has no diagram type, so it renders as an error. ${KIND_FIX}`];
+  if (!MERMAID_KINDS.has(word)) return [`${at(kindAt + 1)}"${word}" is not a mermaid diagram type, so the block renders as an error. ${KIND_FIX}`];
+  const blanked = body.map((line, i) => (i < kindAt ? '' : line));
+  if (word === 'sequenceDiagram') return lintSequence(blanked.join('\n'), at);
+  if (FLOWCHART_KINDS.has(word)) return [...lintFlowchart(blanked.join('\n'), at), ...flowchartSyntax(blanked, kindAt, at)];
+  return [];
+}
+
+// Label openers, longest first, with the closers each accepts (the first is the one a fix names).
+const FLOW_SHAPES = [
+  ['(((', [')))']], ['[[', [']]']], ['[(', [')]']], ['[/', ['/]', '\\]']], ['[\\', ['\\]', '/]']], ['((', ['))']], ['([', ['])']],
+  ['(-', ['-)']], ['{{', ['}}']], ['[', [']']], ['(', [')']], ['{', ['}']],
+];
+const FLOW_STRAY = new Set(['(', ')', '[', ']', '{', '}', '|', '"']);
+const FLOW_SKIPPED = new Set(['style', 'classDef', 'class', 'linkStyle', 'click']);
+const FLOW_END_LINE = /^end(?:\s*;)?\s*(?:%%.*)?$/;
+const CLASS_NAME = /[\w-]+/y; // sticky, so a name is read at a position without copying the line
+const MD_OPEN = '"`';
+const MD_CLOSE = '`"';
+const isWordChar = (c) => c !== undefined && /\w/.test(c);
+const stringCloser = (mode) => (mode === 'md' ? MD_CLOSE : '"');
+// The length of the run of one repeated character starting at j.
+const runLength = (line, j) => { let r = 1; while (line[j + r] === line[j]) r++; return r; };
+
+/**
+ * Flowchart syntax that breaks mermaid 11.17.2 (read from packages/mermaid/src/diagrams/flowchart/parser/flow.jison):
+ * a bracket, brace, pipe or quote inside an unquoted label (F1), a closer with no shape open (F3), a label or string never
+ * closed (F4), subgraph and end lines that do not pair (F5), and a class with no classDef (F6). One left-to-right scan
+ * from the line after the kind line, so labels, strings and edge text may run across lines.
+ */
+function flowchartSyntax(lines, kindAt, at) {
+  const scanned = [];
+  const defined = new Set(['default']);
+  for (const line of lines) {
+    const m = line.trim().match(/^classDef\s+([\w,-]+)/);
+    if (m) for (const name of m[1].split(',')) defined.add(name);
+  }
+  const used = new Map(); // class name to the line of its first use
+  const use = (name, n) => { if (!used.has(name)) used.set(name, n); };
+  const subgraphs = [];
+  let mode = 'out'; // out, label, string, md, meta, edge
+  let label = null; // { closers, n, state: start | unquoted | quoted, reported }
+  let str = null; // { n, parent: out | label }
+  let edge = null; // { close: '-' | '=' | '.', quote: line of an open quote, or null }
+  let skipTo = null;
+  for (let i = kindAt + 1; i < lines.length; i++) {
+    const line = lines[i];
+    const n = i + 1;
+    if (skipTo) { if (line.includes(skipTo)) skipTo = null; continue; }
+    let j = 0;
+    const openString = (parent) => {
+      str = { n, parent };
+      mode = line.startsWith(MD_OPEN, j) ? 'md' : 'string';
+      j += mode === 'md' ? 2 : 1;
+    };
+    if (mode === 'out') {
+      const t = line.trim();
+      if (t.startsWith('%%')) {
+        if (t.startsWith('%%{') && !t.includes('}%%')) skipTo = '}%%';
+        continue;
+      }
+      const first = t.split(/\s/, 1)[0];
+      if (FLOW_SKIPPED.has(first) || t.startsWith('accTitle') || t.startsWith('accDescr')) {
+        const cls = first === 'class' && t.match(/^class\s+\S+\s+([\w-]+)/);
+        if (cls) use(cls[1], n);
+        if (/^accDescr\s*\{/.test(t) && !t.includes('}')) skipTo = '}';
+        continue;
+      }
+      if (FLOW_END_LINE.test(t)) {
+        if (subgraphs.length) subgraphs.pop();
+        else scanned.push(`${at(n)}"end" closes no open subgraph, so the diagram breaks. Delete it, or add the subgraph it closes.`);
+        continue;
+      }
+      if (/^subgraph(?:\s|$)/.test(t)) subgraphs.push(n);
+    }
+    while (j < line.length) {
+      const c = line[j];
+      if (mode === 'string' || mode === 'md') {
+        const closer = stringCloser(mode);
+        if (line.startsWith(closer, j)) { j += closer.length; mode = str.parent; } else j++;
+      } else if (mode === 'meta') {
+        if (c === '}') mode = 'out';
+        j++;
+      } else if (mode === 'edge') {
+        j = scanEdge(line, j, edge, n);
+        if (j < 0) { j = -j; mode = 'out'; }
+      } else if (mode === 'label') {
+        const closer = label.closers.find((x) => line.startsWith(x, j));
+        if (closer) { mode = 'out'; j += closer.length; continue; }
+        if (label.state === 'start' && c === '"') { label.state = 'quoted'; openString('label'); continue; }
+        j++;
+        if (label.reported || c === ' ' || c === '\t') continue;
+        if (label.state === 'start') label.state = 'unquoted';
+        const stray = label.state === 'quoted' ? '"' : FLOW_STRAY.has(c) && c;
+        if (stray) {
+          label.reported = true;
+          scanned.push(`${at(n)}The character ${stray} inside an unquoted label breaks the diagram. Quote the whole label, as in id["text"].`);
+        }
+      } else {
+        if (line.startsWith('%%', j)) break;
+        if (line.startsWith('@{', j)) { mode = 'meta'; j += 2; continue; }
+        if (line.startsWith(':::', j)) {
+          CLASS_NAME.lastIndex = j + 3;
+          const name = CLASS_NAME.exec(line);
+          if (name) use(name[0], n);
+          j += 3 + (name ? name[0].length : 0);
+          continue;
+        }
+        if (c === '"') { openString('out'); continue; }
+        const shape = FLOW_SHAPES.find(([open]) => line.startsWith(open, j))
+          ?? (c === '|' ? ['|', ['|']] : c === '>' && isWordChar(line[j - 1]) ? ['>', [']']] : null);
+        if (shape) {
+          label = { closers: shape[1], n, state: 'start', reported: false };
+          mode = 'label';
+          j += shape[0].length;
+          continue;
+        }
+        if (c === ')' || c === ']' || c === '}') {
+          scanned.push(`${at(n)}The character ${c} closes no open shape, so the diagram breaks. Delete it, or open the shape it closes.`);
+          j++;
+          continue;
+        }
+        if (c === '-' || c === '=') {
+          const opened = edgeOpener(line, j);
+          if (opened) { edge = { close: opened.close, quote: null }; mode = 'edge'; }
+          j += opened ? opened.length : runLength(line, j);
+          continue;
+        }
+        j++;
+      }
+    }
+  }
+  const unclosed = (n, closer) => `${at(n)}This line opens a label or string that is never closed, so the diagram breaks. Close it with ${closer}.`;
+  if (mode === 'string' || mode === 'md') scanned.push(unclosed(str.n, stringCloser(mode)));
+  else if (mode === 'label') scanned.push(unclosed(label.n, label.closers[0]));
+  else if (mode === 'edge' && edge.quote !== null) scanned.push(unclosed(edge.quote, '"'));
+  for (const n of subgraphs) scanned.push(`${at(n)}This subgraph is never closed, so the diagram breaks. Add an end line after its contents.`);
+  for (const [name, n] of used) {
+    if (!defined.has(name)) scanned.push(`${at(n)}Class "${name}" has no classDef, so the node renders without the style. Add classDef ${name} with a style, or fix the name.`);
+  }
+  return scanned;
+}
+
+// Edge text opens at a run of exactly two - or = then a space or tab (A -- text --> B, A == text ==> B), or at one - then dots
+// not followed by - (A -. text .-> B). Returns the opener's length and the character that closes it.
+function edgeOpener(line, j) {
+  const c = line[j];
+  const r = runLength(line, j);
+  if (line[j - 1] === c) return null;
+  if (r === 2 && (line[j + 2] === ' ' || line[j + 2] === '\t')) return { length: 2, close: c };
+  if (c === '-' && r === 1 && line[j + 1] === '.') {
+    const dots = runLength(line, j + 1);
+    if (line[j + 1 + dots] !== '-') return { length: 1 + dots, close: '.' };
+  }
+  return null;
+}
+
+// One step through edge text: only quotes are read, and with none open, two or more of the opener's character (or dots then -)
+// close it. Returns the next position, negated when the edge text closed there.
+function scanEdge(line, j, edge, n) {
+  const c = line[j];
+  if (c === '"') edge.quote = edge.quote === null ? n : null;
+  if (c === '"' || edge.quote !== null || c !== edge.close) return j + 1;
+  const r = runLength(line, j);
+  const closes = c === '.' ? line[j + r] === '-' : r >= 2;
+  return closes ? -(j + r) : j + r;
+}
+
+const ASCII_PUNCTUATION = /^[!-/:-@[-`{-~]$/;
+const REFERENCE_DEFINITION = /^ {0,3}\[([^\]]+)\]:/;
+const URI_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
+/** CommonMark's backslash escapes: a backslash before ASCII punctuation is dropped; any other backslash stays. */
+const unescapeTarget = (s) => s.replace(/\\(.)/g, (pair, c) => (ASCII_PUNCTUATION.test(c) ? c : pair));
+
+/** The inline link target at `j`, after `](`, as [target, position after it], or null; escapes are read as CommonMark's. */
+function readInlineTarget(line, j) {
+  let target = '';
+  let i = j;
+  if (line[i] === '<') {
+    for (i++; i < line.length && line[i] !== '>'; i++) {
+      if (line[i] === '\\' && ASCII_PUNCTUATION.test(line[i + 1] ?? '')) target += line[++i];
+      else target += line[i];
+    }
+    return i < line.length ? [target, i + 1] : null;
+  }
+  let depth = 0;
+  for (; i < line.length && !/\s/.test(line[i]); i++) {
+    const c = line[i];
+    if (c === '\\' && ASCII_PUNCTUATION.test(line[i + 1] ?? '')) { target += line[++i]; continue; }
+    if (c === '(') depth++;
+    else if (c === ')' && depth-- === 0) break;
+    target += c;
+  }
+  return [target, i];
+}
+
+/** A link target as a repository path: no fragment or query, percent-decoded; null for URLs and anchors. */
+function localTarget(target) {
+  const path = target.split(/[#?]/, 1)[0];
+  if (!path || path.startsWith('//') || URI_SCHEME.test(path)) return null;
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
+/** A line's reference definition target, unescaped, or null when the line is not one. Footnotes (`[^1]:`) are not. */
+function referenceTarget(line) {
+  const m = line.match(REFERENCE_DEFINITION);
+  if (!m || m[1].startsWith('^')) return null;
+  const rest = line.slice(m[0].length).replace(/^[ \t]*/, '');
+  const token = rest.match(/^\S*/)[0];
+  const after = rest.slice(token.length).replace(/^[ \t]*/, '');
+  if (!token || (after && !`"'(`.includes(after[0]))) return null;
+  return unescapeTarget(token.startsWith('<') && token.endsWith('>') ? token.slice(1, -1) : token);
+}
+
+/**
+ * The relative link targets of a Markdown text's inline links, images and reference definitions outside code, as `{ line, target }`
+ * in text order. URLs and `#anchor` targets are left out; a fragment or query is dropped and the rest percent-decoded.
+ */
+export function relativeLinks(text) {
+  if (typeof text !== 'string') return [];
+  const links = [];
+  for (const [i, { line: raw, inFence }] of fenced(text, true).entries()) {
+    if (inFence) continue;
+    let line = raw;
+    for (const s of codeSpans(raw)) line = line.slice(0, s.start) + ' '.repeat(s.end - s.start) + line.slice(s.end);
+    const add = (target) => {
+      const path = localTarget(target);
+      if (path !== null) links.push({ line: i + 1, target: path });
+    };
+    const reference = referenceTarget(line);
+    if (reference !== null) { add(reference); continue; }
+    // Once a <target> finds no closing > before the line ends, none after it can, so it is not read again (linear time).
+    let noAngleClose = line.length;
+    for (let from = line.indexOf(']('); from >= 0; from = line.indexOf('](', from)) {
+      let j = from + 2;
+      while (line[j] === ' ' || line[j] === '\t') j++;
+      const read = line[j] === '<' && j > noAngleClose ? null : readInlineTarget(line, j);
+      if (!read) { noAngleClose = Math.min(noAngleClose, j); from += 2; continue; }
+      const [target, end] = read;
+      let k = end;
+      while (line[k] === ' ' || line[k] === '\t') k++;
+      if (k < line.length && `)"'(`.includes(line[k])) add(target);
+      from = Math.max(end, from + 2);
+    }
+  }
+  return links;
+}
 
 // ---------------------------------------------------------------- evidence: build notes and reviews
 
