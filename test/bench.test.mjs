@@ -64,6 +64,15 @@ test('each unasked-question case keeps the job for a human through the auto-answ
   assert.deepEqual(fired('clean-answered'), []);
 });
 
+test('each pr-diagram case blocks once per problem in its description, through the pr probe only, and the clean twins fire nothing', () => {
+  const signals = (id) => evaluate(cases.find((c) => c.id === `pr-diagram/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  const block = 'pr:block:pr-description';
+  assert.deepEqual(['participant-arrow', 'unknown-arrow', 'participant-angle-bracket', 'clean-declared-participant', 'clean-hyphenated-participant'].map(signals),
+    [[block, block], [block], [block], [], []]);
+  const docs = fileDiff('docs/notes.md', { add: ['A note.'] });
+  assert.deepEqual(evaluate(fixture(docs)).signals, [], 'no pr, no pr probe');
+});
+
 test('validateCases accepts the committed cases and names each broken one', () => {
   assert.deepEqual(validateCases(cases), []);
   const p = defineCase('debris/extra', 'block', 'Extra', fixture(fileDiff('a.js', { add: ['x'] })));

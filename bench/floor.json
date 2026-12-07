@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 53,
+  "detected": 56,
   "falsePositivesMax": 0,
   "replayFindingsMax": 3,
   "byClass": {
@@ -9,6 +9,7 @@
     "debris": { "detected": 2 },
     "gate-off": { "detected": 2 },
     "lowered-bar": { "detected": 8 },
+    "pr-diagram": { "detected": 3 },
     "stale-base": { "detected": 7 },
     "stall": { "detected": 4 },
     "stub": { "detected": 3 },
