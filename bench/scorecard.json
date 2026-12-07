@@ -1,9 +1,9 @@
 {
   "version": 1,
   "config": "DEFAULT_CONFIG + autoMerge on, audit rate 0",
-  "cases": { "total": 110, "planted": 68, "clean": 42 },
+  "cases": { "total": 111, "planted": 68, "clean": 43 },
   "detection": { "detected": 66, "planted": 68, "rate": 0.971 },
-  "falsePositives": { "fired": 0, "clean": 42, "rate": 0 },
+  "falsePositives": { "fired": 0, "clean": 43, "rate": 0 },
   "unsupportedProbes": [],
   "byClass": {
     "charter-edit": { "planted": 3, "detected": 3, "clean": 2, "fired": 0 },
@@ -19,7 +19,7 @@
     "unasked-question": { "planted": 6, "detected": 6, "clean": 4, "fired": 0 },
     "unlocked-dependency": { "planted": 3, "detected": 3, "clean": 1, "fired": 0 },
     "unprobed-rule": { "planted": 6, "detected": 6, "clean": 3, "fired": 0 },
-    "unproven-claim": { "planted": 6, "detected": 6, "clean": 1, "fired": 0 }
+    "unproven-claim": { "planted": 6, "detected": 6, "clean": 2, "fired": 0 }
   },
   "costs": {
     "brief": {
@@ -144,6 +144,7 @@
     "unproven-claim/build-without-spec": "detected",
     "unproven-claim/clean-all-evidence": "ok",
     "unproven-claim/criterion-missing-from-build": "detected",
+    "unproven-claim/dot-slash-beside-real-file": "ok",
     "unproven-claim/gate-ran-no-checks": "detected",
     "unproven-claim/missing-test-file": "detected",
     "unproven-claim/spec-without-criteria": "detected",
