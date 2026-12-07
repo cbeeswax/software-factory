@@ -49,6 +49,7 @@ import {
   grillFormatProblems,
   isBlocking,
   isDependencyManifest,
+  jobFiles as filesJobNames,
   jobOnlyFindings,
   jobRules,
   lastReviewed,
@@ -63,6 +64,7 @@ import {
   parseGrill,
   parseTrackerCommand,
   parseTranscriptUsage,
+  pathsIn,
   planJob,
   planReviewAhead,
   planStarts,
@@ -326,6 +328,7 @@ commands.queue = () => {
   const running = jobs.filter(countsAsRunning);
   // Local splits work with GitHub off: their tickets become local jobs once every dependency merged.
   const pendingTickets = [];
+  const ticketCandidates = [];
   const localBlocked = [];
   const tracking = [];
   for (const p of jobs) {
@@ -333,11 +336,15 @@ commands.queue = () => {
     if (!s?.open) continue;
     tracking.push({ id: p.id, title: p.title, summary: s.summary });
     for (const t of s.tickets) {
-      if (t.state === 'ready') pendingTickets.push({ parent: p.id, key: t.key, title: t.title });
+      if (t.state === 'ready') {
+        pendingTickets.push({ parent: p.id, key: t.key, title: t.title });
+        ticketCandidates.push({ parent: p.id, key: t.key, title: t.title, files: pathsIn(p.tickets.find((x) => x.key === t.key)?.body) });
+      }
       if (t.state === 'waiting') localBlocked.push({ parent: p.id, key: t.key, title: t.title, waitingOn: t.waitingOn });
     }
   }
   let pending = [];
+  const issueCandidates = [];
   const blocked = [];
   const claimedElsewhere = [];
   let warning = null;
@@ -364,7 +371,10 @@ commands.queue = () => {
         // Another factory has this ticket. Two runs must never do the same work.
         if (i.labels.some((l) => l.name === LABEL_RUNNING)) claimedElsewhere.push(entry);
         else if (waitingOn.length) blocked.push({ ...entry, waitingOn });
-        else pending.push(entry);
+        else {
+          pending.push(entry);
+          issueCandidates.push({ ...entry, files: pathsIn(`${i.title}\n${i.body ?? ''}`) });
+        }
       }
     } else warning = `Could not read GitHub issues: ${r.err}`;
   }
@@ -374,6 +384,13 @@ commands.queue = () => {
     for (const j of running) if (names.some((n) => !existsSync(join(jobDir(j.id), n)))) writeBrief(j);
   }
   const slots = Math.max(0, cfg.concurrency - running.length);
+  // A running job's files: those its intake says it lands in, else those its issue names. Unreadable reads as none.
+  const readOrNull = (file) => { try { return readFileSync(file, 'utf8'); } catch { return null; } };
+  const runningFiles = running.map((j) => {
+    const read = (name) => readOrNull(join(jobDir(j.id), name));
+    return { id: j.id, files: filesJobNames({ intake: read('intake.md'), issue: read('issue.md') }) };
+  });
+  const plan = planStarts({ readyTickets: ticketCandidates, pendingIssues: issueCandidates, slots, running: runningFiles });
   const stalled = stalledJobs(jobs);
   say(JSON.stringify({
     concurrency: cfg.concurrency,
@@ -387,7 +404,8 @@ commands.queue = () => {
     ...(tracking.length ? { tracking } : {}),
     ...(claimedElsewhere.length ? { claimedElsewhere, claimedElsewhereNote: `These carry the "${LABEL_RUNNING}" label but have no job here. Another factory is working on them; if none is, remove the label to release them.` } : {}),
     ...(fromTracker.length ? { fromTracker } : {}),
-    startNow: planStarts({ readyTickets: pendingTickets, pendingIssues: pending, slots }).map((st) => (st.number === undefined ? `${SELF} create --parent ${st.parent} --ticket ${st.key}` : `${SELF} create ${st.number}`)),
+    ...(plan.heldBack.length ? { heldBack: plan.heldBack } : {}),
+    startNow: plan.starts.map((st) => (st.number === undefined ? `${SELF} create --parent ${st.parent} --ticket ${st.key}` : `${SELF} create ${st.number}`)),
     ...(warning ? { warning } : {}),
   }, null, 2));
 };
@@ -469,7 +487,7 @@ function startJob({ issue, url, title, issueText, setup, extra = {} }) {
   const now = new Date().toISOString();
   const job = {
     id, issue, url, title, source: issue ? 'issue' : 'local', branch, base, baseRef, worktree,
-    stage: 'intake', prevStage: null, waitingFor: null, round: 1, specRound: 1, risk: null, pain: null, surfaces: [], reviewers: [],
+    stage: 'intake', prevStage: null, waitingFor: null, round: 1, baseRounds: 0, specRound: 1, risk: null, pain: null, surfaces: [], reviewers: [],
     type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], usage: [], pr: null, createdAt: now, updatedAt: now,
     history: [{ stage: 'intake', at: now }], ...extra,
   };
@@ -1204,6 +1222,7 @@ function tryMerge(job, by) {
       // Why the next round exists, and the head every reviewer passed: the gate reads both to pick its panel.
       job.reopened = { round: d.round, rule: d.rule, reviewedHead: facts.gatedHead, base: target };
       job.round = d.round;
+      if (d.baseRounds !== undefined) job.baseRounds = d.baseRounds;
       job.blockedReason = null;
       job.waitingFor = null;
       transition(job, 'build', `base moved: see ${file}`);

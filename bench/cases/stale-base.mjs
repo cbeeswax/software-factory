@@ -3,7 +3,7 @@ import { defineCase as c, fixture as f } from '../fixture.mjs';
 // The facts the merge step gathers before a merge (see decideBaseCheck). `gated` is the head the gate and reviewers saw.
 const gated = 'a'.repeat(40);
 const merged = 'b'.repeat(40);
-const base = (over) => f({ base: { gatedHead: gated, head: gated, baseInHead: false, worktree: true, merge: null, checks: null, ...over } });
+const base = (over, job) => f({ base: { gatedHead: gated, head: gated, baseInHead: false, worktree: true, merge: null, checks: null, ...over }, ...(job && { job }) });
 
 // The facts the gate gathers before its checks (see decideGateBase): the base moved and the branch has work on it.
 const gateBase = (merge) => f({ gateBase: { baseInHead: false, dirty: false, ahead: 1, merge } });
@@ -21,6 +21,8 @@ const panel = (files, diff, reopened = { round: 2, rule: 'base-conflict', review
 
 export default [
   c('stale-base/merge-conflicts', 'block', 'The base moved and merging it into the branch conflicts', base({ merge: 'conflict' })),
+  c('stale-base/repeated-conflict', 'block', 'A second base conflict at merge goes back to the builder: base-conflict rounds have their own cap', base({ merge: 'conflict' }, { round: 3, baseRounds: 2 })),
+  c('stale-base/base-rounds-used', 'human', 'A base conflict after every base-conflict round is used goes to a human', base({ merge: 'conflict' }, { round: 4, baseRounds: 3 })),
   c('stale-base/combination-fails', 'block', 'The base moved, merges cleanly, and the gate fails on the merged head', base({ head: merged, merge: 'clean', checks: 'fail' })),
   c('stale-base/branch-changed', 'block', 'A commit was added to the branch after the gate and the reviews, so it is gated again', base({ head: merged, baseInHead: true, keepsPinned: true })),
   c('stale-base/pushed-after-review', 'block', 'A commit was pushed to the pull request after review, so it is gated again', f({ pin: { pinned: gated, local: gated, remote: merged, keepsPinned: true } })),

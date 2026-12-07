@@ -16,6 +16,7 @@ export const DEFAULT_CONFIG = {
   baseBranch: null,
   concurrency: 3,
   maxRounds: 3,
+  maxBaseRounds: 3, // rounds opened by a base conflict at merge time, before the next such conflict goes to a human
   maxGateFailures: 5,
   worktreeDir: '.factory/worktrees',
   comments: true,
@@ -152,6 +153,8 @@ export const DEFAULT_CONFIG = {
       'afterReviews',
       'decideBaseCheck',
       'decideHeadPin',
+      'roundsUsed',
+      'maxBaseRounds',
       'decideHostMerge',
       'jobRules',
       'combineRuleSets',
@@ -541,6 +544,25 @@ export function installCommand(installer, source, skills) {
   return `${installer} ${source} --skill ${skills.join(' ')} -a claude-code --copy -y`;
 }
 
+/**
+ * How many of the job's rounds count against each cap. A round opened by a base conflict at merge time counts
+ * against maxBaseRounds; every other round (the first, a review rework, a head move, a failed gate on the merged
+ * head, a human resume) counts against maxRounds. A job created before job.baseRounds existed counts it as 0.
+ * Pure; never throws. A round or count that cannot be read gives NaN for both, so every cap comparison fails closed.
+ */
+export function roundsUsed(job) {
+  const unreadable = { review: NaN, base: NaN };
+  const round = job?.round;
+  if (!Number.isInteger(round) || round < 1) return unreadable;
+  const base = job.baseRounds === undefined ? 0 : job.baseRounds;
+  if (!Number.isInteger(base) || base < 0 || base > round - 1) return unreadable;
+  return { review: round - base, base };
+}
+
+const readable = (used, cap) => Number.isInteger(used) && Number.isInteger(cap);
+/** Is there a round left under this cap? An unreadable count or cap says no, so the job goes to a human. */
+const under = (used, cap) => readable(used, cap) && used < cap;
+
 /** Once every reviewer in the round has reported: where does the job go? */
 export function afterReviews(job, cfg = DEFAULT_CONFIG) {
   const round = job.round;
@@ -550,10 +572,12 @@ export function afterReviews(job, cfg = DEFAULT_CONFIG) {
   if (pending.length) return { done: false, pending };
   const failed = names.filter((n) => verdicts[n].verdict === 'fail');
   if (!failed.length) return { done: true, stage: 'approve', failed };
-  if (round >= cfg.maxRounds) {
-    return { done: true, stage: 'needs-human', failed, reason: `Still failing review after ${round} rounds: ${failed.join(', ')}` };
-  }
-  return { done: true, stage: 'build', failed, round: round + 1 };
+  const { review } = roundsUsed(job);
+  if (under(review, cfg.maxRounds)) return { done: true, stage: 'build', failed, round: round + 1 };
+  const reason = readable(review, cfg.maxRounds)
+    ? `Still failing review after ${review} review rounds (round ${round}): ${failed.join(', ')}`
+    : `Still failing review at round ${round}, and the review round cap (maxRounds) or the job's count of base-conflict rounds cannot be read: ${failed.join(', ')}`;
+  return { done: true, stage: 'needs-human', failed, reason };
 }
 
 /** A stable yes/no for "is this one in the sample", so the same job always gets the same answer. */
@@ -613,7 +637,7 @@ export function decideHeadPin({ pinned, local, remote = null, keepsPinned = null
   if ((L !== P && R && R !== P && R !== L) || keepsPinned !== true) {
     return { next: 'human', rule: 'head-diverged', reason: `The branch was reset or force-pushed: it is at ${short(sha)}, which does not build on the reviewed commit ${short(P)}. ${SEND_BACK}` };
   }
-  if (!(Number.isInteger(job.round) && Number.isInteger(cfg.maxRounds) && job.round < cfg.maxRounds)) {
+  if (!under(roundsUsed(job).review, cfg.maxRounds)) {
     return { next: 'human', rule: 'head-moved', reason: `The branch moved after review (reviewed ${short(P)}, now ${short(sha)}), and all ${cfg.maxRounds} rounds are used. ${SEND_BACK}` };
   }
   return { next: 'gate', rule: 'head-moved', round: job.round + 1, sha, reason: `The branch moved after review (reviewed ${short(P)}, now ${short(sha)}), so the new commit goes through the gate and review again.` };
@@ -670,11 +694,17 @@ export function decideHostMerge(view, pinned, when) {
  * Only a clean merge the script made, gated green, skips another review: it adds no lines of the job's own.
  */
 export function decideBaseCheck({ gatedHead, head, keepsPinned = null, baseInHead, worktree, merge, checks }, job, cfg = DEFAULT_CONFIG) {
-  if (merge === 'conflict' || checks === 'fail') {
-    const rule = merge === 'conflict' ? 'base-conflict' : 'base-checks';
-    if (job.round < cfg.maxRounds) return { next: 'build', rule, reviewAgain: true, round: job.round + 1 };
-    const what = merge === 'conflict' ? 'merging it into the branch conflicts' : 'the gate fails on the merged head';
-    return { next: 'human', rule, reviewAgain: true, reason: `The base branch moved and ${what}, and all ${cfg.maxRounds} rounds are used.` };
+  if (merge === 'conflict') {
+    const { base } = roundsUsed(job);
+    if (under(base, cfg.maxBaseRounds)) return { next: 'build', rule: 'base-conflict', reviewAgain: true, round: job.round + 1, baseRounds: base + 1 };
+    const why = readable(base, cfg.maxBaseRounds)
+      ? `all ${cfg.maxBaseRounds} base-conflict rounds (maxBaseRounds) are used`
+      : "the base-conflict round cap (maxBaseRounds) or the job's count of base-conflict rounds cannot be read";
+    return { next: 'human', rule: 'base-conflict', reviewAgain: true, reason: `The base branch moved and merging it into the branch conflicts, and ${why}.` };
+  }
+  if (checks === 'fail') {
+    if (under(roundsUsed(job).review, cfg.maxRounds)) return { next: 'build', rule: 'base-checks', reviewAgain: true, round: job.round + 1 };
+    return { next: 'human', rule: 'base-checks', reviewAgain: true, reason: `The base branch moved and the gate fails on the merged head, and all ${cfg.maxRounds} rounds are used.` };
   }
   if (merge === 'clean' && checks === 'pass') return { next: 'merge', recheck: true, reviewAgain: false };
   if (merge === 'clean') throw new Error('A clean merge of the base must be gated before it is decided.');
@@ -3326,10 +3356,89 @@ export function nextLocalId(ids, slug) {
   return `L${max + 1}-${slug}`;
 }
 
-/** What to start in the free slots: ready local tickets first, since they continue work already begun, then tracker issues. */
-export function planStarts({ readyTickets, pendingIssues, slots }) {
-  const starts = [...readyTickets.map(({ parent, key }) => ({ parent, key })), ...pendingIssues.map(({ number }) => ({ number }))];
-  return starts.slice(0, Math.max(0, slots));
+const PATH_SEPARATORS = /[\s`()[\]{}<>"',;*|]+/;
+const PATH_CHARS = /^[A-Za-z0-9._\-/@+]+$/;
+const LINE_SUFFIX = /:\d+(?::\d+)?$/;
+const EXTENSION = /^[A-Za-z0-9]{1,10}$/;
+
+/** A token as a repository-relative file path, or null. Index loops trim its ends, so a long run of `./` or dots stays linear. */
+function asPath(token) {
+  const s = token.replaceAll('\\', '/');
+  let from = 0;
+  while (s.startsWith('./', from)) from += 2;
+  let to = s.length;
+  while (to > from && '.:!?'.includes(s[to - 1])) to -= 1;
+  const path = s.slice(from, to).replace(LINE_SUFFIX, '');
+  if (!PATH_CHARS.test(path) || path.startsWith('/')) return null;
+  const segments = path.split('/');
+  if (segments.some((seg) => seg === '' || seg === '..')) return null;
+  const name = segments.at(-1);
+  const dot = name.lastIndexOf('.');
+  const ext = name.slice(dot + 1);
+  if (dot < 0 || !EXTENSION.test(ext) || !/[A-Za-z]/.test(ext)) return null;
+  if (segments.length === 1 && (!/^[A-Za-z0-9]/.test(path) || dot < 2)) return null;
+  return path;
+}
+
+/**
+ * The repository-relative file paths a text names: `factory/lib/core.mjs`, `./README.md`, `core.mjs:12`. Directories,
+ * extensionless names, URLs and absolute paths are not paths. In order of first appearance and first spelling, with
+ * case-insensitive duplicates dropped. Linear in the length of the text.
+ */
+export function pathsIn(text) {
+  if (typeof text !== 'string') return [];
+  const seen = new Set();
+  const paths = [];
+  for (const token of text.split(PATH_SEPARATORS)) {
+    const path = token && asPath(token);
+    if (!path || seen.has(path.toLowerCase())) continue;
+    seen.add(path.toLowerCase());
+    paths.push(path);
+  }
+  return paths;
+}
+
+/**
+ * The files a job is expected to touch: the paths in its intake's `## Where it lands` section when the intake has one,
+ * even if it names none; otherwise the paths in its issue.
+ */
+export function jobFiles({ intake, issue } = {}) {
+  const section = typeof intake === 'string' ? sectionLines(fenced(intake), 'Where it lands') : null;
+  return section ? pathsIn(section.map((l) => l.line).join('\n')) : pathsIn(issue);
+}
+
+/** The paths of `a` that `b` also holds, compared case-insensitively, in a's order and spelling. */
+export function sharedPaths(a, b) {
+  const inB = new Set(b.map((p) => p.toLowerCase()));
+  return a.filter((p) => inB.has(p.toLowerCase()));
+}
+
+/**
+ * What to start in the free slots: ready local tickets first, since they continue work already begun, then tracker issues.
+ * A candidate that names a file a running job, or a start chosen earlier in this plan, also names is held back with
+ * what it waits on, and the next one is tried. Planning stops when the slots are full, so `heldBack` lists only
+ * candidates skipped while a slot was free.
+ */
+export function planStarts({ readyTickets, pendingIssues, slots, running = [] }) {
+  const candidates = [
+    ...readyTickets.map((c) => [c, { parent: c.parent, key: c.key }]),
+    ...pendingIssues.map((c) => [c, { number: c.number }]),
+  ];
+  const holders = running.map(({ id, files = [] }) => [{ job: id }, files]);
+  const starts = [];
+  const heldBack = [];
+  for (const [c, ref] of candidates) {
+    if (starts.length >= slots) break;
+    const files = c.files ?? [];
+    const waitsOn = holders.map(([who, held]) => ({ ...who, paths: sharedPaths(files, held) })).filter((w) => w.paths.length);
+    if (waitsOn.length) {
+      heldBack.push({ ...ref, ...(Object.hasOwn(c, 'title') ? { title: c.title } : {}), waitsOn });
+      continue;
+    }
+    starts.push(ref);
+    holders.push([{ startingNow: { ...ref } }, files]);
+  }
+  return { starts, heldBack };
 }
 
 const SETTLED_TICKET = ['merged', 'rejected', 'dropped'];
