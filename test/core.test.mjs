@@ -2927,11 +2927,147 @@ test('I/O trace: every row of job 89\'s Boundary probes table', () => {
   assert.match(blockJob, /names `blockJob`/);
 });
 
+// The names the factory relies on in probes.anchors and probes.traceAnchors. A subset check, not a count:
+// adding an anchor in core.mjs needs no edit here, and dropping or repeating one fails with its name.
+function listProblems(list, required) {
+  const missing = required.filter((name) => !list.includes(name));
+  const duplicates = [...new Set(list)].filter((name) => list.indexOf(name) !== list.lastIndexOf(name));
+  return { missing, duplicates };
+}
+const REQUIRED_ANCHORS = [
+  'afterGrill',
+  'autoAnswerHeld',
+  'parseGrill',
+  'acceptRecommendations',
+  'maxAutoAnswers',
+  'needsPlanReview',
+  'planReviewAhead',
+  'planReview',
+  'decideApproval',
+  'escalatePaths',
+  'escalateRisk',
+  'autoMerge',
+  'auditRate',
+  'function route(',
+  'routing',
+  'decidePanel',
+  'roundReviewers',
+  'conflictOnly',
+  'afterReviews',
+  'decideBaseCheck',
+  'decideHeadPin',
+  'decideHostMerge',
+  'jobRules',
+  'combineRuleSets',
+  'decideGateBase',
+  'planJob',
+  'specCheck',
+  'specReview',
+  'REVIEW_CONTRACT.md',
+  'missingBoundaryProbes',
+  'missingProbesBeyond',
+  'ruleAnchors',
+  'grillOutline',
+  'grillItem',
+  'grillItems',
+  'grillLabels',
+  'GRILL_HEADINGS',
+  'NONE_LINE',
+  'beyondConflict',
+  'conflictRegions',
+  'hunkInside',
+  'parseBoundaryProbes',
+  'fullPassingRun',
+  'hashFraction',
+  'autoAnswerCount',
+  'path:factory.config.json',
+  'probeTable',
+  'readTag',
+  'probeCoverage',
+  'specAnchors',
+  'diffAnchors',
+  'anchorHits',
+  'codeSpans',
+  'tableCells',
+  'looksLike',
+  'DECLARATION',
+  'EXPECTED',
+  'grillPaths',
+  'probeKey',
+  'INVISIBLE',
+  'NEW_PROBE',
+  'COUNT_NAME',
+  'commentedLines',
+  'GRILL_TITLE',
+  'GRILL_HEADING',
+  'CLAIM_HELD',
+  'ABSOLUTE_PATH',
+  'HEADING_LIKE',
+  'SETEXT',
+  'blankCode',
+  'anchorList',
+  'isIdent',
+  'DIFF_PATH',
+  'MARKS',
+  'lastReviewed',
+  'decideReviewRanges',
+  'reviewRange',
+  'charterFiles',
+  'touchedPaths',
+  'surfacesFromPaths',
+  'decideReroute',
+  'surfacePaths',
+  'GRILL_RESULT',
+  'grillFormatProblems',
+  'specCriteria',
+  'noteItems',
+  'itemEvidence',
+  'sectionLines',
+  'sectionBody',
+  'fenced',
+  'checkReview',
+  'validatePrDescription',
+  'missingIoTrace',
+];
+const REQUIRED_TRACE_ANCHORS = [
+  'tryMerge',
+  'doMerge',
+  'openPr',
+  'commands.verdict',
+  'commands.queue',
+  'commands.split',
+  'commands.gate',
+  'runGate',
+  'blockJob',
+  'comment(',
+];
+
+test('probes.anchors holds every required name once (AC7)', () => {
+  assert.deepEqual(listProblems(DEFAULT_CONFIG.probes.anchors, REQUIRED_ANCHORS), { missing: [], duplicates: [] });
+});
+
+test('probes.traceAnchors holds every required name once (AC7)', () => {
+  assert.deepEqual(listProblems(DEFAULT_CONFIG.probes.traceAnchors, REQUIRED_TRACE_ANCHORS), { missing: [], duplicates: [] });
+});
+
+test('listProblems: missing, repeated, extra and empty lists, compared as exact strings (AC8)', () => {
+  const none = { missing: [], duplicates: [] };
+  assert.deepEqual(listProblems(['autoAnswerHeld', 'b'], ['afterGrill', 'autoAnswerHeld', 'b']), { missing: ['afterGrill'], duplicates: [] });
+  assert.deepEqual(listProblems(['a', 'decideApproval', 'decideApproval'], ['a', 'decideApproval']), { missing: [], duplicates: ['decideApproval'] });
+  assert.deepEqual(listProblems(['autoMerge', 'x', 'autoMerge', 'autoMerge'], ['autoMerge']), { missing: [], duplicates: ['autoMerge'] });
+  assert.deepEqual(listProblems(['b', 'a', 'a', 'b'], ['a', 'b']), { missing: [], duplicates: ['b', 'a'] }, 'first-occurrence order');
+  assert.deepEqual(listProblems(['a', 'decideSomethingNew', 'specCriteria'], ['a', 'specCriteria']), none);
+  assert.deepEqual(listProblems([], ['a', 'b', 'c']), { missing: ['a', 'b', 'c'], duplicates: [] });
+  const odd = ['function route(', 'path:factory.config.json', 'REVIEW_CONTRACT.md'];
+  assert.deepEqual(listProblems(odd, odd), none);
+  assert.deepEqual(listProblems(['function route', 'path:factory', 'REVIEW_CONTRACTxmd'], odd), { missing: odd, duplicates: [] });
+  assert.deepEqual(listProblems(['afterGrill '], ['afterGrill']), { missing: ['afterGrill'], duplicates: [] });
+});
+
 test('I/O trace: the default list, and a project that overrides probes.anchors keeps it (AC1)', () => {
-  const ten = ['tryMerge', 'doMerge', 'openPr', 'commands.verdict', 'commands.queue', 'commands.split', 'commands.gate', 'runGate', 'blockJob', 'comment('];
-  assert.deepEqual(cfg.probes.traceAnchors, ten);
-  assert.deepEqual(cfg.probes.anchors.filter((a) => ten.includes(a)), [], 'probes.anchors gains none of them');
-  assert.deepEqual(mergeConfig(cfg, { probes: { anchors: [] } }).probes.traceAnchors, ten);
+  const trace = DEFAULT_CONFIG.probes.traceAnchors;
+  assert.deepEqual(cfg.probes.anchors.filter((a) => trace.includes(a)), [], 'probes.anchors gains none of them');
+  assert.deepEqual(mergeConfig(cfg, { probes: { anchors: [] } }).probes.traceAnchors, trace);
 });
 
 test('I/O trace: no section, a traced spec, and a missing step (AC2 to AC4)', () => {
@@ -3002,15 +3138,6 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
     assert.deepEqual(ruleAnchors({ spec: '`afterGrill`', diff: gd(CORE, ['+afterGrill']) }, c), { spec: [], diff: [] }, JSON.stringify(c));
   }
   assert.deepEqual(spec('`x` `afterGrill`', { probes: { anchors: ['', 7, null, 'x'] } }), ['x']);
-  const list = 'afterGrill|autoAnswerHeld|parseGrill|acceptRecommendations|maxAutoAnswers|needsPlanReview|planReviewAhead|planReview|decideApproval|escalatePaths|escalateRisk|autoMerge|auditRate|'
-    + 'function route(|routing|decidePanel|roundReviewers|conflictOnly|afterReviews|decideBaseCheck|decideHeadPin|decideHostMerge|jobRules|combineRuleSets|decideGateBase|planJob|specCheck|specReview|REVIEW_CONTRACT.md|missingBoundaryProbes|'
-    + 'missingProbesBeyond|ruleAnchors|grillOutline|grillItem|grillItems|grillLabels|GRILL_HEADINGS|NONE_LINE|beyondConflict|conflictRegions|hunkInside|parseBoundaryProbes|'
-    + 'fullPassingRun|hashFraction|autoAnswerCount|path:factory.config.json|probeTable|readTag|probeCoverage|specAnchors|diffAnchors|anchorHits|codeSpans|'
-    + 'tableCells|looksLike|DECLARATION|EXPECTED|grillPaths|probeKey|INVISIBLE|NEW_PROBE|COUNT_NAME|commentedLines|GRILL_TITLE|GRILL_HEADING|CLAIM_HELD|'
-    + 'ABSOLUTE_PATH|HEADING_LIKE|SETEXT|blankCode|anchorList|isIdent|DIFF_PATH|MARKS|lastReviewed|decideReviewRanges|reviewRange|charterFiles|touchedPaths|surfacesFromPaths|decideReroute|surfacePaths|GRILL_RESULT|grillFormatProblems|'
-    + 'specCriteria|noteItems|itemEvidence|sectionLines|sectionBody|fenced|checkReview|validatePrDescription|missingIoTrace';
-  assert.deepEqual(DEFAULT_CONFIG.probes.anchors, list.split('|'));
-  assert.equal(DEFAULT_CONFIG.probes.anchors.length, 93);
 });
 
 test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', () => {
@@ -3018,7 +3145,7 @@ test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', ()
   const anchors = DEFAULT_CONFIG.probes.anchors;
   const OLD = anchors.filter((a) => !READERS.includes(a));
   assert.deepEqual(anchors, [...OLD, ...READERS]);
-  assert.equal(new Set(anchors).size, 93);
+  assert.equal(new Set(anchors).size, anchors.length);
   assert.equal(anchors.filter((a) => a === 'parseBoundaryProbes').length, 1);
   const plan = (line) => `# Spec\n\n## Plan\n\n${line}\n`;
   const span = (name) => `\`${name}\``;
