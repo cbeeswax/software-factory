@@ -3,7 +3,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_CONFIG, mergeConfig } from './core.mjs';
+import {
+  DEFAULT_CONFIG,
+  mergeConfig,
+} from './core.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 

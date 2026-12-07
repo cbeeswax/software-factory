@@ -6,7 +6,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BRIEF_ROLES, renderBriefs } from '../factory/lib/core.mjs';
+import {
+  BRIEF_ROLES,
+  renderBriefs,
+} from '../factory/lib/core.mjs';
 
 const JOB = resolve(dirname(fileURLToPath(import.meta.url)), '../factory/bin/job.mjs');
 

@@ -2,7 +2,38 @@
 // When a later change adds a detection, wire it in here; cases and scoring stay as they are.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { BRIEF_ROLES, DEFAULT_CONFIG, LESSON_AGENTS, afterGrill, changedPaths, checkBuildNote, checkReview, decideApproval, decideBaseCheck, decideGateFailure, failureSignature, grillFormatProblems, decideGateBase, decideHeadPin, decidePanel, decideReroute, decideReviewRanges, isFlag, mergeConfig, missingBoundaryProbes, missingIoTrace, parseGrill, planJob, renderBrief, renderCheck, renderCheckOutput, route, scanDiff, scanSecrets, validatePrDescription } from '../factory/lib/core.mjs';
+import {
+  BRIEF_ROLES,
+  DEFAULT_CONFIG,
+  LESSON_AGENTS,
+  afterGrill,
+  changedPaths,
+  checkBuildNote,
+  checkReview,
+  decideApproval,
+  decideBaseCheck,
+  decideGateBase,
+  decideGateFailure,
+  decideHeadPin,
+  decidePanel,
+  decideReroute,
+  decideReviewRanges,
+  failureSignature,
+  grillFormatProblems,
+  isFlag,
+  mergeConfig,
+  missingBoundaryProbes,
+  missingIoTrace,
+  parseGrill,
+  planJob,
+  renderBrief,
+  renderCheck,
+  renderCheckOutput,
+  route,
+  scanDiff,
+  scanSecrets,
+  validatePrDescription,
+} from '../factory/lib/core.mjs';
 
 /** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
 export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, { approval: { autoMerge: true, auditRate: 0 } });
