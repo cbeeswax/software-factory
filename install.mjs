@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_CONFIG } from './factory/lib/core.mjs';
 
 const src = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -32,6 +33,7 @@ if (!existsSync(join(target, 'factory/factory.config.json'))) {
   const cfg = JSON.parse(readFileSync(join(src, 'factory/factory.config.json'), 'utf8'));
   cfg.checks = [];
   cfg.slop.ignorePaths = [];
+  cfg.memory.maxLessonsInBrief = DEFAULT_CONFIG.memory.maxLessonsInBrief; // this repository raises its own cap; a new project starts at the default
   writeFileSync(join(target, 'factory/factory.config.json'), `${JSON.stringify(cfg, null, 2)}\n`);
   done.push('factory/factory.config.json (new)');
 }
