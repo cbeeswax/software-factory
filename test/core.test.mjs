@@ -4709,14 +4709,15 @@ test('charter: when the base could not be read the brief names the globs to read
   assert.match(unread(mergeConfig(cfg, { charter: ['VISION.md'] })), /treat them as binding: `VISION.md`\.$/);
 });
 
-test('charter: the stage agents are told to read it and the README documents it', () => {
+test('charter: the stage agents are told to read it and docs/configuration.md documents it', () => {
   const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
   for (const agent of ['spec', 'builder', 'reviewer-code', 'reviewer-ui', 'approver']) {
     assert.ok(read(`.claude/agents/factory-${agent}.md`).includes('"Product charter"'), `factory-${agent}.md does not name the brief's "Product charter" section`);
   }
-  const readme = read('README.md');
-  assert.ok(readme.split(/\r?\n/).includes('### Product charter'));
-  assert.ok(readme.includes('designmd diff'));
+  const page = read('docs/configuration.md');
+  assert.ok(page.split(/\r?\n/).includes('## Product charter'));
+  assert.ok(page.includes('designmd diff'));
+  assert.doesNotMatch(page, /\b\d+ names\b/, 'name the file a list lives in instead of copying its length by hand');
 });
 
 // Role briefs (#11): each stage reads only its own skills and the lessons for it and for everyone.
@@ -5402,7 +5403,7 @@ test('the manifest regexes are in SCAN_PATTERNS, and the dependency rules scan h
   assert.deepEqual(found.map((f) => [f.severity, f.detail]), [['flag', 'left-pad added; package-lock.json not changed (lockfile in a parent directory)']]);
 });
 
-// Config slop rules (job 22). HEX is the README's example rule; RED a line it fires on.
+// Config slop rules (job 22). HEX is the example rule in docs/configuration.md; RED a line it fires on.
 const HEX = { name: 'no-hex-colour', pattern: '#[0-9a-fA-F]{3,8}\\b', paths: ['src/**/*.css'], message: 'Use a design token', severity: 'block' };
 const { paths: _paths, ...HEX_ANYWHERE } = HEX;
 const RED = '  color: #ff0000;';
