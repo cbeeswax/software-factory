@@ -2,7 +2,10 @@
 // Not a *.test.mjs file, so the runner does not run it on its own; test/ is not installed into projects.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { lintMermaid, relativeLinks } from '../factory/lib/core.mjs';
+import {
+  lintMermaid,
+  relativeLinks,
+} from '../factory/lib/core.mjs';
 
 // statSync follows symlinks; a dangling one throws, and is not a file.
 function isFile(path) {

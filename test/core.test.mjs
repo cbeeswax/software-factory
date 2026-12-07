@@ -2408,9 +2408,8 @@ const PROBLEM_SHAPE = /^Line \d+ \(mermaid block \d+, line \d+\): [^.]+\. .+\.$/
 test('docs diagrams: no mermaid block, or input that is not a string, gives no problem and never throws', () => {
   for (const input of [undefined, null, 42, '', '# Title\n\nText.\n', '```js\nA[x (y)]\n```\n']) assert.deepEqual(lintMermaid(input), [], String(input));
   assert.deepEqual(lintMermaid(readFileSync(new URL('../README.md', import.meta.url), 'utf8')), [], "today's README.md");
-  for (const input of ['```mermaid', '```mermaid\n', '```mermaid\n---', '```mermaid\n%%{', '```mermaid\nflowchart\n"`', '```mermaid\nflowchart\n@{', '﻿\r\n']) {
+  for (const input of ['```mermaid', '```mermaid\n', '```mermaid\n---', '```mermaid\n%%{', '```mermaid\nflowchart\n"`', '```mermaid\nflowchart\n@{', 'FEFF\r\n'])
     assert.ok(Array.isArray(lintMermaid(input)), JSON.stringify(input));
-  }
 });
 
 test('docs diagrams: a block is any fence whose info string starts with the word mermaid', () => {
@@ -2424,7 +2423,7 @@ test('docs diagrams: a block is any fence whose info string starts with the word
   assert.deepEqual(lintMermaid(['````md', '```mermaid', 'flowchart LR', broken, '```', '````'].join('\n')), [], 'a mermaid fence inside an outer fence is code');
   const text = ['# Doc', '', fc(broken), '', fc('  A[x] --> B]')].join('\n');
   assert.deepEqual(lintMermaid(text.replace(/\n/g, '\r\n')), lintMermaid(text), 'CRLF');
-  assert.deepEqual(lintMermaid(`﻿${text}`), lintMermaid(text), 'a leading BOM');
+  assert.deepEqual(lintMermaid(`FEFF${text}`), lintMermaid(text), 'a leading BOM');
   assert.equal(lintMermaid(text).length, 2);
 });
 
@@ -2438,12 +2437,10 @@ test('docs diagrams: the kind line comes after blank lines, frontmatter and %% l
   assert.deepEqual(lintMermaid(mm('flowchar LR', '  A --> B')), [at(2, 1) + FLOW.unknownKind('flowchar')]);
   assert.deepEqual(lintMermaid(mm('Flowchart LR', '  A --> B')), [at(2, 1) + FLOW.unknownKind('Flowchart')]);
   assert.deepEqual(lintMermaid(mm('', '%% note', 'flowchar;')), [at(4, 3) + FLOW.unknownKind('flowchar')], 'the word stops at a semicolon');
-  for (const body of [[], [''], ['', '%% a comment'], ['%%{init: {"theme": "dark"}}%%'], ['---', 'title: x'], ['%%{', '  init: {}', 'flowchart LR'], [';']]) {
+  for (const body of [[], [''], ['', '%% a comment'], ['%%{init: {"theme": "dark"}}%%'], ['---', 'title: x'], ['%%{', '  init: {}', 'flowchart LR'], [';']])
     assert.deepEqual(lintMermaid(mm(...body)), [at(2, 1) + FLOW.noKind], JSON.stringify(body));
-  }
-  for (const kind of ['sequenceDiagram', 'flowchart', 'graph', 'flowchart-elk', 'pie', 'stateDiagram-v2', 'C4Context', 'zenuml', 'architecture-beta', 'treeView-beta', 'swimlane-beta', 'railroad-ebnf-beta']) {
+  for (const kind of ['sequenceDiagram', 'flowchart', 'graph', 'flowchart-elk', 'pie', 'stateDiagram-v2', 'C4Context', 'zenuml', 'architecture-beta', 'treeView-beta', 'swimlane-beta', 'railroad-ebnf-beta'])
     assert.deepEqual(lintMermaid(mm(kind)), [], kind);
-  }
 });
 
 test('docs diagrams: only flowchart and sequence blocks are read past the kind line', () => {
@@ -2478,30 +2475,11 @@ test('docs diagrams: flowchart shapes, arrows, comments, meta and edge text that
     fc('  A[x] --> B(r) & C((c)) & D{d} & E{{e}} & F[(f)] & G([g]) & H[[h]] & I(((i)))'),
     fc('  A --> B>asym] & C[/lean/] & D[\\lean\\] & E[/trap\\] & F[\\trap/] & G(-e-)'),
     fc('  1[One] --> 2', '  box-->B', '  A o--o B', '  A x--x B', '  A --o B', '  A <--> B', '  A ==> B', '  A --- B', '  A -- text --> B', '  A -. text .-> B', '  A --> B & C'),
-    fc('  A -- one<br>two --> B'),
-    fc('  A -- <b>bold</b> text --> B'),
-    fc('  A[one<br>two] --> B'),
-    fc('  A[x] --> B %% see (x'),
-    fc('  A[x] --> B@{ shape: rect, label: "x (y)" }'),
-    fc('  A[x ~~~ y] --> B'),
-    fc('  A[a; b --> c] --> B'),
-    fc('  A[one<br>two<br/>three] --> B'),
-    fc('  A[say #quot;hi#quot;] --> B'),
-    fc('  A[first', '  second] --> B'),
-    fc('  endpoint[E] --> backend'),
-    fc('  A -- v2>v1 --> B'),
-    fc('  A -- a ( b --> B'),
-    fc('  A -- a [ b --> B'),
-    fc('  A -- step 1) --> B'),
-    fc('  A -- step (1) --> B'),
-    fc('  A == a (b) ==> B'),
-    fc('  A -. a [b] .-> B'),
-    fc('  A -.text.-> B'),
-    fc('  A -- say "hi" --> B'),
-    fc('  A -- "a --> (b" --> B'),
-    fc('  A -- a {b', '  c} --> B'),
-    fc('  A -.-> B', '  C -..-> D[x]'),
-    fc('  A -- x:::nope --> B'),
+    fc('  A -- one<br>two --> B'), fc('  A -- <b>bold</b> text --> B'), fc('  A[one<br>two] --> B'), fc('  A[x] --> B %% see (x'),
+    fc('  A[x] --> B@{ shape: rect, label: "x (y)" }'), fc('  A[x ~~~ y] --> B'), fc('  A[a; b --> c] --> B'), fc('  A[one<br>two<br/>three] --> B'),
+    fc('  A[say #quot;hi#quot;] --> B'), fc('  A[first', '  second] --> B'), fc('  endpoint[E] --> backend'), fc('  A -- v2>v1 --> B'), fc('  A -- a ( b --> B'),
+    fc('  A -- a [ b --> B'), fc('  A -- step 1) --> B'), fc('  A -- step (1) --> B'), fc('  A == a (b) ==> B'), fc('  A -. a [b] .-> B'), fc('  A -.text.-> B'),
+    fc('  A -- say "hi" --> B'), fc('  A -- "a --> (b" --> B'), fc('  A -- a {b', '  c} --> B'), fc('  A -.-> B', '  C -..-> D[x]'), fc('  A -- x:::nope --> B'),
     fc('  A -- no arrow', '  B[x (y)]'),
   ]) assert.deepEqual(lintMermaid(block), [], block);
 });
@@ -2684,51 +2662,18 @@ test('docs links: relativeLinks reads inline links, images and reference definit
   const one = (target, line = 1) => [{ line, target }];
   for (const [input, want] of [
     ['See [a](docs/a.md) and ![i](img/x.png).', [{ line: 1, target: 'docs/a.md' }, { line: 1, target: 'img/x.png' }]],
-    ['[![b](LICENSE)](docs/a.md)', [{ line: 1, target: 'LICENSE' }, { line: 1, target: 'docs/a.md' }]],
-    ['[a](docs/a.md#sec)', one('docs/a.md')],
-    ['[a](<my file.md>)', one('my file.md')],
-    ['[a](a.md "T")', one('a.md')],
-    ["[a](a.md 'T')", one('a.md')],
-    ['[a](a.md (T))', one('a.md')],
-    ['[a](my%20file.md)', one('my file.md')],
-    ['[a](bad%zz.md)', one('bad%zz.md')],
-    ['[w](wiki/Foo_(bar).md)', one('wiki/Foo_(bar).md')],
-    ['[a](a.md?raw=1)', one('a.md')],
-    ['[a](/docs/a.md)', one('/docs/a.md')],
-    ['[r]: docs/ref.md "T"', one('docs/ref.md')],
-    ['   [r]: <docs/ref.md>', one('docs/ref.md')],
-    ["[r]: LICENSE 'T'", one('LICENSE')],
-    ['x\r\n[a](b.md)', one('b.md', 2)],
-    ['﻿[a](b.md)', one('b.md')],
-    ['[a](a\\_b.md)', one('a_b.md')],
-    ['[a](a\\).md)', one('a).md')],
-    ['[a](a\\(b.md)', one('a(b.md')],
-    ['[a](<a\\>b.md>)', one('a>b.md')],
-    ['[r]: a\\_b.md', one('a_b.md')],
-    ['[a](a\\\\b.md)', one('a\\b.md')],
-    ['[a](a\\\\)', one('a\\')],
-    ['[a](docs\\Guide.md)', one('docs\\Guide.md')],
-    ['[a](a\\#b.md)', one('a')],
-    ['[a](a&amp;b.md)', one('a&amp;b.md')],
-    ['[a](  LICENSE  )', one('LICENSE')],
-    ['`x` [a](b.md) `[c](d.md)`', one('b.md')],
+    ['[![b](LICENSE)](docs/a.md)', [{ line: 1, target: 'LICENSE' }, { line: 1, target: 'docs/a.md' }]], ['[a](docs/a.md#sec)', one('docs/a.md')],
+    ['[a](<my file.md>)', one('my file.md')], ['[a](a.md "T")', one('a.md')], ["[a](a.md 'T')", one('a.md')], ['[a](a.md (T))', one('a.md')],
+    ['[a](my%20file.md)', one('my file.md')], ['[a](bad%zz.md)', one('bad%zz.md')], ['[w](wiki/Foo_(bar).md)', one('wiki/Foo_(bar).md')],
+    ['[a](a.md?raw=1)', one('a.md')], ['[a](/docs/a.md)', one('/docs/a.md')], ['[r]: docs/ref.md "T"', one('docs/ref.md')],
+    ['   [r]: <docs/ref.md>', one('docs/ref.md')], ["[r]: LICENSE 'T'", one('LICENSE')], ['x\r\n[a](b.md)', one('b.md', 2)], ['FEFF[a](b.md)', one('b.md')],
+    ['[a](a\\_b.md)', one('a_b.md')], ['[a](a\\).md)', one('a).md')], ['[a](a\\(b.md)', one('a(b.md')], ['[a](<a\\>b.md>)', one('a>b.md')],
+    ['[r]: a\\_b.md', one('a_b.md')], ['[a](a\\\\b.md)', one('a\\b.md')], ['[a](a\\\\)', one('a\\')], ['[a](docs\\Guide.md)', one('docs\\Guide.md')],
+    ['[a](a\\#b.md)', one('a')], ['[a](a&amp;b.md)', one('a&amp;b.md')], ['[a](  LICENSE  )', one('LICENSE')], ['`x` [a](b.md) `[c](d.md)`', one('b.md')],
     ['[a](one.md)\n\n```\n[b](two.md)\n```\n[c](three.md)', [{ line: 1, target: 'one.md' }, { line: 6, target: 'three.md' }]],
-    ['- item\n\n      ```\n      [b](two.md)\n      ```', []],
-    ['[a](https://x.example)', []],
-    ['[m](mailto:a@example.com)', []],
-    ['[h](#top)', []],
-    ['[e]()', []],
-    ['[p](//cdn.example.com/x)', []],
-    ['[q](?x=1)', []],
-    ['[a](b c)', []],
-    ['[a](unclosed', []],
-    ['`[a](missing.md)`', []],
-    ['    [r]: x.md', []],
-    ['[^1]: a footnote', []],
-    ['[r]:', []],
-    ['[Note]: see the gate section below', []],
-    ['[r]: nope.md and more words', []],
-    ['[a](<no close)', []],
+    ['- item\n\n      ```\n      [b](two.md)\n      ```', []], ['[a](https://x.example)', []], ['[m](mailto:a@example.com)', []], ['[h](#top)', []],
+    ['[e]()', []], ['[p](//cdn.example.com/x)', []], ['[q](?x=1)', []], ['[a](b c)', []], ['[a](unclosed', []], ['`[a](missing.md)`', []], ['    [r]: x.md', []],
+    ['[^1]: a footnote', []], ['[r]:', []], ['[Note]: see the gate section below', []], ['[r]: nope.md and more words', []], ['[a](<no close)', []],
     ['```\n[a](missing.md)\n```', []],
   ]) assert.deepEqual(relativeLinks(input), want, JSON.stringify(input));
 });
