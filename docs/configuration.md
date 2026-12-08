@@ -9,6 +9,7 @@ Everything is in `factory/factory.config.json`.
 | `maxRounds` | `3` | Review rounds before a job is handed to a human. Rounds opened by a base conflict at merge do not count; `maxBaseRounds` caps those. |
 | `maxBaseRounds` | `3` | Rounds opened because the base branch moved and conflicts at merge, before the next such conflict goes to a human. `0` sends every one to a human. |
 | `maxGateFailures` | `5` | Failed gates before a job is handed to a human, or sooner, when two failures in a row are the same. |
+| `hostWaitMinutes` | `30` | How long an approved merge waits for the host's checks that are still running (or not yet reported on a fresh push) before it goes to a human. `0` turns waiting off. A very large value means the wait never ends on its own. |
 | `planReview` | `high-pain` | When a human approves the plan: `high-pain`, `always` or `never`. A change can add a plan review to a job whose spec is not yet accepted, but never cancels one intake planned. |
 | `specReview` | `true` | Run the spec check before building. |
 | `maxSpecRounds` | `2` | Times the spec writer may revise on its own before the open gaps go to a human. |

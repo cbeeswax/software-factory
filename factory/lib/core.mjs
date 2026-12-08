@@ -1938,7 +1938,7 @@ const SPEC_FAILURE = /^✖ (.+) \(\d+(?:\.\d+)?ms\)$/;
 const TAP_FAILURE = /^( *)not ok \d+ - (.*)$/;
 const OPTIONAL_COUNTS = ['cancelled', 'skipped', 'todo'];
 // Line breaks any reader might split on, and other control characters: never inside a rendered line.
-const LINE_BREAKERS = /[\x00-\x1f\x7f\x85\u2028\u2029]/g;
+export const LINE_BREAKERS = /[\x00-\x1f\x7f\x85\u2028\u2029]/g;
 
 // The one summary block holding tests, pass and fail, as a Map; null when there is not exactly one.
 function summaryBlock(lines) {
