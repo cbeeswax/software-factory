@@ -2,7 +2,7 @@
 // The deterministic spine of the factory, and the ONLY writer of factory/jobs/<id>/job.json.
 // Agents never edit job state. They do their work, then the orchestrator calls a command here,
 // and this script decides what stage the job is in and what happens next.
-import { existsSync, mkdirSync, readFileSync, rmdirSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
@@ -76,6 +76,7 @@ import {
   renderFindings,
   renderLessons,
   renderReroute,
+  renderResolvedConflicts,
   renderStall,
   reviewRange,
   roundReviewers,
@@ -693,11 +694,12 @@ function manifestTexts(wt, nameStatus) {
 /**
  * The whole gate on the worktree's HEAD, written to `file`. No transition and no accounting: the caller decides.
  * `base` names the sha a base check merged in; without it, the gate records where `job.baseRef` is after the fetch.
+ * `sections` go first among the gate file's sections.
  */
-function runGate(job, file, title, { intro = '', base } = {}) {
+function runGate(job, file, title, { intro = '', base, sections: first = [] } = {}) {
   const wt = job.worktree;
   const problems = [];
-  const sections = [];
+  const sections = [...first];
   const dirty = git(['status', '--porcelain'], wt);
   if (dirty) problems.push(`Uncommitted changes in the worktree. Commit everything:\n\`\`\`\n${tail(dirty, 30)}\n\`\`\``);
   const ahead = Number(gitTry(['rev-list', '--count', `${job.baseRef}..HEAD`], wt).out || 0);
@@ -821,10 +823,73 @@ function gateFailed(job, file, note = '', facts = {}) {
   report(job, `Gate FAILED. The builder must read ${file} and fix it.`);
 }
 
-/** The base conflicts with the branch: undo the merge and send it back. Nobody erred, so no mistake is recorded. */
-function gateBaseConflict(job, file, target, m) {
+const READABLE_MODES = ['100644', '100755'];
+
+/**
+ * The conflict facts classifyBaseConflict reads, one per conflicted path in git's order: its stages' modes, and its
+ * text only when both sides are regular files on disk (a symlink's target is never opened). Never throws.
+ */
+function gateConflictFacts(wt) {
+  const listed = gitRaw(['ls-files', '-u', '-z'], wt);
+  if (!listed.ok) return [];
+  const stages = new Map();
+  for (const record of listed.out.split('\0').filter(Boolean)) {
+    const m = /^(\d{6}) ([0-9a-f]{40,64}) ([1-3])\t(.+)$/.exec(record);
+    if (!m) return [];
+    if (!stages.has(m[4])) stages.set(m[4], {});
+    stages.get(m[4])[m[3]] = m[1];
+  }
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  return [...stages].map(([path, s]) => {
+    let text = null;
+    try {
+      if (READABLE_MODES.includes(s['2']) && READABLE_MODES.includes(s['3']) && lstatSync(join(wt, path)).isFile()) text = decoder.decode(readFileSync(join(wt, path)));
+    } catch {
+      text = null; // unreadable or not UTF-8: classifyBaseConflict refuses the file
+    }
+    return { path, stages: s, text };
+  });
+}
+
+/**
+ * Writes the classifier's resolution of an in-progress merge of `target`, stages it and commits the merge with
+ * `message`. Returns { ok: true }, or { ok: false, why } for the gate file; never throws, and never cleans up.
+ */
+function resolveGateConflict(job, target, { files }, message) {
   const wt = job.worktree;
-  const conflicted = gitTry(['diff', '--name-only', '--diff-filter=U', '-z'], wt).out.split('\0').filter(Boolean);
+  const fails = (why) => ({ ok: false, why });
+  try {
+    try {
+      for (const f of files) writeFileSync(join(wt, f.path), f.text);
+    } catch {
+      return fails('writing the resolved files failed');
+    }
+    // Without --literal-pathspecs, a path holding * ? [ or starting with :( could stage other files.
+    if (!gitTry(['--literal-pathspecs', 'add', '--', ...files.map((f) => f.path)], wt).ok) return fails('git add failed');
+    if (gitTry(['diff', '--name-only', '--diff-filter=U'], wt).out) return fails('the merge still has unresolved paths');
+    if (gitTry(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], wt).out !== target) return fails('the merge being resolved is not the base the gate merged');
+    if (!gitTry(['commit', '-q', '-m', message], wt).ok) return fails('git commit failed');
+    if (gitTry(['rev-parse', 'HEAD^2'], wt).out !== target) return fails('the commit is not a merge of the base');
+    return { ok: true };
+  } catch (e) {
+    return fails(`resolving it failed (${e.code || 'error'})`);
+  }
+}
+
+/** The files the classifier refused, for the gate file: the first ten with their reasons. */
+function refusedText(refused) {
+  if (!refused.length) return 'git listed no conflicted file';
+  const shown = refused.slice(0, 10).map((r) => `\`${r.path}\` (${r.reason})`).join('; ');
+  return refused.length > 10 ? `${shown}; and ${refused.length - 10} more` : shown;
+}
+
+/**
+ * The base conflicts with the branch: undo the merge and send it back. Nobody erred, so no mistake is recorded.
+ * `paths` are the conflicted paths read before any resolving; `tried` says why the gate did not resolve them itself.
+ */
+function gateBaseConflict(job, file, target, m, { paths, tried } = {}) {
+  const wt = job.worktree;
+  const conflicted = Array.isArray(paths) && paths.length ? paths : gitTry(['diff', '--name-only', '--diff-filter=U', '-z'], wt).out.split('\0').filter(Boolean);
   gitTry(['merge', '--abort'], wt); // fails harmlessly when git refused to start the merge
   const left = git(['status', '--porcelain'], wt);
   if (left) {
@@ -834,7 +899,7 @@ function gateBaseConflict(job, file, target, m) {
   }
   const short = target.slice(0, 7);
   const files = conflicted.length ? `: ${conflicted.map((p) => `\`${p}\``).join(', ')}` : ' (git named no conflicted file; see its output below)';
-  writeJobFile(job, file, `# Gate, round ${job.round}: FAIL\n\nThe base moved: ${job.baseRef} is at ${short}, which the branch did not contain, and merging it into the branch conflicts. No other check ran.\n\nChecked against ${job.baseRef} at ${short}.\n\n## Must fix\n\n- Merge ${job.baseRef} into the branch and resolve the conflicts${files}. Then commit, so the gate checks the merged result.\n\n### Output of \`git merge\`\n\n\`\`\`\n${tail(`${m.out}\n${m.err}`.trim())}\n\`\`\``);
+  writeJobFile(job, file, `# Gate, round ${job.round}: FAIL\n\nThe base moved: ${job.baseRef} is at ${short}, which the branch did not contain, and merging it into the branch conflicts. No other check ran.\n\nChecked against ${job.baseRef} at ${short}.\n\n## Must fix\n\n- Merge ${job.baseRef} into the branch and resolve the conflicts${files}. Then commit, so the gate checks the merged result.${tried ? `\n\nThe gate did not resolve it itself: ${tried}.` : ''}\n\n### Output of \`git merge\`\n\n\`\`\`\n${tail(`${m.out}\n${m.err}`.trim())}\n\`\`\``);
   job.lastGate = { round: job.round, base: target, head: git(['rev-parse', 'HEAD'], wt), stats: { files: 0, added: 0, removed: 0 }, none: false, checks: [], conflict: true };
   return gateFailed(job, file, ': the base conflicts', { conflict: { base: target, files: conflicted } });
 }
@@ -948,13 +1013,26 @@ commands.gate = ({ _ }) => {
   // A base that moved since the build is merged first, so the checks and the reviewers see what will merge.
   const { target, facts } = gateBaseFacts(job);
   const merged = decideGateBase(facts).next === 'merge';
+  let resolved = null;
   if (merged) {
-    const m = gitTry(['merge', '--no-ff', '-m', `Merge ${job.baseRef} into ${job.branch}`, target], job.worktree);
-    if (decideGateBase({ ...facts, merge: m.ok ? 'clean' : 'conflict' }).next === 'build') return gateBaseConflict(job, file, target, m);
+    // diff3 markers carry the base section, so the classifier can tell a name one side removed from one the other added.
+    const message = `Merge ${job.baseRef} into ${job.branch}`;
+    const m = gitTry(['-c', 'merge.conflictStyle=diff3', 'merge', '--no-ff', '-m', message, target], job.worktree);
+    if (!m.ok) {
+      const conflicted = gateConflictFacts(job.worktree);
+      const paths = conflicted.map((f) => f.path);
+      const d = decideGateBase({ ...facts, merge: 'conflict', conflicted });
+      if (d.next === 'build') return gateBaseConflict(job, file, target, m, { paths, tried: refusedText(d.refused) });
+      const r = resolveGateConflict(job, target, d.resolution, message);
+      if (!r.ok) return gateBaseConflict(job, file, target, m, { paths, tried: r.why });
+      resolved = d.resolution.files;
+    }
   }
-  const intro = `The base moved: the factory merged ${job.baseRef} at ${target.slice(0, 7)} into the branch before the gate.\n\n`;
-  const { pass, problems, record, specProblem, files, failure } = runGate(job, file, 'Gate', merged ? { intro, base: target } : {});
-  job.lastGate = merged ? { ...record, merged: { base: target, commit: record.head } } : record;
+  const intro = `The base moved: the factory merged ${job.baseRef} at ${target.slice(0, 7)} into the branch before the gate.\n\n${resolved ? 'Its conflicts lay only in lists the factory resolves itself, so the gate resolved them; they are listed under "Base conflicts the gate resolved".\n\n' : ''}`;
+  const sections = resolved ? [renderResolvedConflicts(resolved)] : [];
+  const { pass, problems, record, specProblem, files, failure } = runGate(job, file, 'Gate', merged ? { intro, base: target, sections } : {});
+  const resolvedRecord = resolved && { resolved: resolved.map((f) => ({ path: f.path, kind: f.kind, blocks: f.blocks.map(({ start, end, resolved: names }) => ({ start, end, resolved: names })) })) };
+  job.lastGate = merged ? { ...record, merged: { base: target, commit: record.head, ...resolvedRecord } } : record;
   if (pass) {
     const added = applyReroute(job, file, files);
     recordPanel(job, file, target);
@@ -963,7 +1041,8 @@ commands.gate = ({ _ }) => {
     transition(job, 'review');
     const names = added.reviewers.map((r) => r.name).join(', ');
     if (names) comment(job, rerouteComment(job, added));
-    return report(job, `Gate PASSED.${names ? ` Re-routed: added ${names}.` : ''}`);
+    const itself = resolved ? ` Resolved base conflicts in ${resolved.length} import list(s) itself.` : '';
+    return report(job, `Gate PASSED.${itself}${names ? ` Re-routed: added ${names}.` : ''}`);
   }
   if (specProblem) {
     // The builder cannot fix a missing spec, so this is not a gate failure: a person sends it back to the spec writer.
