@@ -57,6 +57,12 @@ test('the adapter turns factory decisions into signals and reports a crash inste
   assert.deepEqual([crashed.unsupported, typeof crashed.error], [[], 'string']);
 });
 
+test('each gate-base case the gate cannot resolve itself goes back to the builder, and the import-list twins fire nothing', () => {
+  const fired = (id) => evaluate(cases.find((c) => c.id === `stale-base/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  for (const id of ['gate-conflict-in-code', 'gate-conflict-mixed-file', 'gate-conflict-other-module', 'gate-conflict-name-removed', 'gate-conflict-modify-delete']) assert.deepEqual(fired(id), ['gate-base:block:gate-base-conflict'], id);
+  for (const id of ['clean-gate-resolves-import-list', 'clean-gate-resolves-one-line-import']) assert.deepEqual(fired(id), [], id);
+});
+
 test('each unprobed-rule case fires only its intended rules, and the clean twins fire nothing', () => {
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `unprobed-rule/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   assert.deepEqual(['syntax-rows-only', 'no-section', 'no-probes-beyond', 'clean-probed'].map(fired),

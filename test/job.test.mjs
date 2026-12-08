@@ -483,6 +483,135 @@ test('gate: a base conflict counts toward the gate failure brake', () => {
   } finally { r.cleanup(); }
 });
 
+// Job 191: two jobs each add a name to the same core.mjs import list, and main takes the other one first.
+const APP = (names, last = 'export const x = alpha;', prefix = '') => `${prefix}import {\n${names.map((n) => `  ${n},\n`).join('')}} from './lib/core.mjs';\n\nexport const x = ${last};\n`;
+const RESOLVED_APP = APP(['alpha', 'beta', 'charlie', 'delta'], 'alpha');
+const RESOLVED_LINE = '- `app.mjs`, lines 3-8 (core-import-list, the import at line 1): the branch added `beta`; the base added `charlie`; resolved to `beta`, `charlie`.';
+const MUST_MERGE = '- Merge main into the branch and resolve the conflicts: `app.mjs`. Then commit, so the gate checks the merged result.';
+const porcelain = (wt) => execFileSync('git', ['status', '--porcelain'], { cwd: wt, encoding: 'utf8' });
+function importConflict(r, { job = 'alpha', main = 'alpha', prefix = '' } = {}) {
+  onMain(r, 'app.mjs', APP(['alpha', 'delta'], 'alpha', prefix));
+  const id = toBuild(r, 'Add beta');
+  specDone(r, id);
+  r.commit(id, 'app.mjs', APP(['alpha', 'beta', 'delta'], job, prefix));
+  const built = branchHead(r, id);
+  const tip = onMain(r, 'app.mjs', APP(['alpha', 'charlie', 'delta'], main, prefix));
+  return { id, built, tip };
+}
+
+test('gate: a base conflict only inside a core.mjs import list is resolved by the gate, which then runs every check', () => {
+  const r = makeRepo();
+  try {
+    const { id, built, tip } = importConflict(r);
+    assert.match(r.job('gate', id).out, /Gate PASSED\. Resolved base conflicts in 1 import list\(s\) itself\./);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.round, s.gateFailures, s.gateSignatures, s.mistakes], ['review', 1, 0, [], []]);
+    assert.deepEqual(s.history.slice(-2).map((h) => h.stage), ['gate', 'review']);
+    assert.equal(readFileSync(join(s.worktree, 'app.mjs'), 'utf8'), RESOLVED_APP);
+    assert.equal(porcelain(s.worktree), '');
+    const head = worktreeHead(r, id);
+    assert.deepEqual(parents(r, head), [built, tip]);
+    assert.equal(r.g('log', '-1', '--format=%s', head).trim(), `Merge main into ${s.branch}`);
+    assert.deepEqual(s.lastGate.merged, { base: tip, commit: head, resolved: [{ path: 'app.mjs', kind: 'core-import-list', blocks: [{ start: 3, end: 8, resolved: ['beta', 'charlie'] }] }] });
+    assert.deepEqual(s.lastGate.checks.map((c) => c.pass), [true]);
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.match(gate, /^# Gate, round 1: PASS/);
+    assert.ok(gate.includes('Its conflicts lay only in lists the factory resolves itself, so the gate resolved them; they are listed under "Base conflicts the gate resolved".'));
+    assert.ok(gate.includes(`## Base conflicts the gate resolved\n\n${RESOLVED_LINE}`));
+  } finally { r.cleanup(); }
+});
+
+test('gate: an import-list conflict in a checkout with CR LF endings is resolved, and committed with LF', () => {
+  const r = makeRepo();
+  try {
+    r.g('config', 'core.autocrlf', 'true');
+    const { id } = importConflict(r);
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    const wt = r.state(id).worktree;
+    assert.equal(execFileSync('git', ['show', 'HEAD:app.mjs'], { cwd: wt, encoding: 'utf8' }), RESOLVED_APP);
+    assert.equal(readFileSync(join(wt, 'app.mjs'), 'utf8'), RESOLVED_APP.replace(/\n/g, '\r\n'));
+    assert.equal(porcelain(wt), '');
+  } finally { r.cleanup(); }
+});
+
+test('gate: a base conflict in code as well as in the import list goes back to the builder, saying why the gate did not resolve it', () => {
+  const r = makeRepo();
+  try {
+    const { id, built } = importConflict(r, { job: 'beta', main: 'charlie' });
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.round, s.gateFailures, s.mistakes], ['build', 1, 1, []]);
+    assert.equal(branchHead(r, id), built);
+    assert.equal(porcelain(s.worktree), '');
+    assert.equal(s.history.at(-1).note, 'gate failed (1): the base conflicts');
+    assert.deepEqual([s.lastGate.conflict, s.lastGate.merged], [true, undefined]);
+    assert.ok(jobText(r, id, 'gate-1.md').includes(`${MUST_MERGE}\n\nThe gate did not resolve it itself: \`app.mjs\` (the conflict blocks do not lie in one import statement).`));
+  } finally { r.cleanup(); }
+});
+
+test('gate: a failure while committing the resolved merge undoes it and goes back to the builder', () => {
+  const r = makeRepo();
+  try {
+    const { id, built } = importConflict(r);
+    const hooks = join(r.root, '.factory', 'test-hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(join(hooks, 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    r.g('config', 'core.hooksPath', hooks);
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.gateFailures], ['build', 1]);
+    assert.equal(branchHead(r, id), built);
+    assert.equal(porcelain(s.worktree), '');
+    assert.notEqual(spawnSync('git', ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: s.worktree }).status, 0);
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.ok(gate.includes('- Merge main into the branch and resolve the conflicts: `app.mjs`.'));
+    assert.ok(gate.includes('The gate did not resolve it itself: git commit failed.'));
+  } finally { r.cleanup(); }
+});
+
+test('gate: checks that fail after the gate resolved the base conflict are an ordinary gate failure on the merged head', () => {
+  const r = makeRepo();
+  try {
+    const { id, built } = importConflict(r);
+    const tip = onMain(r, 'BROKEN', 'x\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.gateFailures], ['build', 1]);
+    assert.deepEqual(parents(r, worktreeHead(r, id)), [built, tip]);
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.match(gate, /^# Gate, round 1: FAIL/);
+    assert.ok(gate.includes('## Base conflicts the gate resolved'));
+    assert.equal(s.lastGate.merged.resolved[0].path, 'app.mjs');
+    assert.deepEqual(s.mistakes.map((m) => [m.stage, m.kind]), [['build', 'gate-failure']]);
+  } finally { r.cleanup(); }
+});
+
+test('gate: a base conflict the gate cannot resolve names the reason it refused each file', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Write a');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'job\n');
+    onMain(r, 'a.txt', 'main\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.ok(jobText(r, id, 'gate-1.md').includes('The gate did not resolve it itself: `a.txt` (git did not record all three stages of this file).'));
+  } finally { r.cleanup(); }
+});
+
+test('gate: a byte-order mark at the start of a file with an import-list conflict is kept', () => {
+  const r = makeRepo();
+  try {
+    const prefix = `${String.fromCharCode(0xfeff)}// app\n`;
+    const { id } = importConflict(r, { prefix });
+    assert.match(r.job('gate', id).out, /Gate PASSED\. Resolved base conflicts in 1 import list\(s\) itself\./);
+    const s = r.state(id);
+    const bytes = readFileSync(join(s.worktree, 'app.mjs'));
+    assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+    assert.equal(bytes.toString('utf8'), prefix + RESOLVED_APP);
+    assert.deepEqual(s.lastGate.merged.resolved[0].blocks, [{ start: 4, end: 9, resolved: ['beta', 'charlie'] }]);
+  } finally { r.cleanup(); }
+});
+
 test('gate: a dirty worktree, or a branch with nothing built, is never merged into', () => {
   const r = makeRepo();
   try {
