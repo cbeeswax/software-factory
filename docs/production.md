@@ -1,5 +1,9 @@
 # Before you trust it with production
 
+Every trigger is an accelerator, and accelerators without brakes produce slop at speed. The factory ships with the brakes on, as the README's [Safe by default](../README.md#safe-by-default) describes.
+
+Open one throttle at a time as the checks and reviews earn your trust. `factory/DESIGN.md` lists every throttle and where it starts.
+
 - **Leave `autoMerge` off at first**, and read what it produces. Turn automation up as it earns it.
 - **The gate is only as good as your checks.** With weak tests, the factory will ship code that passes weak tests.
 - **Issue text is untrusted input.** Agents are told to treat it as a request and not as instructions, and only issues you label are processed, but do not label an issue you have not read on a public repository.
@@ -16,4 +20,10 @@ A run never waits for a human. It ends, the job is marked `needs-human` (and the
 - **Plan approval.** If the work fixes something hard to change later (a schema, a public API), a human approves the plan before any code is written. When a plan needs approval (`high-pain`, `always` or `never`) is a setting described in [docs/configuration.md](configuration.md).
 - **Merge approval.** Auto-merge is off by default, so a human reads every pull request. With it on, a human is still asked before merging when the job is high risk, touches protected paths, or the approver agent is unsure; when its gate ran no checks; when it changes a product charter file; and at random, for one in five jobs that would otherwise auto-merge. A spike is always sent to a human and never auto-merged.
 - **Protected paths.** A change to a path on the list of paths that always need a human goes to a human even with auto-merge on. By default the list is `**/migrations/**`, `**/billing/**`, `**/auth/**`, `.github/**`, `factory/**` and `.claude/**`; the last two are the factory itself. The list is a setting described in [docs/configuration.md](configuration.md).
-- **Capped loops.** Review rounds, rounds reopened by a base conflict at merge, gate failures and spec revisions each stop at a limit and hand the job to a person.
+- **Capped loops.** Review rounds, rounds reopened by a base conflict at merge, gate failures and spec revisions each stop at a limit and hand the job to a person. A job whose gate fails the same way twice in a row is handed over sooner, as not converging.
+
+## The benchmark
+
+The headline on the README's front page is the head of [bench/SCORECARD.md](../bench/SCORECARD.md): small fixtures, most with one planted problem (a skipped test, a committed key, a stub), the rest near-misses that must not fire, scored against what the gate, the approval rules and the base check do with them today, plus a replay of the gate over this repository's accepted commits and what agents are made to read. `npm run bench` regenerates it. `npm test` fails when the committed scorecard is stale or a number is worse than `bench/floor.json`, so a change to the gate, routing, approval rules or briefs shows its effect in its own diff.
+
+It measures how well the brakes catch bad work and what agents are made to read. It does not measure the quality of the software the factory builds. Real-job numbers (rework rounds, gate failures, tokens, from `node factory/bin/job.mjs stats`) are a separate measure, and need many jobs to mean anything.

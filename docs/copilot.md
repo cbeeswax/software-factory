@@ -15,6 +15,19 @@ The factory is written once and runs in both.
 
 The orchestrator instructions say "delegate to agent X" and let each harness do that its own way. Where a harness can run subagents in parallel, reviews run in parallel; where it cannot, they run one after another with the same result. The model names in the config (`fable`, `opus`, `sonnet`) are Claude's; in Copilot they are treated as hints, so set `models` to names your Copilot plan offers if you want per-stage models there.
 
+## Installing and upgrading
+
+Either route in the README's [Quick start](../README.md#quick-start) runs the factory's installer, `install.mjs`. It copies the skill, the agents (for both Claude Code and Copilot) and the `factory/` folder into your project, adds a section to your `CLAUDE.md` and `AGENTS.md`, adds the ignore rules, installs any agent skills that are missing, registers a Claude Code hook that blocks credentials from being written, and creates the `factory`, `factory:triage`, `factory:running` and `factory:needs-human` labels on GitHub. Run it again to upgrade; it never overwrites your config or lessons.
+
+The Claude Code plugin copies nothing by itself. It adds only the `/factory` skill, and the first `/factory` in a project without the factory asks you, then runs the same installer, so the project ends up identical to one installed from a clone. It then asks you to start a new session, because the agents it copied load only then. The plugin does nothing for GitHub Copilot; use the clone route there.
+
+To upgrade a project installed through the plugin:
+
+1. `/plugin marketplace update software-factory`
+2. `/plugin update software-factory@software-factory`
+3. Start a new session in the project.
+4. Type `/software-factory:factory upgrade`. The plain `/factory` now runs the project's own copy, which cannot find the plugin's installer.
+
 ## Agent skills
 
 The stage agents do not invent their own method for writing and judging code. They use two published sets of skills, and the factory installs both:

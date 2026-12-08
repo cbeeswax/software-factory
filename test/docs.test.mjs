@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { docFiles, docProblems } from './docs-check.mjs';
+import { docFiles, docProblems, frontPageProblems, mermaidBodies } from './docs-check.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -105,4 +105,104 @@ test('docs: boundary probes for relative links and reference definitions', (t) =
   for (const text of pass) assert.deepEqual(check(text), [], text);
   for (const text of hold) assert.equal(check(text).length, 1, text);
   assert.deepEqual(check('[a](LICENSE\\))'), ['README.md: line 1: "LICENSE)" does not exist.']);
+});
+
+const read = (rel) => readFileSync(join(root, rel), 'utf8');
+const scorecardHeadline = () => read('bench/SCORECARD.md').split(/\r?\n/).find((l) => l.startsWith('Planted problems detected: '));
+
+test('docs: README.md is a front page: size, one flowchart, the scorecard headline, no hand-copied count', () => {
+  assert.deepEqual(frontPageProblems(read('README.md'), scorecardHeadline()), []);
+});
+
+test('docs: README.md and docs/how-it-works.md open with the same flowchart, followed by the legend', () => {
+  const [readme] = mermaidBodies(read('README.md'));
+  const page = read('docs/how-it-works.md');
+  const trimmed = (body) => body.map((l) => l.trimEnd());
+  assert.deepEqual(trimmed(mermaidBodies(page)[0]), trimmed(readme));
+  const lines = page.split(/\r?\n/);
+  const title = lines.indexOf('# How it works');
+  const open = lines.indexOf('```mermaid');
+  const firstSection = lines.findIndex((l) => l.startsWith('## '));
+  assert.ok(title >= 0 && title < open && open < firstSection, 'the flowchart sits under the title and before the first ## heading');
+  const legend = (all, fence) => all.slice(all.indexOf('```', fence + 1) + 1).find((l) => l.trim());
+  assert.match(legend(lines, open), /^Purple: where work comes from\. /);
+  const readmeLines = read('README.md').split(/\r?\n/);
+  assert.equal(legend(readmeLines, readmeLines.indexOf('```mermaid')), legend(lines, open), 'the same legend in both files');
+});
+
+test('docs: README.md links every docs page and factory/DESIGN.md', () => {
+  const readme = read('README.md');
+  const pages = [...docFiles(root).filter((rel) => rel.startsWith('docs/')), 'factory/DESIGN.md'];
+  assert.deepEqual(pages.filter((rel) => !readme.includes(`](${rel})`) && !readme.includes(`](${rel}#`)), []);
+});
+
+// A front page with no problem, for fixtures: a title, a flowchart and the headline. H is any headline; the helper is told it.
+const H = 'Planted problems detected: 9 of 9; false positives: 0 of 1; replay findings: 0';
+const valid = (...extra) => ['# Software Factory', '', '```mermaid', 'flowchart TD', '  a --> b', '```', '', H, '', ...extra].join('\n');
+// Extra lines that bring valid() to exactly n words (in a fence, on one line) or n lines (blank, then one word to end on).
+const words = (n) => ['```text', Array(n - valid().match(/\S+/g).length - 2).fill('w').join(' '), '```'];
+const lines = (n) => [...Array(n - valid().split('\n').length - 1).fill(''), 'end'];
+
+test('docs: frontPageProblems with nothing, and with one problem of each kind', () => {
+  assert.deepEqual(frontPageProblems('', H), [
+    'README.md has 0 mermaid blocks; it needs exactly one.',
+    'README.md has the benchmark headline 0 times; it needs exactly one.',
+  ]);
+  assert.deepEqual(frontPageProblems(valid(), H), []);
+  const one = {
+    'README.md has 161 lines; the limit is 160.': valid(...lines(161)),
+    'README.md has 1501 words; the limit is 1500.': valid(...words(1501)),
+    'README.md line 10: a paragraph of 401 characters; the limit is 400.': valid('x'.repeat(401)),
+    'README.md has 0 mermaid blocks; it needs exactly one.': valid().replace('```mermaid', '```text'),
+    'README.md: the mermaid block starts with "graph TD", not flowchart LR or flowchart TD.': valid().replace('flowchart TD', 'graph TD'),
+    'README.md line 10: a fence with no language; draw diagrams in mermaid.': valid('```', 'npm test', '```'),
+    'README.md has the benchmark headline 0 times; it needs exactly one.': valid().replace(H, 'No score.'),
+    'README.md line 10: "104 small fixtures" is a hand-copied count.': valid('It runs 104 small fixtures.'),
+  };
+  for (const [problem, text] of Object.entries(one)) assert.deepEqual(frontPageProblems(text, H), [problem], problem);
+});
+
+test('docs: boundary cases for frontPageProblems', () => {
+  const check = (text, headline = H) => frontPageProblems(text, headline);
+  const pass = {
+    'no title': valid().replace('# Software Factory\n', ''),
+    'two titles': `# Software Factory\n${valid()}`,
+    'title in prose': valid('The Software Factory is a factory.'),
+    'any title': valid().replace('# Software Factory', '# X'),
+    '160 lines': valid(...lines(160)),
+    '1500 words': valid(...words(1500)),
+    '400 characters': valid(`${'x'.repeat(396)}[ab](${'t'.repeat(98)})`),
+    'long table': valid('| a | b |', '|---|---|', ...Array(100).fill(`| ${'y'.repeat(8)} | ${'z'.repeat(8)} |`)),
+    'CRLF': valid('Some prose.').replace(/\n/g, '\r\n'),
+    'a titled link target': valid(`${'x'.repeat(396)}[ab](${'t'.repeat(80)} "A title")`),
+    'a count inside a fence': valid('```text', '104 small fixtures', '```'),
+    'a tilde fence': valid('~~~bash', 'npm test', '~~~'),
+  };
+  for (const [name, text] of Object.entries(pass)) assert.deepEqual(check(text), [], name);
+  assert.equal(pass['400 characters'].split('\n')[9].length, 500, 'the raw paragraph is 500 characters');
+  const hold = {
+    'no diagram': [valid().replace('```mermaid', '```text'), ['README.md has 0 mermaid blocks; it needs exactly one.']],
+    'two diagrams': [valid('```mermaid', 'flowchart LR', '  c --> d', '```'), ['README.md has 2 mermaid blocks; it needs exactly one.']],
+    'untyped diagram': [valid().replace('```mermaid', '```'), [
+      'README.md has 0 mermaid blocks; it needs exactly one.',
+      'README.md line 3: a fence with no language; draw diagrams in mermaid.',
+    ]],
+    'other first line': [valid().replace('flowchart TD', 'graph TD'), ['README.md: the mermaid block starts with "graph TD", not flowchart LR or flowchart TD.']],
+    'no headline': [valid().replace(H, ''), ['README.md has the benchmark headline 0 times; it needs exactly one.']],
+    'two headlines': [valid(H), ['README.md has the benchmark headline 2 times; it needs exactly one.']],
+    'headline in a sentence': [valid().replace(H, `Today: ${H}.`), [`README.md line 8 is not the scorecard headline: ${H}`]],
+    'stale headline': [valid().replace(H, 'Planted problems detected: 1 of 2; false positives: 0 of 1; replay findings: 0'), [`README.md line 8 is not the scorecard headline: ${H}`]],
+    '161 lines': [valid(...lines(161)), ['README.md has 161 lines; the limit is 160.']],
+    '1501 words': [valid(...words(1501)), ['README.md has 1501 words; the limit is 1500.']],
+    '401 characters': [valid('x'.repeat(401)), ['README.md line 10: a paragraph of 401 characters; the limit is 400.']],
+    'CRLF, 161 lines': [valid(...lines(161)).replace(/\n/g, '\r\n'), ['README.md has 161 lines; the limit is 160.']],
+    'a list item ends a paragraph, a lazy line continues it': [valid('a'.repeat(300), '- '.concat('b'.repeat(300)), 'c'.repeat(200)), ['README.md line 11: a paragraph of 503 characters; the limit is 400.']],
+    'a mermaid block with only blank lines': [valid().replace('flowchart TD\n  a --> b', ''), ['README.md: the mermaid block starts with "", not flowchart LR or flowchart TD.']],
+    'an unclosed fence hides counts, not headlines': [valid('```text', 'It runs 104 small fixtures.', H), ['README.md has the benchmark headline 2 times; it needs exactly one.']],
+    'counts with commas, several on a line': [valid('It ran 1,024 commits and 3 Agents.'), [
+      'README.md line 10: "1,024 commits" is a hand-copied count.',
+      'README.md line 10: "3 Agents" is a hand-copied count.',
+    ]],
+  };
+  for (const [name, [text, expected]] of Object.entries(hold)) assert.deepEqual(check(text), expected, name);
 });

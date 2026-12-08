@@ -39,6 +39,21 @@ Everything is in `factory/factory.config.json`.
 | `collect.sources` | inbox | Where new work comes from (below). |
 | `pricing` | published rates | `models`: dollars per million tokens for each model id, by kind (`input`, `output`, `cacheRead`, `cacheWrite5m`, `cacheWrite1h`), with the `source` and `asOf` date they were copied from; set one model to override it. A top-level number (`"opus": 15`) prices only legacy single-number records. Used by `job.mjs status`, `job.mjs stats` and the dashboard. |
 
+## Checks
+
+`checks` in `factory/factory.config.json` holds the commands that prove a build is good. The gate runs each in the job's worktree, and a non-zero exit fails it. With none set, the factory guesses them from `package.json` and similar files. For example:
+
+```json
+"checks": [
+  { "name": "lint", "cmd": "npm run lint" },
+  { "name": "types", "cmd": "npm run typecheck" },
+  { "name": "test", "cmd": "npm test" },
+  { "name": "build", "cmd": "npm run build" }
+]
+```
+
+[Recommended checks](#recommended-checks) lists external tools worth adding.
+
 ## Project slop rules
 
 A project adds its own checks to the gate under `slop.rules` in `factory/factory.config.json`, up to 50 of them:
