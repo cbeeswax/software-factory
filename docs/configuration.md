@@ -21,7 +21,7 @@ Everything is in `factory/factory.config.json`.
 | `surfacePaths` | see `core.mjs` | Globs per surface (`deps`, `data`, `auth`, `infra`, `ui`, `docs`), case ignored. When the diff touches a surface intake did not flag, the gate adds it and the reviewers it routes, and says so under `## Re-route` in the gate file. A project's list replaces the default for that surface. |
 | `charter` | `PRODUCT.md`, `DESIGN.md`, `CONSTRAINTS.md`, `GLOSSARY.md`, `CONTEXT.md`, `docs/adr/**` | Root files that form the [product charter](#product-charter), case ignored. `[]` turns it off. |
 | `memory.maxLessonsInBrief` | `12` | How many lessons each brief carries, after keeping only its reader's. |
-| `memory.promoteAfter` | `3` | Recurrences after which a lesson is flagged to become a check. |
+| `memory.promoteAfter` | `3` | Sightings at which a lesson waits for a check: the factory files a ticket for it under `collect.label`, and the spec check must answer it on every job whose brief carries it, until `job.mjs lesson landed` records the check. A value that is not a whole number of 1 or more reads as 3. |
 | `skills.autoInstall` | `true` | Install missing agent skills automatically. |
 | `skills.sources` | see file | Which skills the factory expects, and the repository each comes from. |
 | `skills.optional` | see file | Skills some agents name and use when present, which the factory never installs. |

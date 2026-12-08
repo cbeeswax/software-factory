@@ -23,7 +23,7 @@ The orchestrator gives you a job id and a job directory. This is the usual case.
 2. Run `node factory/bin/job.mjs lesson list` to see what the factory already knows.
 3. For each mistake, find the cause, not the symptom. "The code reviewer failed the build" is the symptom. "The builder added a second date-formatting helper because it did not look in `src/lib/format`" is the cause. Ask which agent could have prevented it, and what that agent would have needed to know.
 4. Decide what each mistake is:
-   - **Already known.** An existing lesson covers it, and it happened anyway. Run `node factory/bin/job.mjs lesson seen <id> --job <job>`. This matters as much as a new lesson: a lesson that keeps being ignored has to become a rule the gate enforces.
+   - **Already known.** An existing lesson covers it, and it happened anyway. Run `node factory/bin/job.mjs lesson seen <id> --job <job>`. This matters as much as a new lesson: a lesson that keeps being ignored has to become a rule the gate enforces. When `lesson list` shows it at `memory.promoteAfter` minus one sightings or more (2 by default), add `--kind <slop-rule|spec-done|gate-check>` and `--draft "<the check>"`: your sighting makes it wait for a check, and the factory files a ticket carrying your draft (without one, a generic draft for the kind). A draft is a complete `slop.rules` entry within the subset `docs/configuration.md` lists under "Project slop rules", or the refusal a `spec-done` or gate reader would make and the function and file it belongs in; 20 to 1500 characters. When a check a promotion ticket asked for has merged, run `node factory/bin/job.mjs lesson landed <id> --check "<what and where>"`.
    - **New and reusable.** It would have been prevented by knowing something about this codebase or this kind of task, and it could happen again on a different job. Add a lesson.
    - **A one-off.** A typo, a flaky test, something specific to this one request. Record nothing. A memory full of one-offs is ignored.
    - **Friction in the environment.** The agent had to work around something: a check with no clear command, a missing test database, no way to see the running app, a convention the code itself breaks. Advice will not fix that. Note it for the proposals file in mode 2 as a change to the environment: a narrower interface, a lint rule that forces the right thing, a data source the agents can read, the broken convention fixed at its cause.
@@ -50,12 +50,12 @@ node factory/bin/job.mjs lesson add --job <job> \
 
 No job id is given. Look across all jobs for what no single job shows.
 
-- `node factory/bin/job.mjs stats`: rework rounds, gate failures, which reviewers fail most, why jobs were blocked, time per stage, and `lessonsToPromote`: lessons that have recurred enough that advice has clearly failed.
+- `node factory/bin/job.mjs stats`: rework rounds, gate failures, which reviewers fail most, why jobs were blocked, time per stage, and `lessonsToPromote`: lessons waiting for a check, each with its kind and ticket (`issue`, null when not filed), and `lessonsLanded`.
 - `node factory/bin/job.mjs list`, then the folders of the jobs that went worst.
 
 Write `factory/retro-proposals.md` with changes to the factory itself. For each: the evidence (job ids and numbers), the exact change, and what it should improve.
 
-- **Every lesson in `lessonsToPromote` needs a proposal** to enforce it in code: a lint rule, a check in `factory.config.json`, a pattern in the slop scan, a required section in the spec. Advice that has failed three times will fail a fourth.
+- **Every lesson in `lessonsToPromote` already has a ticket** the factory filed (without a tracker, its draft is in `factory/LESSONS.md` and `queue` lists it under `lessonsWithoutTicket`). Read each draft and replace a weak one with `node factory/bin/job.mjs lesson draft <id> --kind <k> --draft "..."`; mark a lesson whose check already exists with `lesson landed`.
   - When a pattern on added lines can catch the lesson, propose a complete `slop.rules` entry for `factory.config.json` (`name`, `pattern`, optional `paths`, `message`, `severity`) instead of a change to `core.mjs`.
   - Write the pattern within the subset `docs/configuration.md` lists under "Project slop rules", and keep it under 64 steps (a literal character is one step).
   - Pick `flag` when the pattern can also match correct code. Never use a built-in rule's name.

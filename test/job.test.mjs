@@ -838,7 +838,7 @@ test('gate: a dirty worktree, or a branch with nothing built, is never merged in
 
 // The host, played by a Node script job.mjs runs in place of gh (FACTORY_GH): it logs every call and stdin body,
 // answers `pr view` from a state file over the bare origin's branch tip, and merges, queues or refuses as the state says.
-// `issue create` files issues numbered from 101, and refuses once `create.failAfter` of them were filed.
+// `issue create` files issues numbered from 101, and refuses once `create.failAfter` of them were filed; `issue edit` fails with `edit.code`.
 function hostStub() {
   const fs = require('fs');
   const { FACTORY_GH_STATE: file, FACTORY_GH_ORIGIN: origin } = process.env;
@@ -855,6 +855,7 @@ function hostStub() {
     fs.writeFileSync(file, JSON.stringify({ ...st, created: created + 1 }));
     console.log(`https://example.invalid/o/r/issues/${created + 1}`);
   }
+  if (call === 'issue edit' && st.edit?.code) { process.stderr.write('edit refused'); process.exit(st.edit.code); }
   if (call === 'pr create') console.log('https://example.invalid/o/r/pull/7');
   // `views` answers the next reads in turn, each over the same default as `view`; `checks` acts once on `pr checks`.
   if (call === 'pr view' && st.views?.length) fs.writeFileSync(file, JSON.stringify({ ...st, views: st.views.slice(1) }));
@@ -2464,7 +2465,7 @@ test('memory: mistakes are recorded, a lesson is learned, and the next job is br
     r.job('lesson', 'seen', 'L1', '--job', second);
     assert.match(r.job('lesson', 'seen', 'L1').out, /gone wrong 3 times\. Advice is not working/);
     assert.equal(JSON.parse(r.job('stats').out).lessonsToPromote[0].id, 'L1');
-    assert.match(readFileSync(join(r.root, 'factory', 'LESSONS.md'), 'utf8'), /Keeps happening: turn these into checks/);
+    assert.match(readFileSync(join(r.root, 'factory', 'LESSONS.md'), 'utf8'), /## Waiting for a check/);
   } finally { r.cleanup(); }
 });
 
@@ -3350,5 +3351,283 @@ test('loop brake: new findings on new commits go back to the builder, the cap st
     r.job('gate', passing);
     passAllReviews(r, passing);
     assert.deepEqual([r.state(passing).stage, r.state(passing).reviewSignatures], ['approve', []]);
+  } finally { r.cleanup(); }
+});
+
+// Recurring lessons wait for a check (#152).
+const FORMAT_LESSON = 'Dates are formatted with formatDate in src/lib/format.js; do not add another formatter.';
+const PARSE_LESSON = 'Never write a second date parser; use parseDate from src/lib/parse.js instead.';
+const memoryFiles = (r) => ['memory/lessons.json', 'LESSONS.md'].map((f) => readFileSync(join(r.root, 'factory', f), 'utf8'));
+const storedLesson = (r, id) => JSON.parse(memoryFiles(r)[0]).find((l) => l.id === id);
+const WAITS = (id, n, kind) => `Lesson ${id} has now gone wrong ${n} times. Advice is not working: it now waits for a check (${kind}), and the spec check must answer it on every job whose brief carries it.`;
+
+test('memory: a lesson seen three times waits for a check, and draft, landed and file work without GitHub (#152)', () => {
+  const r = makeRepo();
+  try {
+    assert.equal(r.job('lesson', 'add', '--agents', 'builder', '--surfaces', 'logic', '--text', FORMAT_LESSON).code, 0);
+    assert.equal(r.job('lesson', 'seen', 'L1').out.trim(), 'Lesson L1 has now gone wrong 2 times.');
+    const duplicate = r.job('lesson', 'add', '--text', FORMAT_LESSON);
+    assert.equal(duplicate.out.trim(), `That lesson already exists as L1; counted it as happening again.\n${WAITS('L1', 3, 'slop-rule')}`);
+    assert.ok(r.job('lesson', 'list').out.includes('L1  seen=3  [builder] surfaces=logic  waiting slop-rule, not filed\n'));
+    const md = memoryFiles(r)[1];
+    const title = `Turn lesson L1 into a check (slop-rule): ${[...FORMAT_LESSON].slice(0, 60).join('')}...`;
+    assert.ok(md.includes(`## Waiting for a check\n\n### ${title}\n\nTicket: not filed yet\n\nA lesson in the factory's memory has gone wrong 3 times`), md);
+    const queue = JSON.parse(r.job('queue').out);
+    assert.deepEqual(queue.lessonsWithoutTicket, [{ id: 'L1', title }]);
+    assert.equal(Object.keys(queue).indexOf('lessonsWithoutTicket'), Object.keys(queue).indexOf('toLearn') + 1);
+    const stats = JSON.parse(r.job('stats').out);
+    assert.deepEqual([stats.lessonsToPromote, stats.lessonsLanded], [[{ id: 'L1', seen: 3, text: FORMAT_LESSON, state: 'waiting', kind: 'slop-rule', issue: null }], 0]);
+    assert.equal(r.job('lesson', 'file').out.trim(), 'GitHub is off or there is no origin: 1 lesson(s) wait for a ticket. Their drafted tickets are in factory/LESSONS.md under "## Waiting for a check".');
+
+    assert.equal(r.job('lesson', 'add', '--text', PARSE_LESSON).code, 0);
+    let before = memoryFiles(r);
+    const early = r.job('lesson', 'seen', 'L2', '--kind', 'spec-done');
+    assert.deepEqual([early.code, early.out.trim()], [1, 'ERROR: Lesson L2 is not waiting for a check (seen 2 of 3). Run it without --kind and --draft.']);
+    assert.deepEqual(memoryFiles(r), before, 'a refused sighting saves nothing');
+    r.job('lesson', 'seen', 'L2');
+    assert.equal(r.job('lesson', 'seen', 'L2').out.trim(), WAITS('L2', 3, 'gate-check'));
+
+    const draft = 'A slop rule whose pattern matches new Intl.DateTimeFormat( outside src/lib/format.js.';
+    assert.equal(r.job('lesson', 'draft', 'L1', '--kind', 'gate-check', '--draft', draft).out.trim(), "Lesson L1's draft changed.");
+    assert.deepEqual([storedLesson(r, 'L1').promotion.kind, storedLesson(r, 'L1').promotion.draft], ['gate-check', draft]);
+    assert.ok(memoryFiles(r)[1].includes(draft));
+
+    const check = 'the formatDate slop rule in factory/factory.config.json';
+    assert.equal(r.job('lesson', 'landed', 'L1', '--check', check).out.trim(), `Lesson L1's check landed: ${check}. Jobs are no longer held to it.`);
+    assert.ok(r.job('lesson', 'list').out.includes(`L1  seen=3  [builder] surfaces=logic  landed: ${check}\n`));
+    assert.match(memoryFiles(r)[1], new RegExp(`## Checks that landed\\n\\n- \\[L1\\] ${check.replace(/\./g, '\\.')} \\(landed \\d{4}-\\d{2}-\\d{2}\\)`));
+    assert.deepEqual([JSON.parse(r.job('stats').out).lessonsToPromote.map((l) => l.id), JSON.parse(r.job('stats').out).lessonsLanded], [['L2'], 1]);
+    before = memoryFiles(r);
+    const landedDraft = r.job('lesson', 'seen', 'L1', '--draft', draft);
+    assert.deepEqual([landedDraft.code, landedDraft.out.trim()], [1, `ERROR: Lesson L1's check has landed (${check}); run lesson landed L1 --reopen before changing its draft. Run it without --kind and --draft.`]);
+    assert.deepEqual(memoryFiles(r), before);
+    assert.equal(r.job('lesson', 'seen', 'L1').out.trim(), `Lesson L1 has gone wrong 4 times, though its check landed (${check}). Say in the retro why the check did not catch it.`);
+    assert.equal(storedLesson(r, 'L1').promotion.state, 'landed');
+    assert.equal(r.job('lesson', 'landed', 'L1', '--reopen').out.trim(), 'Lesson L1 waits for a check again.');
+    assert.ok(r.job('lesson', 'list').out.includes('L1  seen=4  [builder] surfaces=logic  waiting gate-check, not filed\n'));
+
+    for (const id of ['L1', 'L2']) assert.equal(r.job('lesson', 'landed', id, '--check', check).code, 0);
+    assert.equal(r.job('lesson', 'file').out.trim(), 'Every lesson waiting for a check has a ticket.');
+    assert.equal(JSON.parse(r.job('queue').out).lessonsWithoutTicket, undefined);
+  } finally { r.cleanup(); }
+});
+
+test('memory: every refusal of the new lesson flags and actions leaves the memory alone (#152)', () => {
+  const r = makeRepo();
+  try {
+    assert.equal(r.job('create', '--title', 'A job to name', '--no-setup').code, 0);
+    const jobId = JSON.parse(r.job('list', '--json').out)[0].id;
+    r.job('lesson', 'add', '--agents', 'builder', '--text', FORMAT_LESSON);
+    r.job('lesson', 'seen', 'L1');
+    r.job('lesson', 'seen', 'L1');
+    r.job('lesson', 'add', '--text', PARSE_LESSON);
+    r.job('lesson', 'add', '--text', 'Run the whole suite before handing back, never only one file of it.');
+    for (let i = 0; i < 2; i++) r.job('lesson', 'seen', 'L3');
+    const landedCheck = 'missingIoTrace in factory/lib/core.mjs';
+    assert.equal(r.job('lesson', 'landed', 'L3', '--check', landedCheck).code, 0);
+    const usage = 'lesson draft <id> [--kind <k>] [--draft "<the check>"]   |   lesson landed <id> --check "<what and where>" | --reopen   |   lesson file';
+    const kindMsg = (id) => `Lesson ${id}'s check kind must be one of slop-rule, spec-done, gate-check.`;
+    const draftMsg = (id) => `Lesson ${id}'s draft must be 20 to 1500 characters.`;
+    const noJob = 'No job matches "nosuch". Run: node factory/bin/job.mjs list';
+    const check = 'a check that is long enough';
+    const longDraft = 'A slop rule that matches a second date formatter.';
+    const failures = [
+      [['add', '--text', 'Another lesson that is long enough.', '--kind'], '--kind needs a value.'],
+      [['add', '--text', 'Another lesson that is long enough.', '--draft'], '--draft needs a value.'],
+      [['seen', 'L1', '--kind'], '--kind needs a value.'], [['seen', 'L1', '--draft'], '--draft needs a value.'],
+      [['draft', 'L1', '--kind'], '--kind needs a value.'], [['draft', 'L1', '--draft'], '--draft needs a value.'],
+      [['landed', 'L1', '--check'], '--check needs a value.'], [['landed', 'L1', '--check', '--reopen'], '--check needs a value.'],
+      [['seen', 'L1', '--kind', ''], kindMsg('L1')], [['seen', 'L1', '--draft', ''], draftMsg('L1')],
+      [['landed', 'L1', '--reopen'], 'Lesson L1 is not landed, so there is nothing to reopen.'],
+      [['landed', 'L1', '--check', check, '--reopen'], usage], [['landed', 'L1'], usage], [['draft', 'L1'], usage],
+      [['draft', 'L99', '--kind', 'gate-check'], 'No lesson L99'], [['landed', 'L99', '--check', check], 'No lesson L99'],
+      ...['add', 'seen', 'draft', 'file', 'list', 'remove'].map((a) => [[a, 'L1', '--job', 'nosuch'], noJob]),
+      [['landed', 'L1', '--check', check, '--job', 'nosuch'], noJob],
+      [['seen', 'L2', '--kind', 'bogus'], kindMsg('L2')],
+      [['draft', 'L3', '--draft', 'short'], draftMsg('L3')],
+      [['landed', 'L1', '--check', 'short', '--reopen'], usage],
+      [['draft', 'L99', '--kind', 'bogus'], 'No lesson L99'],
+      [['draft', 'L2', '--kind'], '--kind needs a value.'],
+      [['seen', 'L99', '--job', 'nosuch'], noJob], [['seen', 'L99', '--kind'], '--kind needs a value.'],
+      [['seen', 'L2', '--kind', 'spec-done'], 'Lesson L2 is not waiting for a check (seen 2 of 3). Run it without --kind and --draft.'],
+      [['seen', 'L3', '--draft', longDraft], `Lesson L3's check has landed (${landedCheck}); run lesson landed L3 --reopen before changing its draft. Run it without --kind and --draft.`],
+      [['add', '--text', 'A brand new lesson that is long enough.', '--kind', 'spec-done'], 'Lesson L4 is not waiting for a check (seen 1 of 3). Run it without --kind and --draft.'],
+    ];
+    const before = memoryFiles(r);
+    for (const [args, message] of failures) {
+      const out = r.job('lesson', ...args);
+      assert.equal(out.code, 1, `${args.join(' ')}: ${out.out}`);
+      assert.ok(out.out.includes(message), `${args.join(' ')}: ${out.out}`);
+      assert.deepEqual(memoryFiles(r), before, `${args.join(' ')} leaves the lesson files alone`);
+    }
+    for (const args of [['list', '--job', jobId], ['list', '--job'], ['file', 'L1', '--job', jobId], ['file', '--job'], ['draft', 'L1', '--kind', 'gate-check', '--job', jobId], ['seen', 'L2', '--check', check], ['landed', 'L1', '--check', check, '--job']]) {
+      const out = r.job('lesson', ...args);
+      assert.equal(out.code, 0, `${args.join(' ')} ignores the extra flag: ${out.out}`);
+    }
+    const help = r.job('lesson').out;
+    assert.ok(help.includes('[--surfaces <csv>] [--kind <k>] [--draft "<the check>"] [--job <job>]\n'), help);
+    assert.ok(help.includes(`lesson seen <id> [--job <job>] [--kind <k>] [--draft "<the check>"]   |   lesson remove <id>   |   lesson list\n       ${usage}`), help);
+    assert.match(r.job('help').out, /lesson add\|seen\|edit\|draft\|landed\|file\|remove\|list/);
+  } finally { r.cleanup(); }
+});
+
+test('host: a lesson that starts waiting for a check gets one ticket, found again by its Factory-Source line, with local roots blanked (#152)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  // A logged body has no newline at its end, so the next call can follow it on the same line.
+  const calls = (name) => [...h.log().matchAll(new RegExp(`${name} [^\\n]*`, 'g'))].map((m) => m[0]);
+  const creates = () => calls('issue create');
+  const titleOf = (line) => line.slice('issue create --title '.length, line.indexOf(' --label '));
+  try {
+    const user = 'zqxfactoryuser';
+    const home = process.platform === 'win32' ? ['C:', 'Users', user].join('\\') : ['', 'home', user].join('/');
+    Object.assign(r.env, { HOME: home, USERPROFILE: home });
+    const forms = [home, home.replaceAll('\\', '/'), home.replaceAll('/', '\\')].map((f) => f.toLowerCase());
+    r.job('lesson', 'add', '--agents', 'builder', '--text', `Agent notes live in ${home}/notes/x.md and are never committed.`);
+    r.job('lesson', 'seen', 'L1');
+    assert.equal(creates().length, 0, 'nothing is filed below the threshold');
+    const third = r.job('lesson', 'seen', 'L1');
+    assert.equal(third.code, 0);
+    assert.ok(third.out.includes('Filed ticket #101 for lesson L1.'), third.out);
+    const log = h.log();
+    assert.equal(creates().length, 1);
+    assert.ok(creates()[0].endsWith(' --label factory:triage --body-file -'), creates()[0]);
+    assert.match(log, /\n---\nFiled automatically by the software factory from its lessons\.\nFactory-Source: lesson:L1:\d{17}$/);
+    const posted = log.slice(log.indexOf('issue create '));
+    for (const f of forms) assert.ok(!posted.toLowerCase().includes(f), f);
+    assert.ok(titleOf(creates()[0]).includes('<root>/notes/x.md') && posted.includes('\nAgent notes live in <root>/notes/x.md and are never committed.\n'), posted);
+    assert.equal(storedLesson(r, 'L1').promotion.issue, 101);
+    assert.equal(r.job('lesson', 'seen', 'L1').code, 0);
+    assert.equal(h.log(), log, 'a fourth sighting files and searches nothing');
+
+    h.host({ issues: [{ number: 55, state: 'OPEN' }] });
+    r.job('lesson', 'add', '--text', PARSE_LESSON);
+    r.job('lesson', 'seen', 'L2');
+    assert.ok(r.job('lesson', 'seen', 'L2').out.includes("Lesson L2's ticket is #55 (found by its Factory-Source line)."));
+    assert.equal(creates().length, 1, 'found, so not filed again');
+    assert.equal(storedLesson(r, 'L2').promotion.issue, 55);
+
+    h.host({ create: { failAfter: 0 } });
+    r.job('lesson', 'add', '--text', `${'a'.repeat(49)}${home}/notes/y.md`);
+    r.job('lesson', 'seen', 'L3');
+    const refused = r.job('lesson', 'seen', 'L3');
+    assert.equal(refused.code, 0, 'a failed filing never fails the sighting');
+    assert.ok(refused.out.includes('Could not file a ticket for lesson L3: refused. It is tried again on the next lesson command or learned.'), refused.out);
+    assert.deepEqual([storedLesson(r, 'L3').seen, storedLesson(r, 'L3').promotion], [3, undefined]);
+    h.host();
+    assert.ok(r.job('lesson', 'file').out.includes('Filed ticket #101 for lesson L3.'));
+    const straddle = titleOf(creates().at(-1));
+    assert.ok(straddle.includes('<root>') && !/zqx|users|\/home/i.test(straddle), straddle);
+
+    const edits = () => calls('issue edit');
+    assert.equal(r.job('lesson', 'draft', 'L1', '--kind', 'spec-done').code, 0);
+    assert.equal(edits().length, 1);
+    assert.ok(edits()[0].startsWith('issue edit 101 --title Turn lesson L1 into a check (spec-done): ') && edits()[0].endsWith(' --body-file -'), edits()[0]);
+    assert.ok(!h.log().slice(h.log().indexOf('issue edit ')).toLowerCase().includes(forms[0]));
+    h.host({ edit: { code: 1 } });
+    const editFailed = r.job('lesson', 'draft', 'L1', '--kind', 'gate-check');
+    assert.equal(editFailed.code, 0, 'a failed ticket update never fails the command');
+    assert.ok(editFailed.out.includes('Could not update ticket #101 for lesson L1: edit refused.'), editFailed.out);
+    assert.equal(storedLesson(r, 'L1').promotion.kind, 'gate-check', 'the draft is saved before the ticket is updated');
+
+    // A search the factory cannot read files nothing and keeps the lesson unfiled.
+    r.job('lesson', 'add', '--text', 'Every gh call passes its arguments as an array, never one string.');
+    r.job('lesson', 'seen', 'L4');
+    const filedBefore = calls('issue create').length;
+    for (const [i, issues] of ['not a list', [{ number: 0 }], [{ number: '7' }]].entries()) {
+      h.host({ issues });
+      const out = i === 0 ? r.job('lesson', 'seen', 'L4') : r.job('lesson', 'file');
+      assert.equal(out.code, 0);
+      assert.match(out.out, /^Could not file a ticket for lesson L4: .+\. It is tried again on the next lesson command or learned\.$/m, JSON.stringify(issues));
+    }
+    assert.deepEqual([storedLesson(r, 'L4').seen, storedLesson(r, 'L4').promotion], [3, undefined]);
+    assert.equal(calls('issue create').length, filedBefore, 'nothing was filed for L4');
+    assert.equal(r.job('lesson', 'remove', 'L1').out.trim(), 'Removed lesson L1. Its ticket #101 stays open; close it if the check is no longer wanted.');
+  } finally { r.cleanup(); }
+});
+
+// A spec check with a row for lesson L1 under "## Lessons waiting for a check".
+const withLessonRow = (grill, result = 'met') => grill.replace('## Probes beyond the spec', `## Lessons waiting for a check\n| Lesson | Result | Reason |\n|---|---|---|\n| L1 | ${result} | the spec names formatDate as the only formatter |\n\n## Probes beyond the spec`);
+
+test('spec check: grill holds a job whose brief carries a lesson waiting for a check until the file answers it (#152)', () => {
+  const r = makeRepo();
+  try {
+    r.job('lesson', 'add', '--agents', 'builder', '--surfaces', 'logic', '--text', FORMAT_LESSON);
+    r.job('lesson', 'seen', 'L1');
+    r.job('lesson', 'seen', 'L1');
+    const id = toBuild(r, 'Held by a lesson', undefined, 'feature');
+    assert.equal(r.job('spec-done', id).code, 0);
+    const brief = jobText(r, id, 'brief-grill.md');
+    assert.ok(brief.includes('## Lessons waiting for a check') && brief.includes('- [L1] '), brief);
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const state = () => readFileSync(join(dir, 'job.json'), 'utf8');
+    const before = state();
+    const lessonsFile = join(r.root, 'factory', 'memory', 'lessons.json');
+    const memory = readFileSync(lessonsFile, 'utf8');
+    const held = (args, message, not = null) => {
+      const g = r.job('grill', id, ...args);
+      assert.deepEqual([g.code, state()], [1, before], `${args.join(' ')}: refused, job.json unchanged: ${g.out}`);
+      assert.ok(g.out.includes(message), `${args.join(' ')}: ${g.out}`);
+      if (not) assert.ok(!g.out.includes(not), `${args.join(' ')}: ${g.out}`);
+      return g.out;
+    };
+
+    r.jobFile(id, 'grill-1.md', HUMAN_GRILL);
+    held(['--result', 'clear'], 'grill-1.md has no row for lesson L1 in its "## Lessons waiting for a check" table');
+    r.jobFile(id, 'grill-1.md', withLessonRow(HUMAN_GRILL));
+    held([], '--result must be clear, revise or ask');
+    held(['--result', 'CLEAR'], '--result must be clear, revise or ask');
+    const notList = 'factory/memory/lessons.json is not a list of lessons, so the lessons waiting for a check cannot be read.';
+    for (const broken of ['{}', 'null']) {
+      writeFileSync(lessonsFile, broken);
+      held(['--result', 'clear'], `ERROR: ${notList}`);
+    }
+    writeFileSync(lessonsFile, '{}');
+    held([], '--result must be clear, revise or ask', 'not a list of lessons');
+    writeFileSync(lessonsFile, '{');
+    held(['--result', 'clear'], 'ERROR: ');
+    writeFileSync(lessonsFile, memory);
+
+    // The three parts of one refusal, in order: probes beyond the spec, lesson rows, then the format block.
+    const spec = jobText(r, id, 'spec.md');
+    r.jobFile(id, 'spec.md', PROBED_SPEC);
+    r.jobFile(id, 'grill-1.md', UNREADABLE_GRILL.slice(0, UNREADABLE_GRILL.indexOf('## Probes beyond the spec')));
+    const out = held(['--result', 'revise'], 'no row for lesson L1');
+    const at = ['needs a "## Probes beyond the spec" section', 'grill-1.md has no row for lesson L1', 'is not in the format the factory reads', `- the spec check file has content the factory does not read under "## Claims checked"`].map((s) => out.indexOf(s));
+    assert.ok(at.every((i, n) => i > (n ? at[n - 1] : -1)), `${at}: ${out}`);
+    r.jobFile(id, 'spec.md', spec);
+
+    // --result given twice: parseArgs keeps the last, so a gap row passes as revise.
+    r.jobFile(id, 'grill-1.md', withLessonRow(READABLE_GRILL, 'gap'));
+    const twice = r.job('grill', id, '--result', 'clear', '--result', 'revise');
+    assert.equal(twice.code, 0, twice.out);
+    assert.deepEqual([r.state(id).stage, r.state(id).specRound], ['spec', 2]);
+    reviseSpec(r, id);
+    assert.equal(r.job('spec-done', id).code, 0);
+    r.jobFile(id, 'grill-2.md', withLessonRow(HUMAN_GRILL));
+    const passed = r.job('grill', id, '--result', 'clear');
+    assert.equal(passed.code, 0, passed.out);
+    assert.notEqual(r.state(id).stage, 'grill');
+  } finally { r.cleanup(); }
+});
+
+test('memory: learned saves the job and warns, with exit 0, when lessons.json cannot be read (#152)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Learned with broken memory', undefined, 'feature');
+    assert.equal(r.job('spec-done', id).code, 0);
+    r.jobFile(id, 'grill-1.md', READABLE_GRILL);
+    assert.equal(r.job('grill', id, '--result', 'revise').code, 0);
+    assert.equal(r.job('reject', id, '--reason', 'not needed').code, 0);
+    assert.equal(r.state(id).learn, 'pending');
+    mkdirSync(join(r.root, 'factory', 'memory'), { recursive: true });
+    writeFileSync(join(r.root, 'factory', 'memory', 'lessons.json'), '{');
+    const out = r.job('learned', id);
+    assert.equal(out.code, 0, out.out);
+    assert.match(out.out, /^Could not read factory\/memory\/lessons\.json, so no lesson tickets were filed: .+\.$/m);
+    assert.equal(r.state(id).learn, 'done');
+    const queue = r.job('queue');
+    assert.equal(queue.code, 0, 'queue tolerates a memory it cannot read');
+    assert.equal(JSON.parse(queue.out).lessonsWithoutTicket, undefined);
   } finally { r.cleanup(); }
 });

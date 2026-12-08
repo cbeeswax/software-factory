@@ -10,7 +10,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 
 ## Inputs
 
-- `<job dir>/brief-spec.md`: the kind of job this is, how to approach it, the skills that fit, and lessons from earlier jobs. Read it first, and do not repeat a mistake it lists.
+- `<job dir>/brief-spec.md`: the kind of job this is, how to approach it, the skills that fit, and lessons from earlier jobs. Read it first, and do not repeat a mistake it lists. A lesson under "## Lessons waiting for a check" has recurred and its check has not landed: the spec check must answer each one, so meet each one in the spec.
 - `<job dir>/issue.md` and `<job dir>/intake.md`. The intake scope is binding: do not widen it.
 - `<job dir>/design.md`, if the job had a design stage. Its decisions are settled: build the spec on them, copy them into "Decisions that are hard to reverse", and carry its open questions into Assumptions. Do not redesign.
 - `<job dir>/grill-*.md`: the spec check's findings on an earlier draft. For the newest one, close every item under "Gaps the spec writer should close" in the spec itself, and record each recommended answer you adopt under Assumptions.

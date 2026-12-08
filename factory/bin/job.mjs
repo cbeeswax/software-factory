@@ -29,6 +29,7 @@ import {
   afterReviews,
   benchFailure,
   blankRoots,
+  changePromotion,
   changedLines,
   changedPaths,
   charterFiles,
@@ -65,12 +66,14 @@ import {
   jobOnlyFindings,
   jobRules,
   lastReviewed,
+  lessonsToFile,
   lessonsToPromote,
   localSplitStatus,
   markSeen,
   mergeLockHeld,
   missingBoundaryProbes,
   missingIoTrace,
+  missingLessonRows,
   missingProbesBeyond,
   needsRegeneration,
   nextLocalId,
@@ -82,6 +85,8 @@ import {
   planJob,
   planReviewAhead,
   planStarts,
+  promotionOf,
+  promotionTicket,
   renderBrief,
   renderBriefs,
   renderCheck,
@@ -107,6 +112,7 @@ import {
   usageRecords,
   validatePrDescription,
   validateTickets,
+  waitingLessonsFor,
   waitingOnChecks,
   waivedNote,
 } from '../lib/core.mjs';
@@ -208,10 +214,15 @@ function requireStage(job, ...stages) {
 /** Posts on the job's issue. Every factory comment goes through here, so the local roots are blanked here; it never throws. */
 function comment(job, body) {
   if (!job.issue || !cfg.comments || !GH_ENABLED) return;
+  const text = blankRoots(String(body ?? ''), localRoots(job.worktree));
+  ghTry(['issue', 'comment', String(job.issue), '--body', `**Factory** (job \`${job.id}\`): ${text}`]);
+}
+
+/** The folders that must not leave the machine: the checkout, any `more` (a job's worktree), the temp folder and the home folder. */
+function localRoots(...more) {
   let home;
   try { home = homedir(); } catch { /* no home folder can be found: there is no home root to blank */ }
-  const text = blankRoots(String(body ?? ''), [ROOT, job.worktree, tmpdir(), home]);
-  ghTry(['issue', 'comment', String(job.issue), '--body', `**Factory** (job \`${job.id}\`): ${text}`]);
+  return [ROOT, ...more, tmpdir(), home];
 }
 
 function hasOrigin() { return gitTry(['remote', 'get-url', 'origin']).ok; }
@@ -427,11 +438,13 @@ commands.queue = () => {
   });
   const plan = planStarts({ readyTickets: ticketCandidates, pendingIssues: issueCandidates, slots, running: runningFiles });
   const stalled = stalledJobs(jobs);
+  const unfiled = lessonsWithoutTicket();
   say(JSON.stringify({
     concurrency: cfg.concurrency,
     freeSlots: slots,
     running: running.map((j) => ({ id: j.id, stage: j.stage, round: j.round, next: nextHint(j), stalled: Object.hasOwn(stalled, j.id) })),
     toLearn: jobs.filter((j) => j.learn === 'pending').map((j) => ({ id: j.id, mistakes: j.mistakes.length, next: nextHint(j) })),
+    ...(unfiled.length ? { lessonsWithoutTicket: unfiled } : {}),
     needsHuman: active.filter((j) => j.stage === 'needs-human').map((j) => ({ id: j.id, title: j.title, reason: j.blockedReason })),
     pendingIssues: pending,
     ...(pendingTickets.length ? { pendingTickets } : {}),
@@ -444,6 +457,13 @@ commands.queue = () => {
     ...(warning ? { warning } : {}),
   }, null, 2));
 };
+
+/** Lessons waiting for a check that have no tracker ticket, for queue. A memory that cannot be read lists none: queue never fails on it. */
+function lessonsWithoutTicket() {
+  let lessons;
+  try { lessons = loadLessons(); } catch { return []; }
+  return lessonsToFile(lessons, cfg).map((l) => ({ id: l.id, title: promotionTicket(l, cfg).title }));
+}
 
 const CREATE_USAGE = 'Usage: create <issue-number>  |  create --title "..." [--body "..."]  |  create --parent <job> --ticket <key>';
 
@@ -673,11 +693,17 @@ commands.grill = ({ _, flags }) => {
   const text = readFileSync(join(jobDir(job.id), file), 'utf8');
   const spec = readFileSync(join(jobDir(job.id), 'spec.md'), 'utf8');
   const grill = parseGrill(text);
+  // A broken memory never lets a spec check through unchecked: a parse error throws here, and a value that is not a list fails.
+  const lessons = loadLessons();
+  if (!Array.isArray(lessons)) fail('factory/memory/lessons.json is not a list of lessons, so the lessons waiting for a check cannot be read.');
+  const waiting = waitingLessonsFor(job, lessons, cfg).map(({ id, text: lessonText }) => ({ id, text: lessonText }));
+  const lessonRows = missingLessonRows({ text, file, result: flags.result, waiting });
   const beyond = missingProbesBeyond({ spec, text, file }, cfg);
   // A clear file's sections are never read; a revise or ask file the factory cannot read goes back to the agent now.
   const format = flags.result === 'clear' ? [] : grillFormatProblems(grill);
   const rewrite = format.length ? [`${file} is not in the format the factory reads (see "Output" in .claude/agents/factory-grill.md). Rewrite it; it has:`, ...format.map((p) => `- ${p}`)] : [];
-  if (beyond.length || format.length) fail([...beyond.map((p) => p.message), ...rewrite].join('\n'));
+  // A waiting lesson needs its row for clear too: a clear spec check that skipped one is the recurrence this stops.
+  if (beyond.length || lessonRows.length || format.length) fail([...beyond, ...lessonRows].map((p) => p.message).concat(rewrite).join('\n'));
   // Backstop: spec.md edited after spec-done no longer passes its Boundary probes.
   const probes = missingBoundaryProbes(spec, cfg);
   // Committed paths, so a recommendation naming a protected file without its folder still holds.
@@ -1809,7 +1835,12 @@ commands.list = ({ flags }) => {
 
 commands.stats = () => {
   const lessons = loadLessons();
-  say(JSON.stringify({ ...computeStats(listJobs(), cfg.pricing), lessons: lessons.length, lessonsToPromote: lessonsToPromote(lessons, cfg).map((l) => ({ id: l.id, seen: l.seen, text: l.text })) }, null, 2));
+  const promoted = lessonsToPromote(lessons, cfg).map((l) => {
+    const { state, kind, issue } = promotionOf(l, cfg);
+    return { id: l.id, seen: l.seen, text: l.text, state, kind, issue };
+  });
+  const lessonsLanded = lessons.filter((l) => promotionOf(l, cfg)?.state === 'landed').length;
+  say(JSON.stringify({ ...computeStats(listJobs(), cfg.pricing), lessons: lessons.length, lessonsToPromote: promoted, lessonsLanded }, null, 2));
 };
 
 // Prints the pull request description exactly as it will be posted, for a human or an agent to check.
@@ -1831,9 +1862,13 @@ commands.brief = ({ _, flags }) => {
 
 const csv = (v) => (v && v !== true ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : []);
 
-const LESSON_USAGE = `Usage: lesson add --text "<what to do differently>" [--agents ${LESSON_AGENTS.join(',')}] [--types ${TYPES.join(',')}] [--surfaces <csv>] [--job <job>]
+const LESSON_USAGE = `Usage: lesson add --text "<what to do differently>" [--agents ${LESSON_AGENTS.join(',')}] [--types ${TYPES.join(',')}] [--surfaces <csv>] [--kind <k>] [--draft "<the check>"] [--job <job>]
        lesson edit <id> [--text "..."] [--agents <csv>] [--types <csv>] [--surfaces <csv>]
-       lesson seen <id> [--job <job>]   |   lesson remove <id>   |   lesson list`;
+       lesson seen <id> [--job <job>] [--kind <k>] [--draft "<the check>"]   |   lesson remove <id>   |   lesson list
+       lesson draft <id> [--kind <k>] [--draft "<the check>"]   |   lesson landed <id> --check "<what and where>" | --reopen   |   lesson file`;
+
+// The flags each lesson action reads a value from: given with no value, they are refused before anything is saved.
+const LESSON_VALUE_FLAGS = { add: ['kind', 'draft'], seen: ['kind', 'draft'], draft: ['kind', 'draft'], landed: ['check'] };
 
 /** `lesson edit`: only the flags given change, and --job is refused because an edit is not a sighting. */
 function editLessonCommand(id, flags) {
@@ -1849,29 +1884,153 @@ function editLessonCommand(id, flags) {
   say(`Edited lesson ${id} (seen=${r.lesson.seen} kept).`);
 }
 
+const saveMemory = (lessons) => saveLessons(lessons, renderLessons(lessons, cfg));
+const firstLine = (e) => String(e?.stderr || e?.message || e).trim().split(/\r?\n/)[0];
+
+/** The `{ draft }` promotion change that --kind and --draft ask for, or null when neither is given. */
+function draftChange(flags) {
+  const draft = {};
+  if (Object.hasOwn(flags, 'kind')) draft.kind = flags.kind;
+  if (Object.hasOwn(flags, 'draft')) draft.text = flags.draft;
+  return Object.keys(draft).length ? { draft } : null;
+}
+
+/** --kind and --draft on a sighting: refused, before anything is saved, unless the sighting left the lesson waiting. */
+function sightingDraft(lessons, id, change) {
+  try {
+    return changePromotion(lessons, id, change, cfg).lessons;
+  } catch (e) {
+    return fail(e.baseState ? `${e.message} Run it without --kind and --draft.` : e.message);
+  }
+}
+
+/** What a sighting says: the plain count, or that the lesson now waits for a check, or that its landed check missed. */
+function sightingLine(lesson) {
+  const p = promotionOf(lesson, cfg);
+  if (p?.state === 'landed') return `Lesson ${lesson.id} has gone wrong ${lesson.seen} times, though its check landed (${p.check}). Say in the retro why the check did not catch it.`;
+  const count = `Lesson ${lesson.id} has now gone wrong ${lesson.seen} times.`;
+  return p ? `${count} Advice is not working: it now waits for a check (${p.kind}), and the spec check must answer it on every job whose brief carries it.` : count;
+}
+
+function promotionNote(lesson) {
+  const p = promotionOf(lesson, cfg);
+  if (!p) return '';
+  if (p.state === 'landed') return `  landed: ${p.check}`;
+  return `  waiting ${p.kind}${p.issue === null ? ', not filed' : ` #${p.issue}`}`;
+}
+
+/** A waiting lesson's ticket as it leaves the machine: local roots blanked in the text and draft before the title is cut, then in the whole. */
+function trackerTicket(lesson) {
+  const blank = (s) => blankRoots(s, localRoots());
+  const t = promotionTicket(lesson, cfg, blank);
+  return { ...t, title: blank(t.title), body: blank(t.body) };
+}
+
+/** The tracker issue for a ticket: the one its Factory-Source line finds, else one filed now. Throws when either fails. */
+function ticketIssue(ticket, labels) {
+  const search = ghTry(['issue', 'list', '--state', 'all', '--search', `"Factory-Source: ${ticket.key}" in:body`, '--json', 'number,state', '--limit', '1']);
+  if (!search.ok) throw new Error(search.err || 'the search failed');
+  const found = JSON.parse(search.out);
+  if (!Array.isArray(found)) throw new Error('the search did not return a list');
+  if (found.length) {
+    if (!(Number.isSafeInteger(found[0]?.number) && found[0].number >= 1)) throw new Error('the search returned an issue without a number');
+    return { issue: found[0].number, found: true };
+  }
+  for (const l of labels) ghTry(['label', 'create', l, '--color', 'BFD4F2']);
+  const made = ghTry(['issue', 'create', '--title', ticket.title, '--label', labels.join(','), '--body-file', '-'], { input: ticket.body });
+  if (!made.ok) throw new Error(made.err || 'issue create failed');
+  const last = made.out.split(/\r?\n/).pop().split('/').pop();
+  const issue = /^\d+$/.test(last) ? Number(last) : NaN;
+  if (!(Number.isSafeInteger(issue) && issue >= 1)) throw new Error(`issue create printed no issue number (${last})`);
+  return { issue, found: false };
+}
+
+/**
+ * Files one tracker ticket for each lesson waiting for a check that has none, saving each number as soon as it is
+ * known so an interruption never files twice. Silent with GitHub off or no origin. Never throws; a failure is one line.
+ */
+function fileLessonTickets(lessons) {
+  if (!lessonsToFile(lessons, cfg).length || !GH_ENABLED || !hasOrigin()) return;
+  const labels = [cfg.collect.label, ...(cfg.collect.autoQueue === true ? [cfg.label] : [])];
+  let current = lessons;
+  for (const lesson of lessonsToFile(lessons, cfg)) {
+    try {
+      const { issue, found } = ticketIssue(trackerTicket(lesson), labels);
+      current = changePromotion(current, lesson.id, { filed: { issue } }, cfg).lessons;
+      saveMemory(current);
+      say(found ? `Lesson ${lesson.id}'s ticket is #${issue} (found by its Factory-Source line).` : `Filed ticket #${issue} for lesson ${lesson.id}.`);
+    } catch (e) {
+      say(`Could not file a ticket for lesson ${lesson.id}: ${firstLine(e)}. It is tried again on the next lesson command or learned.`);
+    }
+  }
+}
+
+/** After a draft or kind change, the lesson's filed ticket shows the new draft. A failure is one line; it never throws. */
+function updateLessonTicket(lesson) {
+  const issue = promotionOf(lesson, cfg)?.issue;
+  if (!issue || !GH_ENABLED || !hasOrigin()) return;
+  const t = trackerTicket(lesson);
+  const r = ghTry(['issue', 'edit', String(issue), '--title', t.title, '--body-file', '-'], { input: t.body });
+  if (!r.ok) say(`Could not update ticket #${issue} for lesson ${lesson.id}: ${firstLine(r.err)}.`);
+}
+
 commands.lesson = ({ _, flags }) => {
   const [action, id] = _;
   if (action === 'edit') return editLessonCommand(id, flags);
   let lessons = loadLessons();
   const job = flags.job && flags.job !== true ? loadJob(flags.job).id : undefined;
-  if (action === 'list') return say(lessons.length ? lessons.map((l) => `${l.id}  seen=${l.seen}  [${l.agents.join(',')}]${l.types.length ? ` types=${l.types.join(',')}` : ''}${l.surfaces.length ? ` surfaces=${l.surfaces.join(',')}` : ''}\n     ${l.text}`).join('\n') : 'No lessons yet.');
-  if (action === 'add') {
-    const agents = csv(flags.agents);
-    const r = addLesson(lessons, { text: flags.text, agents: agents.length ? agents : ['all'], types: csv(flags.types), surfaces: csv(flags.surfaces), job });
-    saveLessons(r.lessons, renderLessons(r.lessons, cfg));
-    return say(r.duplicate ? `That lesson already exists as ${r.lesson.id}; counted it as happening again.` : `Added lesson ${r.lesson.id}.`);
+  for (const flag of Object.hasOwn(LESSON_VALUE_FLAGS, action) ? LESSON_VALUE_FLAGS[action] : []) if (flags[flag] === true) fail(`--${flag} needs a value.`);
+  const find = (lessonId) => lessons.find((l) => l.id === lessonId);
+  if (action === 'list') return say(lessons.length ? lessons.map((l) => `${l.id}  seen=${l.seen}  [${l.agents.join(',')}]${l.types.length ? ` types=${l.types.join(',')}` : ''}${l.surfaces.length ? ` surfaces=${l.surfaces.join(',')}` : ''}${promotionNote(l)}\n     ${l.text}`).join('\n') : 'No lessons yet.');
+  if (action === 'add' || action === 'seen') {
+    const change = draftChange(flags);
+    let lessonId = id;
+    let duplicate = false;
+    if (action === 'add') {
+      const agents = csv(flags.agents);
+      const r = addLesson(lessons, { text: flags.text, agents: agents.length ? agents : ['all'], types: csv(flags.types), surfaces: csv(flags.surfaces), job });
+      ({ lessons, duplicate } = r);
+      lessonId = r.lesson.id;
+    } else lessons = markSeen(lessons, id, job).lessons;
+    if (change) lessons = sightingDraft(lessons, lessonId, change);
+    saveMemory(lessons);
+    const lesson = find(lessonId);
+    if (action === 'seen') say(sightingLine(lesson));
+    else if (!duplicate) say(`Added lesson ${lessonId}.`);
+    else say([`That lesson already exists as ${lessonId}; counted it as happening again.`, ...(promotionOf(lesson, cfg) ? [sightingLine(lesson)] : [])].join('\n'));
+    if (change) updateLessonTicket(lesson);
+    return fileLessonTickets(lessons);
   }
-  if (action === 'seen') {
-    lessons = markSeen(lessons, id, job).lessons;
-    saveLessons(lessons, renderLessons(lessons, cfg));
-    const l = lessons.find((x) => x.id === id);
-    return say(`Lesson ${id} has now gone wrong ${l.seen} times.${l.seen >= cfg.memory.promoteAfter ? ' Advice is not working: propose a deterministic check for it.' : ''}`);
+  if (action === 'draft') {
+    const change = draftChange(flags);
+    if (!id || !change) fail(LESSON_USAGE);
+    lessons = changePromotion(lessons, id, change, cfg).lessons;
+    saveMemory(lessons);
+    say(`Lesson ${id}'s draft changed.`);
+    updateLessonTicket(find(id));
+    return fileLessonTickets(lessons);
+  }
+  if (action === 'landed') {
+    const reopen = Object.hasOwn(flags, 'reopen');
+    if (!id || reopen === Object.hasOwn(flags, 'check')) fail(LESSON_USAGE);
+    lessons = changePromotion(lessons, id, reopen ? { reopen: true } : { landed: { check: flags.check } }, cfg).lessons;
+    saveMemory(lessons);
+    say(reopen ? `Lesson ${id} waits for a check again.` : `Lesson ${id}'s check landed: ${promotionOf(find(id), cfg).check}. Jobs are no longer held to it.`);
+    return fileLessonTickets(lessons);
+  }
+  if (action === 'file') {
+    const due = lessonsToFile(lessons, cfg).length;
+    if (!due) return say('Every lesson waiting for a check has a ticket.');
+    if (!GH_ENABLED || !hasOrigin()) return say(`GitHub is off or there is no origin: ${due} lesson(s) wait for a ticket. Their drafted tickets are in factory/LESSONS.md under "## Waiting for a check".`);
+    return fileLessonTickets(lessons);
   }
   if (action === 'remove') {
-    if (!lessons.some((l) => l.id === id)) fail(`No lesson ${id}`);
+    const gone = find(id);
+    if (!gone) fail(`No lesson ${id}`);
     lessons = lessons.filter((l) => l.id !== id);
-    saveLessons(lessons, renderLessons(lessons, cfg));
-    return say(`Removed lesson ${id}.`);
+    saveMemory(lessons);
+    const issue = promotionOf(gone, cfg)?.issue;
+    return say(issue ? `Removed lesson ${id}. Its ticket #${issue} stays open; close it if the check is no longer wanted.` : `Removed lesson ${id}.`);
   }
   fail(LESSON_USAGE);
 };
@@ -1882,6 +2041,14 @@ commands.learned = ({ _ }) => {
   job.learn = 'done';
   saveJob(job);
   say(`Recorded: the factory has learned from ${job.id}. Commit factory/memory and factory/LESSONS.md so the lessons are shared.`);
+  // The job is saved: a broken memory only means no lesson tickets are filed this time.
+  let lessons;
+  try {
+    lessons = loadLessons();
+  } catch (e) {
+    return say(`Could not read factory/memory/lessons.json, so no lesson tickets were filed: ${firstLine(e)}.`);
+  }
+  fileLessonTickets(lessons);
 };
 
 commands.help = () => say(`Factory job control. The only writer of factory/jobs/<id>/job.json.
@@ -1903,7 +2070,7 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   block <job> --reason "..."              Stop and wait for a human
   reject <job> --reason "..."             Drop the job
   usage <job> --stage --transcript <f>    Record an agent run's or the session's spend (--tokens <n> [--model] if no transcript)
-  lesson add|seen|edit|remove|list        The factory's memory of its own mistakes
+  lesson add|seen|edit|draft|landed|file|remove|list  The factory's memory of its own mistakes
   learned <job>                           The retro for a finished job is done
   pr-preview <job>                        Check pr.md and print the pull request description as it will be posted
   brief <job> [--role <role>]             Print the job's brief, or one stage's (intake, design, spec, grill, builder, reviewers)

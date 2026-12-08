@@ -243,6 +243,9 @@ export const DEFAULT_CONFIG = {
       'decideLoopStall',
       'reviewFindings',
       'repeatsValue',
+      'promotionOf',
+      'waitingLessonsFor',
+      'missingLessonRows',
       'specCriteria',
       'noteItems',
       'itemEvidence',
@@ -2642,6 +2645,20 @@ export function editLesson(lessons, id, changes, now = new Date().toISOString())
 /** How many of the job's distinct surfaces a lesson names; a lesson with no surfaces counts as one. */
 const matchedSurfaces = (lesson, want) => (lesson.surfaces.length ? [...want].filter((s) => lesson.surfaces.includes(s)).length : 1);
 
+const onlyStrings = (v) => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : []);
+
+/**
+ * Does a lesson apply to a job of this type and these surfaces? A lesson's `types` or `surfaces` that is not a list of
+ * strings reads as empty, so a damaged lesson applies to every job rather than none (fail-closed).
+ */
+function appliesTo(lesson, { type, surfaces }) {
+  const types = onlyStrings(lesson.types);
+  const own = onlyStrings(lesson.surfaces);
+  const kind = typeof type === 'string' ? type : undefined;
+  const want = Array.isArray(surfaces) ? surfaces : [];
+  return (!types.length || !kind || types.includes(kind)) && (!own.length || own.some((s) => want.includes(s)));
+}
+
 /**
  * The lessons that apply to one job, matching its type and surfaces, ranked by how many of the job's surfaces
  * they match (a lesson with no surfaces counts as one), then by how often they were seen, then newest first.
@@ -2649,14 +2666,196 @@ const matchedSurfaces = (lesson, want) => (lesson.surfaces.length ? [...want].fi
 export function selectLessons(lessons, { type, surfaces = [] }, limit = 12) {
   const want = new Set(surfaces);
   return lessons
-    .filter((l) => (!l.types.length || !type || l.types.includes(type)) && (!l.surfaces.length || l.surfaces.some((s) => want.has(s))))
+    .filter((l) => appliesTo(l, { type, surfaces }))
     .sort((a, b) => matchedSurfaces(b, want) - matchedSurfaces(a, want) || b.seen - a.seen || b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, limit);
 }
 
-/** Lessons that keep recurring have stopped working as advice and should become a check. */
+// ------------------------------------------------ promotion: a lesson that keeps recurring waits for a check
+
+/** The kinds of check a recurring lesson can become. */
+export const CHECK_KINDS = Object.freeze(['slop-rule', 'spec-done', 'gate-check']);
+const PROMOTION_KEYS = ['state', 'kind', 'draft', 'issue', 'filedAt', 'check', 'landedAt', 'since'];
+const DRAFT_CHARS = [20, 1500];
+const CHECK_CHARS = [10, 200];
+
+/** Sightings at which a lesson waits for a check: memory.promoteAfter when it is a whole number of 1 or more, else 3. */
+const promoteAt = (cfg) => {
+  const n = isPlain(cfg) && isPlain(cfg.memory) ? cfg.memory.promoteAfter : undefined;
+  return Number.isSafeInteger(n) && n >= 1 ? n : 3;
+};
+const within = (s, [min, max]) => s.length >= min && s.length <= max;
+const isIssue = (n) => Number.isSafeInteger(n) && n >= 1;
+const isCheck = (s) => typeof s === 'string' && within(s, CHECK_CHARS) && s.search(LINE_BREAKERS) < 0;
+
+/** Is this a promotion record the factory can act on? Anything else reads as no record. */
+function validPromotion(p) {
+  if (!isPlain(p) || !['waiting', 'landed'].includes(p.state) || !CHECK_KINDS.includes(p.kind) || !filled(p.since)) return false;
+  if (p.draft !== null && !(typeof p.draft === 'string' && within(p.draft.trim(), DRAFT_CHARS))) return false;
+  if (p.issue === null ? p.filedAt !== null : !(isIssue(p.issue) && filled(p.filedAt))) return false;
+  return p.state === 'landed' ? isCheck(p.check) && filled(p.landedAt) : p.check === null && p.landedAt === null;
+}
+
+/** The check a lesson most likely needs, from who it is addressed to. */
+export function suggestCheckKind(lesson) {
+  const agents = onlyStrings(isPlain(lesson) ? lesson.agents : null);
+  if (['spec', 'grill', 'design'].some((a) => agents.includes(a))) return 'spec-done';
+  return agents.includes('builder') ? 'slop-rule' : 'gate-check';
+}
+
+/**
+ * The lesson's promotion as the factory acts on it, or null. A valid stored record is returned as stored; with no
+ * valid record, a lesson seen promoteAfter times or more reads as waiting, so old files need no migration and a
+ * damaged record protects jobs rather than releasing them. Never throws.
+ */
+export function promotionOf(lesson, cfg = DEFAULT_CONFIG) {
+  if (!isPlain(lesson)) return null;
+  const p = lesson.promotion;
+  if (validPromotion(p)) return Object.fromEntries(PROMOTION_KEYS.map((k) => [k, p[k]]));
+  if (typeof lesson.seen !== 'number' || lesson.seen < promoteAt(cfg)) return null;
+  return { state: 'waiting', kind: suggestCheckKind(lesson), draft: null, issue: null, filedAt: null, check: null, landedAt: null, since: typeof lesson.updatedAt === 'string' ? lesson.updatedAt : null };
+}
+
+/** A draft as stored: CR LF to LF, every other line breaker but LF to a space, trimmed. Null when out of bounds. */
+function cleanDraft(text) {
+  if (typeof text !== 'string') return null;
+  const clean = text.replace(/\r\n/g, '\n').replace(LINE_BREAKERS, (c) => (c === '\n' ? c : ' ')).trim();
+  return within(clean, DRAFT_CHARS) ? clean : null;
+}
+
+/** A landed check as stored: one line, whitespace collapsed. Null when out of bounds. */
+function cleanCheck(check) {
+  if (typeof check !== 'string') return null;
+  const clean = check.replace(LINE_BREAKERS, ' ').replace(/\s+/g, ' ').trim();
+  return isCheck(clean) ? clean : null;
+}
+
+const CHANGE_SHAPE = 'A promotion change is exactly one of draft, filed, landed or reopen.';
+
+/** The new promotion record a change makes from `base` (promotionOf), or throws on values out of bounds and then on the base state. */
+function applyPromotionChange(lesson, change, base, cfg, now) {
+  const { id } = lesson;
+  const [key] = Object.keys(change);
+  // A refusal of the base state is marked, so a caller can tell it from a value out of bounds.
+  const stateRefusal = (message) => Object.assign(new Error(message), { baseState: true });
+  const notWaiting = () => stateRefusal(`Lesson ${id} is not waiting for a check (seen ${lesson.seen} of ${promoteAt(cfg)}).`);
+  const landedFirst = (doing) => stateRefusal(`Lesson ${id}'s check has landed (${base.check}); run lesson landed ${id} --reopen before ${doing}.`);
+  const since = (b) => (filled(b.since) ? b.since : now);
+  if (key === 'draft') {
+    const d = isPlain(change.draft) ? change.draft : {};
+    const hasKind = d.kind !== undefined;
+    const hasText = d.text !== undefined;
+    if (!hasKind && !hasText) throw new Error('A draft change gives kind, text or both.');
+    if (hasKind && !CHECK_KINDS.includes(d.kind)) throw new Error(`Lesson ${id}'s check kind must be one of ${CHECK_KINDS.join(', ')}.`);
+    const text = hasText ? cleanDraft(d.text) : null;
+    if (hasText && text === null) throw new Error(`Lesson ${id}'s draft must be ${DRAFT_CHARS[0]} to ${DRAFT_CHARS[1]} characters.`);
+    if (!base) throw notWaiting();
+    if (base.state === 'landed') throw landedFirst('changing its draft');
+    return { ...base, ...(hasKind ? { kind: d.kind } : {}), ...(hasText ? { draft: text } : {}), since: since(base) };
+  }
+  if (key === 'filed') {
+    const issue = isPlain(change.filed) ? change.filed.issue : undefined;
+    if (!isIssue(issue)) throw new Error(`Lesson ${id}'s ticket must be a whole number of 1 or more.`);
+    if (!base) throw notWaiting();
+    if (base.state === 'landed') throw landedFirst('filing it');
+    if (base.issue !== null) throw stateRefusal(`Lesson ${id} already has ticket #${base.issue}.`);
+    return { ...base, issue, filedAt: now, since: since(base) };
+  }
+  if (key === 'landed') {
+    const check = cleanCheck(isPlain(change.landed) ? change.landed.check : undefined);
+    if (check === null) throw new Error(`Lesson ${id}'s check must be ${CHECK_CHARS[0]} to ${CHECK_CHARS[1]} characters on one line.`);
+    const from = base || { state: 'waiting', kind: suggestCheckKind(lesson), draft: null, issue: null, filedAt: null, check: null, landedAt: null, since: now };
+    return { ...from, state: 'landed', check, landedAt: now, since: since(from) };
+  }
+  if (base?.state !== 'landed') throw stateRefusal(`Lesson ${id} is not landed, so there is nothing to reopen.`);
+  return { ...base, state: 'waiting', check: null, landedAt: null, since: since(base) };
+}
+
+/**
+ * The one way a promotion record changes. `change` is exactly one of `{ draft: { kind?, text? } }`, `{ filed: { issue } }`,
+ * `{ landed: { check } }` or `{ reopen: true }`. Returns `{ lessons, lesson }` with only that lesson's `promotion`
+ * replaced; the input is not mutated. Refusals throw, in this order: the change's shape, an unknown id, the values,
+ * then the base state (an Error with `baseState: true`). Every record written is valid, so promotionOf reads it back as written.
+ */
+export function changePromotion(lessons, id, change, cfg = DEFAULT_CONFIG, now = new Date().toISOString()) {
+  const keys = isPlain(change) ? Object.keys(change) : [];
+  if (keys.length !== 1 || !['draft', 'filed', 'landed', 'reopen'].includes(keys[0]) || (keys[0] === 'reopen' && change.reopen !== true)) throw new Error(CHANGE_SHAPE);
+  const old = Array.isArray(lessons) ? lessons.find((l) => isPlain(l) && l.id === id) : undefined;
+  if (!old) throw new Error(`No lesson ${id}`);
+  const lesson = { ...old, promotion: applyPromotionChange(old, change, promotionOf(old, cfg), cfg, now) };
+  return { lessons: lessons.map((l) => (l === old ? lesson : l)), lesson };
+}
+
+/** Lessons that keep recurring and wait for a check: advice has stopped working. Landed ones drop out. In lesson order. */
 export function lessonsToPromote(lessons, cfg = DEFAULT_CONFIG) {
-  return lessons.filter((l) => l.seen >= cfg.memory.promoteAfter);
+  return Array.isArray(lessons) ? lessons.filter((l) => promotionOf(l, cfg)?.state === 'waiting') : [];
+}
+
+/** Waiting lessons that have no tracker ticket yet. In lesson order. */
+export function lessonsToFile(lessons, cfg = DEFAULT_CONFIG) {
+  return lessonsToPromote(lessons, cfg).filter((l) => promotionOf(l, cfg).issue === null);
+}
+
+/**
+ * The waiting lessons a job's brief carries and its spec check must answer: those whose types and surfaces match the
+ * job, whoever they are addressed to and however many. Never throws; a job that is not a plain object matches as a job
+ * with no type and no surfaces.
+ */
+export function waitingLessonsFor(job, lessons, cfg = DEFAULT_CONFIG) {
+  const facts = isPlain(job) ? { type: job.type, surfaces: job.surfaces } : { type: undefined, surfaces: [] };
+  return lessonsToPromote(lessons, cfg).filter((l) => appliesTo(l, facts));
+}
+
+const CHECK_TEMPLATES = {
+  'slop-rule': 'Add a `slop.rules` entry to `factory/factory.config.json` (`name`, `pattern`, optional `paths`, `message`, `severity`) whose pattern, within the subset `docs/configuration.md` lists under "Project slop rules", matches the added lines this lesson warns about. Use `flag` when it can also match correct code.',
+  'spec-done': 'Add a reader in `factory/lib/core.mjs`, called by `spec-done` beside `missingIoTrace`, that refuses a spec repeating this mistake, with a test in `test/core.test.mjs` and a case in `bench/cases/`.',
+  'gate-check': 'Add a check the gate runs that fails a build repeating this mistake: a `checks` entry in `factory/factory.config.json`, or a `scanDiff` rule in `factory/lib/core.mjs` with a test.',
+};
+const TITLE_CODE_POINTS = 60;
+
+/** A Markdown code fence for `text`: one backtick longer than its longest run of backticks, and at least three. */
+const fenceFor = (text) => '`'.repeat(Math.max(3, ...(text.match(/`+/g) || []).map((run) => run.length + 1)));
+
+/**
+ * The tracker ticket for a waiting lesson: `{ key, title, body }`, or null when the lesson is not waiting. `blank`
+ * hides local paths; it runs on the lesson text and the draft before the title is cut, so a path is never cut first.
+ */
+export function promotionTicket(lesson, cfg = DEFAULT_CONFIG, blank = (s) => s) {
+  const p = promotionOf(lesson, cfg);
+  if (p?.state !== 'waiting') return null;
+  const hide = (s) => {
+    const out = typeof blank === 'function' ? blank(s) : s;
+    return typeof out === 'string' ? out : s;
+  };
+  const text = hide(typeof lesson.text === 'string' ? lesson.text : '');
+  const draft = p.draft === null ? null : hide(p.draft);
+  const digits = typeof lesson.createdAt === 'string' ? lesson.createdAt.replace(/\D/g, '') : '';
+  const key = `lesson:${lesson.id}:${digits || '0'}`;
+  const points = [...text];
+  const title = `Turn lesson ${lesson.id} into a check (${p.kind}): ${points.slice(0, TITLE_CODE_POINTS).join('')}${points.length > TITLE_CODE_POINTS ? '...' : ''}`;
+  const agents = onlyStrings(lesson.agents);
+  const jobs = onlyStrings(lesson.jobs);
+  const fenced = (s) => [fenceFor(s), s, fenceFor(s)];
+  const body = [
+    `A lesson in the factory's memory has gone wrong ${lesson.seen} times, at or over \`memory.promoteAfter\` (${promoteAt(cfg)}). Advice is not working: it needs a check.`,
+    '',
+    `**The lesson** (${lesson.id}, for ${agents.length ? agents.join(', ') : 'everyone'})`,
+    '',
+    ...fenced(text),
+    '',
+    `**Seen in jobs:** ${jobs.length ? jobs.map((j) => `\`${j}\``).join(', ') : 'none recorded'}`,
+    '',
+    `**Drafted check (${p.kind})**`,
+    '',
+    ...(draft === null ? [CHECK_TEMPLATES[p.kind]] : fenced(draft)),
+    '',
+    `**Done when** the check is on the default branch and someone has run \`node factory/bin/job.mjs lesson landed ${lesson.id} --check "<what and where>"\`. Until then, every job whose brief carries this lesson answers it in the \`## Lessons waiting for a check\` table of its spec check. Closing this ticket without a check leaves the lesson waiting.`,
+    '',
+    '---',
+    'Filed automatically by the software factory from its lessons.',
+    `Factory-Source: ${key}`,
+  ].join('\n');
+  return { key, title, body };
 }
 
 const AGENT_LABEL = { all: 'Everyone', intake: 'Intake', design: 'Design', spec: 'Spec writer', grill: 'Spec check', builder: 'Builder', reviewers: 'Reviewers', approver: 'Approver' };
@@ -2688,6 +2887,18 @@ function charterLines(charter, cfg) {
   ];
 }
 
+/** The brief's "## Lessons waiting for a check" section. */
+function waitingLines(waiting, specCheck, cfg) {
+  const sentence = specCheck
+    ? 'Until it lands, the spec check answers each one in the "## Lessons waiting for a check" table of `grill-<n>.md`, and `job.mjs grill` refuses the file without a readable row for each. Spec writer: meet each one in the spec.'
+    : 'This job has no spec check to hold it to them, so read each one before you start.';
+  const line = (l) => {
+    const p = promotionOf(l, cfg);
+    return `- [${l.id}] ${l.text} (gone wrong ${l.seen} times; drafted check: ${p.kind}; ${p.issue === null ? 'ticket not filed yet' : `ticket #${p.issue}`})`;
+  };
+  return ['## Lessons waiting for a check', '', `These mistakes have happened ${promoteAt(cfg)} or more times, and the check that would catch them has not landed yet. ${sentence}`, '', ...waiting.map(line), ''];
+}
+
 /**
  * The page an agent reads first: what kind of job this is, how to approach it, what was learned before.
  * charter: the product charter files on the base branch ([] prints nothing), or null when they could not be listed.
@@ -2697,17 +2908,21 @@ export function renderBrief(job, lessons, cfg = DEFAULT_CONFIG, charter = [], ro
   if (role != null && !BRIEF_ROLES.includes(role)) throw new Error(`Unknown brief role ${JSON.stringify(role)}: expected one of ${BRIEF_ROLES.join(', ')}`);
   const plan = job.plan;
   const lines = [`# Job brief: ${job.title}`, '', 'Generated by the factory from the intake decision and the factory\'s memory. Read it before anything else.', ''];
-  if (role) lines.push(`This copy is for the ${AGENT_LABEL[role]}: only that stage's skills and the lessons for it and for everyone. The full brief is \`brief.md\`.`, '');
+  // Lessons waiting for a check: in the full, spec and grill briefs once intake has planned the job, whoever they are for.
+  const waiting = isPlain(plan) && (!role || role === 'spec' || role === 'grill') ? waitingLessonsFor(job, lessons, cfg) : [];
+  const listsWaiting = waiting.length ? ' It also lists every lesson waiting for a check, whoever it is for.' : '';
+  if (role) lines.push(`This copy is for the ${AGENT_LABEL[role]}: only that stage's skills and the lessons for it and for everyone. The full brief is \`brief.md\`.${listsWaiting}`, '');
   if (plan) {
     lines.push(`- **Kind of job:** ${job.type}`, `- **Risk:** ${job.risk} | **Cost of reversing the design:** ${job.pain} | **Touches:** ${job.surfaces.join(', ') || 'nothing flagged'}`, `- **Pipeline:** ${plan.stages.join(' → ')}`, '', '## How to approach this kind of job', '', plan.approach, '');
     const skills = Object.entries(plan.skills).filter(([agent, list]) => !role || (agent === role && list.length));
     if (skills.length) lines.push('## Skills that fit this job', '', 'Load the ones for your stage if your harness has them, in addition to the ones in your own instructions.', '', ...skills.map(([agent, list]) => `- **${agent}:** ${list.map((s) => `\`${s}\``).join(', ')}`), '');
   } else lines.push('This job has not been through intake yet.', '');
   lines.push(...charterLines(charter, cfg));
-  const readable = role ? lessons.filter((l) => l.agents.includes(role) || l.agents.includes('all')) : lessons;
+  if (waiting.length) lines.push(...waitingLines(waiting, plan.specCheck === true, cfg));
+  const readable = (role ? lessons.filter((l) => l.agents.includes(role) || l.agents.includes('all')) : lessons).filter((l) => !waiting.includes(l));
   const picked = selectLessons(readable, { type: job.type, surfaces: job.surfaces }, cfg.memory.maxLessonsInBrief);
   lines.push('## Lessons from earlier jobs', '');
-  if (!picked.length) lines.push('None recorded yet that apply here.');
+  if (!picked.length) lines.push(waiting.length ? 'None besides the ones waiting for a check above.' : 'None recorded yet that apply here.');
   else lines.push('Each of these is a mistake this factory already made on this codebase. Do not repeat it. Read the ones for your stage and the ones for everyone.', '', ...lessonLines(picked, role ? ['all', role] : LESSON_AGENTS));
   return lines.join('\n').trimEnd() + '\n';
 }
@@ -2724,7 +2939,14 @@ export function renderLessons(lessons, cfg = DEFAULT_CONFIG) {
   const lines = ['# Factory lessons', '', 'What this factory has learned from its own mistakes on this codebase. Generated from `factory/memory/lessons.json`; change it with `node factory/bin/job.mjs lesson`, not by hand.', ''];
   if (!lessons.length) lines.push('Nothing recorded yet.');
   const promote = lessonsToPromote(lessons, cfg);
-  if (promote.length) lines.push('## Keeps happening: turn these into checks', '', ...promote.map((l) => `- ${l.text} (${l.seen} times) [${l.id}]`), '');
+  if (promote.length) lines.push('## Waiting for a check', '');
+  for (const l of promote) {
+    const { title, body } = promotionTicket(l, cfg);
+    const { issue } = promotionOf(l, cfg);
+    lines.push(`### ${title}`, '', `Ticket: ${issue === null ? 'not filed yet' : `#${issue}`}`, '', body, '');
+  }
+  const landed = lessons.map((l) => [l, promotionOf(l, cfg)]).filter(([, p]) => p?.state === 'landed');
+  if (landed.length) lines.push('## Checks that landed', '', ...landed.map(([l, p]) => `- [${l.id}] ${p.check} (landed ${p.landedAt.slice(0, 10)})`), '');
   if (lessons.length) lines.push('## All lessons', '', ...lessonLines([...lessons].sort((a, b) => b.seen - a.seen)));
   return lines.join('\n').trimEnd() + '\n';
 }
@@ -3408,6 +3630,9 @@ const EXPECTED = /^(?:pass|hold)(?: \(.*\))?$/i;
 const COUNT_NAME = /^(?:n\d*|count|num|total)$|_(?:n|count|num|total)$/;
 const FORMAT = 'See "Boundary probes" in .claude/agents/factory-spec.md.';
 
+// A three-cell table's separator line, alignment colons allowed.
+const TABLE_SEPARATOR = /^(?:\|\s*:?-+:?\s*){3}\|?\s*$/;
+
 const tableCells = (line) => {
   const cells = line.trim().split(/(?<!\\)\|/).slice(1);
   if (/(?<!\\)\|\s*$/.test(line) && cells.length) cells.pop();
@@ -3438,7 +3663,7 @@ function probeTable(all) {
     return { rows, problems: [probe('probe-table-header', `The table's header must be | Probe | Input | Expected |, not ${lines[start].line.trim()}. ${FORMAT}`)] };
   }
   const sep = lines[start + 1];
-  if (!sep || sep.inFence || !/^(?:\|\s*:?-+:?\s*){3}\|?\s*$/.test(sep.line)) return { rows, problems };
+  if (!sep || sep.inFence || !TABLE_SEPARATOR.test(sep.line)) return { rows, problems };
   for (const l of lines.slice(start + 2)) {
     if (l.inFence || !l.line.startsWith('|')) break;
     const cells = tableCells(l.line);
@@ -3603,6 +3828,60 @@ export function missingProbesBeyond({ spec, text, file, diff = '' } = {}, cfg = 
   const { rows } = probeTable(sectionLines(commentedLines(fenced(text, true)), 'Probes beyond the spec') || []);
   if (rows.some((r) => EXPECTED.test(r.expected) && NEW_PROBE.test(probeKey(r.input)) && !known.has(probeKey(r.input)))) return [];
   return [probe('probes-beyond-missing', `${file} needs a "## Probes beyond the spec" section: a | Probe | Input | Expected | table with at least one hostile row whose Input is not in the spec's Boundary probes table and whose Expected is pass or hold (lesson L10).`)];
+}
+
+const LESSON_RESULTS = ['met', 'gap', 'not applicable'];
+
+/**
+ * The rows of the first `| Lesson | Result | Reason |` table under "## Lessons waiting for a check", grouped by the
+ * lesson cell as compared (probeKey). Only the first run of pipe lines outside a fence or an HTML comment is read,
+ * and nothing at all without that exact header and a three-cell separator.
+ */
+function lessonTableRows(text) {
+  const lines = commentedLines(fenced(text.normalize('NFKC').replace(INVISIBLE, ''), true)).map((l) => (l.commented ? { ...l, inFence: true } : l));
+  const body = sectionLines(lines, 'Lessons waiting for a check') || [];
+  const rows = new Map();
+  const isRow = (l) => l && !l.inFence && l.line.startsWith('|');
+  const start = body.findIndex(isRow);
+  if (start < 0 || tableCells(body[start].line).join('|').toLowerCase() !== 'lesson|result|reason') return rows;
+  if (!isRow(body[start + 1]) || !TABLE_SEPARATOR.test(body[start + 1].line)) return rows;
+  for (const l of body.slice(start + 2)) {
+    if (!isRow(l)) break;
+    const cells = tableCells(l.line);
+    const key = probeKey(cells[0] ?? '');
+    if (!rows.has(key)) rows.set(key, []);
+    rows.get(key).push({ cells, line: l.line.trim() });
+  }
+  return rows;
+}
+
+/**
+ * What stops grill-<n>.md for the lessons waiting for a check that the job's brief carries: one problem `{ rule, message }`
+ * at most per waiting id, in `waiting` order. [] when none is waiting. Never throws; takes its argument whole.
+ * arg: { text, file, result: 'clear' | 'revise' | 'ask', waiting: [{ id, text }] }
+ */
+export function missingLessonRows(arg) {
+  if (!isPlain(arg) || !Array.isArray(arg.waiting)) return [];
+  const waiting = arg.waiting.filter((w) => isPlain(w) && typeof w.id === 'string');
+  if (!waiting.length) return [];
+  const file = typeof arg.file === 'string' ? arg.file : 'the spec check file';
+  const rows = lessonTableRows(typeof arg.text === 'string' ? arg.text : '');
+  return waiting.flatMap(({ id, text }) => {
+    const mine = rows.get(probeKey(id)) || [];
+    if (!mine.length) {
+      return [probe('lesson-row-missing', `${file} has no row for lesson ${id} in its "## Lessons waiting for a check" table (header | Lesson | Result | Reason |, then |---|---|---|). Add "| ${id} | met, gap or not applicable | why, in at least 20 letters |". The lesson says: ${typeof text === 'string' ? text : ''}`)];
+    }
+    if (mine.length > 1) return [probe('lesson-row-repeated', `${file} has ${mine.length} rows for lesson ${id}; give it exactly one.`)];
+    const [{ cells, line }] = mine;
+    const result = probeKey(cells[1] ?? '');
+    if (cells.length !== 3 || !LESSON_RESULTS.includes(result) || letters(cells[2] ?? '') < 20) {
+      return [probe('lesson-row-unreadable', `The row for lesson ${id} in ${file} cannot be read: Result must be met, gap or not applicable, and Reason needs at least 20 letters. The row is: ${line}`)];
+    }
+    if (result === 'gap' && arg.result === 'clear') {
+      return [probe('lesson-gap-cleared', `${file} says lesson ${id} is a gap, but the result is clear. Record the gap under "## Gaps the spec writer should close" with --result revise, or answer met or not applicable.`)];
+    }
+    return [];
+  });
 }
 
 const CITE_HOW = 'Cite a committed file in backticks (`path/to/file`, or `./name` at the root), or write "Verified by hand: <how>".';
@@ -3810,13 +4089,30 @@ const NONE_LINE = /^\s*(?:\*\*)?none\.?(?:\*\*)?\s*$/i;
 const GRILL_HEADINGS = ['verdict', ...GRILL_SECTIONS.map(([, name]) => name.toLowerCase()), 'claims checked'];
 // The only heading lines a grill file may have: the title as its first line, and the template's `## ` headings exactly.
 const GRILL_TITLE = /^# Spec check, round [1-9]\d*: (?:CLEAR|REVISE|ASK)$/;
-const GRILL_HEADING = /^## (?:Verdict|Questions for a human|Gaps the spec writer should close|Claims checked|Probes beyond the spec)$/;
+const GRILL_HEADING = /^## (?:Verdict|Questions for a human|Gaps the spec writer should close|Claims checked|Probes beyond the spec|Lessons waiting for a check)$/;
+// The two sections read as a table only. Each keeps its own count: only its first occurrence is read.
+const PROBES_TABLE = 'probes beyond the spec';
+const LESSONS_TABLE = 'lessons waiting for a check';
 const HEADING_LIKE = /^[ \t>]*#/;
 const SETEXT = /^ {0,3}(?:=+|-+)[ \t]*$/;
 // Under Verdict and Claims checked (code spans blanked): a question mark, or a field label anywhere.
 const CLAIM_HELD = new RegExp(`\\?|${GRILL_LABEL}${PAREN}(?:\\*\\*)?:`, 'i');
 // The spec check's closing line (factory-grill.md), the only line grillOutline skips, and only as the file's last non-blank line.
 const GRILL_RESULT = /^RESULT: result=(?:clear|revise|ask) summary=".*"$/;
+
+/**
+ * Is this line part of the table its section is read as? Under "## Probes beyond the spec" every pipe line outside a
+ * fence is; under "## Lessons waiting for a check" only the first run of consecutive ones, as missingLessonRows reads it.
+ * Updates `current.run` ('before', 'open', 'ended'), so it is called for every line of the section, blank ones too.
+ */
+function readAsTable(current, l) {
+  const pipe = !l.inFence && l.line.startsWith('|');
+  if (current.table === PROBES_TABLE) return pipe;
+  if (current.table !== LESSONS_TABLE) return false;
+  if (pipe && current.run !== 'ended') current.run = 'open';
+  else if (current.run === 'open') current.run = 'ended';
+  return pipe && current.run === 'open';
+}
 
 /**
  * How often each of the two sections appears, and every heading the factory does not read that has
@@ -3833,7 +4129,7 @@ function grillOutline(lines) {
   const unread = [];
   let current = { label: 'before its first heading', known: false };
   let seen = false;
-  let beyond = 0;
+  const tables = { [PROBES_TABLE]: 0, [LESSONS_TABLE]: 0 };
   let prev = null;
   const once = new Set();
   // Is this line (outside a fence) one the template does not have? `once` collects the Verdict and Claims checked headings seen.
@@ -3860,11 +4156,12 @@ function grillOutline(lines) {
       const name = l.line.match(/^## (.*?)\s*$/)?.[1].toLowerCase();
       const section = GRILL_SECTIONS.find(([, n]) => n.toLowerCase() === name)?.[0];
       if (section) sections[section]++;
-      // The first "## Probes beyond the spec" is read as a table only (lesson L10); anything else under it is unread.
-      const table = name === 'probes beyond the spec' && ++beyond === 1;
-      current = { label: `under "${l.line.trim()}"`, known: GRILL_HEADINGS.includes(name), table, claims: name === 'verdict' || name === 'claims checked' };
+      // The first "## Probes beyond the spec" and the first "## Lessons waiting for a check" are read as a table only
+      // (lesson L10); anything else under them is unread.
+      const table = Object.hasOwn(tables, name) && ++tables[name] === 1 ? name : null;
+      current = { label: `under "${l.line.trim()}"`, known: GRILL_HEADINGS.includes(name), table, run: 'before', claims: name === 'verdict' || name === 'claims checked' };
     } else if (current.claims && (l.inFence || CLAIM_HELD.test(blankCode(l.line)))) unread.push(`${current.label}: "${l.line.trim()}"`);
-    else if (l.line.trim() && !current.known && !(current.table && !l.inFence && l.line.startsWith('|')) && !unread.includes(current.label)) unread.push(current.label);
+    else if (!readAsTable(current, l) && l.line.trim() && !current.known && !unread.includes(current.label)) unread.push(current.label);
     seen ||= Boolean(l.line.trim());
   }
   return { sections, unread };
