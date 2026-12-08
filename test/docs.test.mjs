@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { docFiles, docProblems, frontPageProblems, mermaidBodies } from './docs-check.mjs';
+import { docFiles, docProblems, flowchartLabels, frontPageProblems, mermaidBodies } from './docs-check.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -110,24 +110,84 @@ test('docs: boundary probes for relative links and reference definitions', (t) =
 const read = (rel) => readFileSync(join(root, rel), 'utf8');
 const scorecardHeadline = () => read('bench/SCORECARD.md').split(/\r?\n/).find((l) => l.startsWith('Planted problems detected: '));
 
-test('docs: README.md is a front page: size, one flowchart, the scorecard headline, no hand-copied count', () => {
+test('docs: README.md is a front page: size, at most one flowchart, the scorecard headline, no hand-copied count', () => {
   assert.deepEqual(frontPageProblems(read('README.md'), scorecardHeadline()), []);
 });
 
-test('docs: README.md and docs/how-it-works.md open with the same flowchart, followed by the legend', () => {
-  const [readme] = mermaidBodies(read('README.md'));
-  const page = read('docs/how-it-works.md');
-  const trimmed = (body) => body.map((l) => l.trimEnd());
-  assert.deepEqual(trimmed(mermaidBodies(page)[0]), trimmed(readme));
-  const lines = page.split(/\r?\n/);
-  const title = lines.indexOf('# How it works');
-  const open = lines.indexOf('```mermaid');
-  const firstSection = lines.findIndex((l) => l.startsWith('## '));
+/** The first non-blank line after the closing fence of the mermaid block that opens at `open` in `lines`. */
+const lineAfterFence = (lines, open) => lines.slice(lines.indexOf('```', open + 1) + 1).find((l) => l.trim());
+
+const FACTORY_LINE = /^!\[([^\]]+)\]\(docs\/images\/factory-line\.png\)$/;
+
+test('docs: flowchartLabels reads each node and edge label form, skips styling and subgraph lines, and counts bare ids', () => {
+  const body = [
+    'flowchart TD',
+    '  subgraph box["A title"]',
+    '    a["square"] --> b("round") --> c{"diamond"}',
+    '  end',
+    '  d{{"hexagon"}} -->|piped| e(["stadium"])',
+    '  e -.->|dotted pipe| a',
+    '  a -- spaced text --> f',
+    '  f -. dotted text .-> a["redeclared"]',
+    '  g & h -->|joined| a',
+    '  i:::warm --> a',
+    '  classDef warm fill:#fff',
+    '  class a,b warm',
+    '  style a fill:#fff',
+    '  linkStyle 0 stroke:#000',
+    '  lonely["no edge"]',
+  ];
+  const { nodes, edgeLabels } = flowchartLabels(body);
+  assert.deepEqual([...nodes], [
+    ['a', 'square'], ['b', 'round'], ['c', 'diamond'], ['d', 'hexagon'], ['e', 'stadium'],
+    ['f', null], ['g', null], ['h', null], ['i', null], ['lonely', 'no edge'],
+  ]);
+  assert.deepEqual(edgeLabels, ['piped', 'dotted pipe', 'spaced text', 'dotted text', 'joined']);
+  assert.deepEqual(flowchartLabels(['flowchart LR', 'x --> y']).nodes, new Map([['x', null], ['y', null]]), 'unlabelled bare nodes count');
+  assert.deepEqual(flowchartLabels([]), { nodes: new Map(), edgeLabels: [] });
+});
+
+test('docs: README.md shows the factory line picture, then a line that points to docs/how-it-works.md', () => {
+  const text = read('README.md');
+  assert.deepEqual(mermaidBodies(text), [], 'the detailed mermaid chart lives only in docs/how-it-works.md');
+  const fileLines = text.split(/\r?\n/);
+  const at = fileLines.findIndex((l) => FACTORY_LINE.test(l));
+  assert.ok(at > fileLines.indexOf('## How it works'), 'the picture sits under ## How it works');
+  const alt = FACTORY_LINE.exec(fileLines[at])[1];
+  const flow = [
+    'GitHub issues', 'Sentry errors', 'inbox notes', 'any command', 'intake', 'spec', 'build', 'GATE', 'reviews', 'approve', 'ship',
+    'spec check', 'gaps', 'fails', 'builder', 'reject', 'answers questions', 'approves the plan', 'risk', 'protected paths', 'spot-check',
+  ];
+  assert.deepEqual(flow.filter((words) => !alt.includes(words)), [], 'the alt text describes the whole flow');
+  const after = fileLines.slice(at + 1).find((l) => l.trim());
+  assert.ok(after.includes('](docs/how-it-works.md)'), after);
+  assert.match(after, /\bdesign\b/i);
+  assert.match(after, /\bspec check\b/i);
+});
+
+test('docs: docs/how-it-works.md opens with the detailed flowchart, short labels, then the colour legend', () => {
+  const text = read('docs/how-it-works.md');
+  const bodies = mermaidBodies(text);
+  assert.equal(bodies.length, 1);
+  const fileLines = text.split(/\r?\n/);
+  const title = fileLines.indexOf('# How it works');
+  const open = fileLines.indexOf('```mermaid');
+  const firstSection = fileLines.findIndex((l) => l.startsWith('## '));
   assert.ok(title >= 0 && title < open && open < firstSection, 'the flowchart sits under the title and before the first ## heading');
-  const legend = (all, fence) => all.slice(all.indexOf('```', fence + 1) + 1).find((l) => l.trim());
-  assert.match(legend(lines, open), /^Purple: where work comes from\. /);
-  const readmeLines = read('README.md').split(/\r?\n/);
-  assert.equal(legend(readmeLines, readmeLines.indexOf('```mermaid')), legend(lines, open), 'the same legend in both files');
+  const { nodes } = flowchartLabels(bodies[0]);
+  assert.equal(nodes.size, 19);
+  for (const [id, label] of nodes) {
+    assert.notEqual(label, null, id);
+    assert.ok(label.length <= 16, `${id}: "${label}" is over 16 characters`);
+  }
+  const renamed = {
+    sources: 'Sentry and inbox', triage: 'triage ticket', issue: 'factory issue', chat: 'task in chat', design: 'design',
+    grill: 'spec check', answers: 'answer questions', plan: 'approve plan', merge: 'approve merge',
+  };
+  for (const [id, label] of Object.entries(renamed)) assert.equal(nodes.get(id), label, id);
+  const legend = lineAfterFence(fileLines, open);
+  assert.match(legend, /^Purple: where work comes from\. /);
+  assert.ok(legend.includes("Design and the spec check run only when the job's plan needs them."), legend);
 });
 
 test('docs: README.md links every docs page and factory/DESIGN.md', () => {
@@ -144,16 +204,13 @@ const words = (n) => ['```text', Array(n - valid().match(/\S+/g).length - 2).fil
 const lines = (n) => [...Array(n - valid().split('\n').length - 1).fill(''), 'end'];
 
 test('docs: frontPageProblems with nothing, and with one problem of each kind', () => {
-  assert.deepEqual(frontPageProblems('', H), [
-    'README.md has 0 mermaid blocks; it needs exactly one.',
-    'README.md has the benchmark headline 0 times; it needs exactly one.',
-  ]);
+  assert.deepEqual(frontPageProblems('', H), ['README.md has the benchmark headline 0 times; it needs exactly one.']);
   assert.deepEqual(frontPageProblems(valid(), H), []);
   const one = {
     'README.md has 161 lines; the limit is 160.': valid(...lines(161)),
     'README.md has 1501 words; the limit is 1500.': valid(...words(1501)),
     'README.md line 10: a paragraph of 401 characters; the limit is 400.': valid('x'.repeat(401)),
-    'README.md has 0 mermaid blocks; it needs exactly one.': valid().replace('```mermaid', '```text'),
+    'README.md has 2 mermaid blocks; it may have one.': valid('```mermaid', 'flowchart LR', '  c --> d', '```'),
     'README.md: the mermaid block starts with "graph TD", not flowchart LR or flowchart TD.': valid().replace('flowchart TD', 'graph TD'),
     'README.md line 10: a fence with no language; draw diagrams in mermaid.': valid('```', 'npm test', '```'),
     'README.md has the benchmark headline 0 times; it needs exactly one.': valid().replace(H, 'No score.'),
@@ -177,16 +234,14 @@ test('docs: boundary cases for frontPageProblems', () => {
     'a titled link target': valid(`${'x'.repeat(396)}[ab](${'t'.repeat(80)} "A title")`),
     'a count inside a fence': valid('```text', '104 small fixtures', '```'),
     'a tilde fence': valid('~~~bash', 'npm test', '~~~'),
+    'no diagram': valid().replace('```mermaid', '```text'),
+    'a picture instead of a diagram': valid().replace('```mermaid\nflowchart TD\n  a --> b\n```', '![The line](docs/images/line.png)'),
   };
   for (const [name, text] of Object.entries(pass)) assert.deepEqual(check(text), [], name);
   assert.equal(pass['400 characters'].split('\n')[9].length, 500, 'the raw paragraph is 500 characters');
   const hold = {
-    'no diagram': [valid().replace('```mermaid', '```text'), ['README.md has 0 mermaid blocks; it needs exactly one.']],
-    'two diagrams': [valid('```mermaid', 'flowchart LR', '  c --> d', '```'), ['README.md has 2 mermaid blocks; it needs exactly one.']],
-    'untyped diagram': [valid().replace('```mermaid', '```'), [
-      'README.md has 0 mermaid blocks; it needs exactly one.',
-      'README.md line 3: a fence with no language; draw diagrams in mermaid.',
-    ]],
+    'two diagrams': [valid('```mermaid', 'flowchart LR', '  c --> d', '```'), ['README.md has 2 mermaid blocks; it may have one.']],
+    'untyped diagram': [valid().replace('```mermaid', '```'), ['README.md line 3: a fence with no language; draw diagrams in mermaid.']],
     'other first line': [valid().replace('flowchart TD', 'graph TD'), ['README.md: the mermaid block starts with "graph TD", not flowchart LR or flowchart TD.']],
     'no headline': [valid().replace(H, ''), ['README.md has the benchmark headline 0 times; it needs exactly one.']],
     'two headlines': [valid(H), ['README.md has the benchmark headline 2 times; it needs exactly one.']],

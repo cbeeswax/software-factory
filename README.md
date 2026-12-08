@@ -10,53 +10,9 @@ An agentic software factory: GitHub issues go in, and reviewed pull requests com
 
 ## How it works
 
-```mermaid
-flowchart TD
-  subgraph starts["What starts work"]
-    sources["Sentry errors and inbox notes"] -->|collect files a ticket| triage["ticket labelled factory:triage"]
-    triage -->|a person adds the factory label| issue["issue labelled factory"]
-    chat["a task described in chat"]
-  end
-  subgraph line["The line"]
-    intake("intake") --> design("design (when planned)") --> spec("spec") --> grill("spec check (when planned)") -->|passes| build("build") --> gate["gate"] --> reviews("reviews") --> approve("approve") --> base["base check"] --> merged(["merged"])
-  end
-  subgraph stops["What stops bad work"]
-    answers{{"a person answers questions"}}
-    plan{{"a person approves the plan"}}
-    merge{{"a person approves the merge"}}
-    rejected(["rejected"])
-    learn("learn")
-  end
-  issue --> intake
-  chat --> intake
-  intake -->|too big: split into tickets| issue
-  intake -->|not worth building| rejected
-  grill -->|gaps| spec
-  grill -->|a question only a person can answer| answers -->|answers| spec
-  grill -->|hard to reverse| plan -->|approved| build
-  gate -->|fails| build
-  reviews -->|findings| build
-  approve -->|a person must look| merge -->|approved| base
-  base -->|conflict or failed check| build
-  answers & plan & merge -->|reject| rejected
-  merged --> learn
-  rejected --> learn
-  learn -.->|lessons go into the briefs of later jobs| intake
-  classDef source fill:#ede9fe,stroke:#6d28d9,color:#2e1065
-  classDef agent fill:#dbeafe,stroke:#1d4ed8,color:#0b1f4d
-  classDef code fill:#e5e7eb,stroke:#374151,color:#111827
-  classDef human fill:#fef3c7,stroke:#b45309,color:#451a03
-  classDef done fill:#dcfce7,stroke:#15803d,color:#052e16
-  classDef dropped fill:#fee2e2,stroke:#b91c1c,color:#450a0a
-  class intake,design,spec,grill,build,reviews,approve,learn agent
-  class gate,base code
-  class answers,plan,merge human
-  class sources,triage,issue,chat source
-  class merged done
-  class rejected dropped
-```
+![Work from GitHub issues, Sentry errors, inbox notes or any command goes through intake, spec, build, GATE, reviews, approve and ship. The spec check sends gaps back to spec; fails from GATE and reviews go back to the builder. A human can reject at intake, answers questions and approves the plan at the spec check, and approves at approve when risk, protected paths or a spot-check say so.](docs/images/factory-line.png)
 
-Purple: where work comes from. Blue: an agent does the work. Grey: code decides, no agent. Amber hexagons: the job stops until a person replies. Green and red: the job ends merged or rejected. A dotted arrow carries lessons, not a job.
+Design and the spec check run only when a job's plan needs them. The full flowchart, with every stop for a person, is in [How it works](docs/how-it-works.md).
 
 - **Intake** reads the issue against the codebase, decides whether it is worth building, rates the risk and picks the job's plan; a request that is too big is split into tickets. [More](docs/how-it-works.md#what-it-does)
 - **Design, spec and spec check** work out how the change fits, write testable acceptance criteria, and grill the spec for gaps before any code is written. [More](docs/how-it-works.md#what-it-does)
