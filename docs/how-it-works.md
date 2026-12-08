@@ -67,7 +67,7 @@ Purple: where work comes from. Blue: an agent does the work. Grey: code decides,
 
    When the gaps persist but the spec check marks no item as needing a person, the factory accepts its recommended answers itself (at most `maxAutoAnswers` times per job) instead of stopping.
 5. **Build.** An agent implements the spec test-first in its own git worktree, so several jobs run in parallel without touching each other or your checkout.
-6. **Gate.** No agent involved. A script runs your real checks (lint, types, tests, build) and scans the diff for committed credentials, suppressed lint rules, skipped or deleted tests, oversized files and oversized diffs. A failing build goes straight back to the builder and never reaches a reviewer.
+6. **Gate.** No agent involved. A script runs your real checks (lint, types, tests, build) and scans the diff for committed credentials, suppressed lint rules, skipped or deleted tests, oversized files and runaway diffs, and flags a diff over its target size for the reviewers. A failing build goes straight back to the builder and never reaches a reviewer.
 
    A failed check shows its first 40 and last 80 lines in the gate file, with the number of lines left out between them, and its full output is saved to a log in the job folder that the gate file names.
 7. **Reviews.** Reviewers are chosen per job and run in parallel:
@@ -151,7 +151,7 @@ To keep it running unattended, combine it with your harness's own scheduling, fo
 
 A gate that ran no checks never auto-merges.
 
-**A gate agents cannot talk their way past.** The cheapest way for an agent to get a green build is to lower the bar. The gate fails the build for a new `eslint-disable`, `@ts-ignore`, `# noqa`, `.skip(`, `.only(`, a deleted test file, a credential, uncommitted files, a merge conflict with the base branch, a new file over 500 lines, or a diff over 800 lines.
+**A gate agents cannot talk their way past.** The cheapest way for an agent to get a green build is to lower the bar. The gate fails the build for a new `eslint-disable`, `@ts-ignore`, `# noqa`, `.skip(`, `.only(`, a deleted test file, a credential, uncommitted files, a merge conflict with the base branch, a new file over 500 lines, or a diff over 1,600 lines (twice the 800-line target; a diff between the two goes to the reviewers as a flag).
 - It also blocks:
   - Java's `@SuppressWarnings` and rubocop disable comments (`lint-suppression`);
   - TypeScript's expect-error directive (`type-suppression`, allowed under `slop.testPaths`);
@@ -173,7 +173,7 @@ A gate that ran no checks never auto-merges.
 - Each finding has a severity. A block fails the gate unless `slop.mode` is `warn`, a project-wide switch that only reports block findings.
 - A flag is a per-rule severity for a pattern too noisy to fail a build on: it never fails the gate in either mode, and the gate file lists it under `## Flags for reviewers`, which the reviewers of each round must answer one by one. The base check before a merge lists flags the same way, but they never hold the merge and no reviewer is asked to answer them there.
 - Credentials always block.
-- Eight rules flag. Three of them flag one case each and block the rest: `stub-marker` flags Python's `raise NotImplementedError`, which is also how an abstract method is written, `gate-bypass` flags the skip-CI markers, which release bots use, and `dependency-without-lockfile` flags a lockfile found only in a parent directory.
+- Nine rules flag. Four of them flag one case each and block the rest: `stub-marker` flags Python's `raise NotImplementedError`, which is also how an abstract method is written, `gate-bypass` flags the skip-CI markers, which release bots use, `dependency-without-lockfile` flags a lockfile found only in a parent directory, and `diff-too-large` flags a diff over `slop.maxDiffLines` and blocks one over `slop.diffCeiling` (twice `slop.maxDiffLines` unless set).
 - Five only flag:
   - `test-cases-removed` (a test file that still exists loses more test cases than it gains);
   - `assertions-removed` (the same count over assertions, when no case was lost);

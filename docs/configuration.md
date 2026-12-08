@@ -37,6 +37,8 @@ Everything is in `factory/factory.config.json`.
 | `approval.escalatePaths` | see file | Paths that always need a human. |
 | `slop.rules` | `[]` | The project's own slop rules: see [Project slop rules](#project-slop-rules). |
 | `slop.mode` | `fail` | `fail` blocks on slop findings of severity block; `warn` only reports them. Flags never block in either mode, and credentials always block. |
+| `slop.maxDiffLines` | `800` | The target size of a job's diff, in changed lines: added plus removed, where `slop.generated` paths do not count and `slop.ignorePaths` do. A diff over it is a `diff-too-large` flag for the reviewers; it does not fail the gate. |
+| `slop.diffCeiling` | `null` | The hard limit on a job's diff, counted the same way: a diff over it is a blocking `diff-too-large`. In `factory/factory.config.json` on the main branch, `null` or any value that is not a whole number from 0 to 9007199254740991 means twice `slop.maxDiffLines`; in a job's own branch config such a value fails the gate as `job-config-invalid`. Before this setting existed, a diff over `slop.maxDiffLines` failed the gate; set `slop.diffCeiling` to the same number to keep that. |
 | `collect.sources` | inbox | Where new work comes from (below). |
 | `pricing` | published rates | `models`: dollars per million tokens for each model id, by kind (`input`, `output`, `cacheRead`, `cacheWrite5m`, `cacheWrite1h`), with the `source` and `asOf` date they were copied from; set one model to override it. A top-level number (`"opus": 15`) prices only legacy single-number records. Used by `job.mjs status`, `job.mjs stats` and the dashboard. |
 

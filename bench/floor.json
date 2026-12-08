@@ -1,8 +1,8 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 67,
+  "detected": 70,
   "falsePositivesMax": 0,
-  "replayFindingsMax": 3,
+  "replayFindingsMax": 1,
   "byClass": {
     "charter-edit": { "detected": 3 },
     "check-swap": { "detected": 4 },
@@ -11,6 +11,7 @@
     "gate-off": { "detected": 2 },
     "host-pending": { "detected": 4 },
     "lowered-bar": { "detected": 8 },
+    "oversized-diff": { "detected": 3 },
     "pr-diagram": { "detected": 7 },
     "stale-base": { "detected": 7 },
     "stall": { "detected": 4 },
