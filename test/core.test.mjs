@@ -7476,7 +7476,9 @@ test('changePromotion: each change, the refusals in order, and every record read
     assert.deepEqual(promotionOf(r.lesson, c), r.lesson.promotion, `${id} ${JSON.stringify(change)} round trips`);
     return r;
   };
-  const refuses = (lessons, id, change, message, c = cfg) => assert.throws(() => changePromotion(lessons, id, change, c, PROMO_NOW), (e) => e instanceof Error && e.message === message, `${id} ${JSON.stringify(change)}`);
+  const STATE = /not waiting for a check|has landed|already has ticket|nothing to reopen/;
+  const refuses = (lessons, id, change, message, c = cfg) => assert.throws(() => changePromotion(lessons, id, change, c, PROMO_NOW),
+    (e) => e instanceof Error && e.message === message && (e.baseState === true) === STATE.test(message), `${id} ${JSON.stringify(change)}`);
 
   const kind = ok(list, 'L7', { draft: { kind: 'gate-check' } });
   assert.deepEqual(kind.lesson.promotion, { ...DERIVED, kind: 'gate-check' });

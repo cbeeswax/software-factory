@@ -2736,8 +2736,10 @@ const CHANGE_SHAPE = 'A promotion change is exactly one of draft, filed, landed 
 function applyPromotionChange(lesson, change, base, cfg, now) {
   const { id } = lesson;
   const [key] = Object.keys(change);
-  const notWaiting = `Lesson ${id} is not waiting for a check (seen ${lesson.seen} of ${promoteAt(cfg)}).`;
-  const landedFirst = (doing) => `Lesson ${id}'s check has landed (${base.check}); run lesson landed ${id} --reopen before ${doing}.`;
+  // A refusal of the base state is marked, so a caller can tell it from a value out of bounds.
+  const stateRefusal = (message) => Object.assign(new Error(message), { baseState: true });
+  const notWaiting = () => stateRefusal(`Lesson ${id} is not waiting for a check (seen ${lesson.seen} of ${promoteAt(cfg)}).`);
+  const landedFirst = (doing) => stateRefusal(`Lesson ${id}'s check has landed (${base.check}); run lesson landed ${id} --reopen before ${doing}.`);
   const since = (b) => (filled(b.since) ? b.since : now);
   if (key === 'draft') {
     const d = isPlain(change.draft) ? change.draft : {};
@@ -2747,16 +2749,16 @@ function applyPromotionChange(lesson, change, base, cfg, now) {
     if (hasKind && !CHECK_KINDS.includes(d.kind)) throw new Error(`Lesson ${id}'s check kind must be one of ${CHECK_KINDS.join(', ')}.`);
     const text = hasText ? cleanDraft(d.text) : null;
     if (hasText && text === null) throw new Error(`Lesson ${id}'s draft must be ${DRAFT_CHARS[0]} to ${DRAFT_CHARS[1]} characters.`);
-    if (!base) throw new Error(notWaiting);
-    if (base.state === 'landed') throw new Error(landedFirst('changing its draft'));
+    if (!base) throw notWaiting();
+    if (base.state === 'landed') throw landedFirst('changing its draft');
     return { ...base, ...(hasKind ? { kind: d.kind } : {}), ...(hasText ? { draft: text } : {}), since: since(base) };
   }
   if (key === 'filed') {
     const issue = isPlain(change.filed) ? change.filed.issue : undefined;
     if (!isIssue(issue)) throw new Error(`Lesson ${id}'s ticket must be a whole number of 1 or more.`);
-    if (!base) throw new Error(notWaiting);
-    if (base.state === 'landed') throw new Error(landedFirst('filing it'));
-    if (base.issue !== null) throw new Error(`Lesson ${id} already has ticket #${base.issue}.`);
+    if (!base) throw notWaiting();
+    if (base.state === 'landed') throw landedFirst('filing it');
+    if (base.issue !== null) throw stateRefusal(`Lesson ${id} already has ticket #${base.issue}.`);
     return { ...base, issue, filedAt: now, since: since(base) };
   }
   if (key === 'landed') {
@@ -2765,7 +2767,7 @@ function applyPromotionChange(lesson, change, base, cfg, now) {
     const from = base || { state: 'waiting', kind: suggestCheckKind(lesson), draft: null, issue: null, filedAt: null, check: null, landedAt: null, since: now };
     return { ...from, state: 'landed', check, landedAt: now, since: since(from) };
   }
-  if (base?.state !== 'landed') throw new Error(`Lesson ${id} is not landed, so there is nothing to reopen.`);
+  if (base?.state !== 'landed') throw stateRefusal(`Lesson ${id} is not landed, so there is nothing to reopen.`);
   return { ...base, state: 'waiting', check: null, landedAt: null, since: since(base) };
 }
 
@@ -2773,7 +2775,7 @@ function applyPromotionChange(lesson, change, base, cfg, now) {
  * The one way a promotion record changes. `change` is exactly one of `{ draft: { kind?, text? } }`, `{ filed: { issue } }`,
  * `{ landed: { check } }` or `{ reopen: true }`. Returns `{ lessons, lesson }` with only that lesson's `promotion`
  * replaced; the input is not mutated. Refusals throw, in this order: the change's shape, an unknown id, the values,
- * then the base state. Every record written is valid, so promotionOf reads it back as written.
+ * then the base state (an Error with `baseState: true`). Every record written is valid, so promotionOf reads it back as written.
  */
 export function changePromotion(lessons, id, change, cfg = DEFAULT_CONFIG, now = new Date().toISOString()) {
   const keys = isPlain(change) ? Object.keys(change) : [];
