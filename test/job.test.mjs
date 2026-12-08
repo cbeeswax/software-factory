@@ -3302,6 +3302,9 @@ test('loop brake: a review finding marked as not fixed goes to a human instead o
     assert.deepEqual([s.stage, s.prevStage, s.waitingFor, s.reviewSignatures.length], ['needs-human', 'review', null, 2]);
     assert.equal(s.blockedReason, 'Review round 2 failed the same way as round 1, so the rework is not converging: code finding 1 is marked as not fixed. See review-2-code.md.');
     assert.doesNotMatch(s.blockedReason, /still unquoted|C:|x\.js/, 'AC19: no marker note or finding title');
+    // AC12: a human resume starts the review brake over too.
+    assert.equal(r.job('feedback', id, 'quote it this time').code, 0);
+    assert.deepEqual([r.state(id).stage, r.state(id).round, r.state(id).reviewSignatures], ['build', 3, []]);
   } finally { r.cleanup(); }
 });
 
