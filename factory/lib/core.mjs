@@ -177,6 +177,12 @@ export const DEFAULT_CONFIG = {
       'hunkInside',
       'parseBoundaryProbes',
       'fullPassingRun',
+      'decideReplacement',
+      'summarizeTestOutput',
+      'summaryBlock',
+      'SUMMARY_LINE',
+      'OPTIONAL_COUNTS',
+      'normalise',
       'hashFraction',
       'autoAnswerCount',
       'path:factory.config.json',
@@ -375,6 +381,7 @@ export function jobRules(mainCfg, raw, mainChecks) {
       if (!seen.has(c.cmd)) checks.push({ name: c.name, cmd: c.cmd });
       seen.add(c.cmd);
     }
+    markReplacements(checks, raw.checks, mainChecks);
   }
   let slop = null;
   if (Object.hasOwn(raw, 'slop')) {
@@ -387,6 +394,63 @@ export function jobRules(mainCfg, raw, mainChecks) {
     if (JSON.stringify(merged) !== JSON.stringify(mainCfg.slop)) slop = merged;
   }
   return { checks, slop, error: null };
+}
+
+/**
+ * Marks each branch check that is a replacement with `replaces: { name, cmd }` (main's check): the only branch check
+ * with that name, exactly one of main's checks has it, and no branch check keeps that main check's cmd. Names are
+ * keyed in a Map, so `constructor` or `__proto__` count like any other name.
+ */
+function markReplacements(checks, branchChecks, mainChecks) {
+  // name -> the one entry with it, or null when two or more have it.
+  const byName = (list) => {
+    const m = new Map();
+    for (const c of list) m.set(c.name, m.has(c.name) ? null : c);
+    return m;
+  };
+  const main = byName(Array.isArray(mainChecks) ? mainChecks.filter(isPlain) : []);
+  const branch = byName(branchChecks);
+  const branchCmds = new Set(branchChecks.map((c) => c.cmd));
+  for (const c of checks) {
+    const m = main.get(c.name);
+    if (m && branch.get(c.name) && !branchCmds.has(m.cmd)) c.replaces = { name: m.name, cmd: m.cmd };
+  }
+}
+
+const cleanText = (v) => (typeof v === 'string' ? v.replace(LINE_BREAKERS, ' ') : '?');
+// `, <n> skipped` and `, <n> todo` (and cancelled) for each optional count above 0, as a check line prints them.
+const optionalCounts = (s) => OPTIONAL_COUNTS.filter((k) => s[k] > 0).map((k) => `, ${s[k]} ${k}`).join('');
+
+/**
+ * Whether main's check is skipped because its replacement ran instead: `replaced-failed` (the replacement failed,
+ * so the gate fails anyway), `replaced-proven` (it passed with a full passing node --test summary), else
+ * `replacement-unproven` and main's check runs too. input: `{ main, job, result }`. Never throws.
+ */
+export function decideReplacement(input) {
+  const { main, job, result } = isPlain(input) ? input : {};
+  const readable = isPlain(main) && isPlain(job) && typeof main.cmd === 'string' && typeof job.cmd === 'string';
+  const r = readable && isPlain(result) ? result : {};
+  const s = r.pass === true ? summarizeTestOutput(r.out) : null;
+  const by = `this job's config replaced it with \`${cleanText(isPlain(job) ? job.cmd : undefined)}\`, which`;
+  let d;
+  if (r.pass === false) {
+    d = { skip: true, rule: 'replaced-failed', reason: `${by} failed with exit code ${Number.isSafeInteger(r.code) ? r.code : '?'}; the gate fails on that, so main's check did not run.` };
+  } else if (s && fullPassingRun(s)) {
+    d = { skip: true, rule: 'replaced-proven', reason: `${by} passed a full node --test run (${s.tests} run, ${s.pass} passed${optionalCounts(s)}), so main's check did not run.` };
+  } else {
+    d = { skip: false, rule: 'replacement-unproven', reason: `${by} did not show a full passing node --test run, so main's check ran too.` };
+  }
+  const named = isPlain(main) ? main : {};
+  return { ...d, line: `- ${d.skip ? 'SKIPPED' : 'RAN BOTH'} \`${cleanText(named.cmd)}\` (main's check "${cleanText(named.name)}"): ${d.reason}` };
+}
+
+/** The pull request table's rows for the checks the gate skipped; none when `skipped` is not a list. */
+export function skippedCheckRows(skipped) {
+  if (!Array.isArray(skipped)) return [];
+  return skipped.map((e) => {
+    const s = isPlain(e) ? e : {};
+    return `| \`${cleanText(s.cmd)}\` | skipped: replaced by \`${cleanText(s.replacedBy)}\` | - |`;
+  });
 }
 
 /** Main's rules and the job's, each `{ scanBlocking, checksPass, error }`: the gate passes only when neither set fails. */
@@ -606,6 +670,36 @@ function hashFraction(str) {
 }
 
 /**
+ * One approval reason per check the gate skipped, with the number of tests its replacement ran. A record with no
+ * `skipped` (an old one) gives none; one that cannot be read gives one reason. Never throws.
+ */
+function skipReasons(gate) {
+  const skipped = gate?.skipped;
+  if (skipped === undefined) return [];
+  if (!Array.isArray(skipped)) return ["The gate's record of skipped checks cannot be read, so a skipped check may be hidden"];
+  const ran = Array.isArray(gate.checks) ? gate.checks.filter(isPlain) : [];
+  return skipped.map((e) => {
+    const s = isPlain(e) ? e : {};
+    const by = typeof s.replacedBy === 'string' ? ran.find((c) => c.set === 'job' && c.cmd === s.replacedBy) : undefined;
+    const n = Number.isSafeInteger(by?.tests?.tests) ? by.tests.tests : '?';
+    return `The gate skipped main's check \`${cleanText(s.cmd)}\`: this job's config replaced it with \`${cleanText(s.replacedBy)}\`, which ran ${n} ${n === 1 ? 'test' : 'tests'}`;
+  });
+}
+
+/** Why a clean, green base re-check needs a human: it skipped a check the approved record did not. null when it did not. */
+function newSkipReason(skipped, job) {
+  if (skipped === undefined) return null;
+  const why = (what) => `The base branch moved, and ${what}, so a human must approve the merge.`;
+  if (!Array.isArray(skipped)) return why("the gate's record of skipped checks on the merged head cannot be read");
+  const approvedList = job?.lastGate?.skipped;
+  const approved = new Set((Array.isArray(approvedList) ? approvedList : []).filter(isPlain).map((e) => e.cmd).filter((c) => typeof c === 'string'));
+  const fresh = skipped.filter((e) => !isPlain(e) || typeof e.cmd !== 'string' || !approved.has(e.cmd));
+  if (!fresh.length) return null;
+  const cmds = fresh.map((e) => cleanText(isPlain(e) ? e.cmd : undefined)).join('`, `');
+  return why(`the gate on the merged head skipped main's check \`${cmds}\`, which the approved record did not skip`);
+}
+
+/**
  * The approver agent recommends; this decides. An agent can always escalate, but it can only
  * merge when every deterministic rule also allows it.
  */
@@ -626,6 +720,7 @@ export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAUL
     if (charter.length) reasons.push(`Changes the product charter: ${charter.slice(0, 5).join(', ')}`);
   }
   if (!job.lastGate || job.lastGate.none) reasons.push('The gate ran no checks, so nothing verified this build');
+  reasons.push(...skipReasons(job.lastGate));
   if (job.hostCheck?.next === 'wait') reasons.push(`The host will refuse the merge: ${job.hostCheck.reason}`);
   if (!reasons.length && a.auditRate > 0 && hashFraction(job.id) < a.auditRate) {
     reasons.push(`Spot-check audit (${Math.round(a.auditRate * 100)}% of auto-mergeable jobs get a human look)`);
@@ -707,7 +802,7 @@ export function decideHostMerge(view, pinned, when) {
  * Called once with merge and checks null, and again after a re-check with both filled in.
  * Only a clean merge the script made, gated green, skips another review: it adds no lines of the job's own.
  */
-export function decideBaseCheck({ gatedHead, head, keepsPinned = null, baseInHead, worktree, merge, checks }, job, cfg = DEFAULT_CONFIG) {
+export function decideBaseCheck({ gatedHead, head, keepsPinned = null, baseInHead, worktree, merge, checks, skipped }, job, cfg = DEFAULT_CONFIG) {
   if (merge === 'conflict') {
     const { base } = roundsUsed(job);
     if (under(base, cfg.maxBaseRounds)) return { next: 'build', rule: 'base-conflict', reviewAgain: true, round: job.round + 1, baseRounds: base + 1 };
@@ -720,7 +815,11 @@ export function decideBaseCheck({ gatedHead, head, keepsPinned = null, baseInHea
     if (under(roundsUsed(job).review, cfg.maxRounds)) return { next: 'build', rule: 'base-checks', reviewAgain: true, round: job.round + 1 };
     return { next: 'human', rule: 'base-checks', reviewAgain: true, reason: `The base branch moved and the gate fails on the merged head, and all ${cfg.maxRounds} rounds are used.` };
   }
-  if (merge === 'clean' && checks === 'pass') return { next: 'merge', recheck: true, reviewAgain: false };
+  if (merge === 'clean' && checks === 'pass') {
+    // A skip on a record no human saw never merges.
+    const reason = newSkipReason(skipped, job);
+    return reason ? { next: 'human', rule: 'base-new-skip', reason } : { next: 'merge', recheck: true, reviewAgain: false };
+  }
   if (merge === 'clean') throw new Error('A clean merge of the base must be gated before it is decided.');
   // The branch moved after the gate: decideHeadPin re-gates it, or asks a human.
   if (gatedHead && head !== gatedHead) return decideHeadPin({ pinned: gatedHead, local: head, keepsPinned }, job, cfg);
@@ -1872,8 +1971,7 @@ export function renderCheck({ cmd, pass, code, ms, out }) {
   const head = `- ${pass ? 'PASS' : 'FAIL'} \`${clean(cmd)}\` (${formatDuration(ms)}). Exit code ${code}.`;
   const s = summarizeTestOutput(out);
   if (!s) return `${head} Test counts unavailable: the output has no node --test summary.`;
-  const extra = OPTIONAL_COUNTS.filter((k) => s[k] > 0).map((k) => `, ${s[k]} ${k}`).join('');
-  const line = `${head} Tests: ${s.tests} run, ${s.pass} passed, ${s.fail} failed${extra}.`;
+  const line = `${head} Tests: ${s.tests} run, ${s.pass} passed, ${s.fail} failed${optionalCounts(s)}.`;
   if (s.failing === null) return `${line} The failing test names could not be read${pass ? '.' : '; see the output below.'}`;
   if (!s.failing.length) return fullPassingRun(s) ? line : `${line} The counts do not describe a full passing run.`;
   const shown = s.failing.slice(0, MAX_NAMES).map((n) => {

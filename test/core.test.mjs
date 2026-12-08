@@ -51,6 +51,7 @@ import {
   decideHeadPin,
   decideHostMerge,
   decidePanel,
+  decideReplacement,
   decideReroute,
   decideReviewRanges,
   editLesson,
@@ -113,6 +114,7 @@ import {
   scanSecrets,
   selectLessons,
   sharedPaths,
+  skippedCheckRows,
   sliceAfterMark,
   slopFinding,
   slugify,
@@ -774,6 +776,186 @@ test('jobRules: the Boundary probes rows S5 and S6, and combineRuleSets: S8 (#32
     ['main_set any, job_set any', { main: set(), job: set() }, []], ['S8 missing', { main: set() }, []], ['S8 twice', { main: set({ scanBlocking: true }), job: set() }, ['main']], ['S8 stray', { main: set(), job: set({ error: 'checks[0]' }) }, ['job']],
     ['main_set fail', { main: set({ checksPass: false }), job: set() }, ['main']], ['job_set fail', { main: set(), job: set({ checksPass: false }) }, ['job']], ['main_set error', { main: set({ error: 'x' }), job: set() }, ['main']], ['main_set fail both', { main: set({ checksPass: false }), job: set({ scanBlocking: true }) }, ['main', 'job']],
   ]) assert.deepEqual(combineRuleSets(sets), { pass: !failed.length, failed }, probe);
+});
+
+// The Boundary probes of job 226: which branch check jobRules marks as a replacement, then decideReplacement's rule.
+const SWAP_MAIN = [{ name: 'test', cmd: 'node --test test/' }];
+const SWAP_BRANCH = { checks: [{ name: 'test', cmd: 'npm test' }] };
+const SWAP_LINES = ['ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0', 'ℹ cancelled 0', 'ℹ skipped 0'];
+const swapOut = (...lines) => lines.join('\n');
+const swapped = (cmd, name = 'test') => ({ checks: [{ name, cmd }] });
+
+test('decideReplacement and jobRules replaces: the Boundary probes rows of job 226 hold', () => {
+  const ESC = String.fromCharCode(27);
+  const [NBSP, BOM, CYRILLIC_IE] = [0xa0, 0xfeff, 0x435].map((n) => String.fromCharCode(n));
+  const MAX = '9007199254740991';
+  const proven = 'replaced-proven';
+  const unproven = 'replacement-unproven';
+  const failed = 'replaced-failed';
+  // Each row: [probe, { main, branch, out, result, direct }, marked branch cmd or null, rule or null].
+  const rows = [
+    ['main_name any, main_cmd any, job_name any, job_cmd any', {}, 'npm test', proven],
+    ['S1 missing', { main: [] }, null, null],
+    ['S1 twice', { main: [...SWAP_MAIN, { name: 'test', cmd: 'node --test other/' }] }, null, null],
+    ['S1 stray', { main: [{ name: 'test', cmd: 'node --test test/', timeout: 5 }] }, 'npm test', proven],
+    ['main_name not a string', { main: [{ name: ['test'], cmd: 'node --test test/' }] }, null, null],
+    ['main_name null entry', { main: [null, ...SWAP_MAIN] }, 'npm test', proven],
+    ['main_name prototype key on both sides', { main: [{ name: '__proto__', cmd: 'x' }], branch: JSON.parse('{"checks":[{"name":"__proto__","cmd":"npm test"}]}') }, 'npm test', proven],
+    ['main_cmd detected', { main: [{ name: 'test', cmd: 'npm run test' }], branch: swapped('node --test test/') }, 'node --test test/', proven],
+    ['main_cmd unreadable with a failed result', { direct: { main: null, job: { name: 'test', cmd: 'npm test' }, result: { pass: false, code: 1 } } }, null, unproven],
+    ['S2 missing', { branch: {} }, null, null],
+    ['S2 twice', { branch: { checks: [{ name: 'test', cmd: 'npm test' }, { name: 'test', cmd: 'npm run test:all' }] } }, null, null],
+    ['S2 stray', { branch: { checks: [{ name: 'test', cmd: 'npm test', replaces: 'test' }] } }, null, null],
+    ['job_cmd same as main', { branch: swapped('node --test test/') }, null, null],
+    ['job_cmd keeps main\'s command too', { branch: { checks: [{ name: 'test', cmd: 'npm test' }, { name: 'other', cmd: 'node --test test/' }] } }, null, null],
+    ['job_cmd prints nothing', { branch: swapped('node -e 0'), out: '' }, 'node -e 0', unproven],
+    ['job_cmd fails', { result: { pass: false, code: 1, out: '' } }, 'npm test', failed],
+    ['job_cmd fails at the largest exit code', { result: { pass: false, code: 4294967295 } }, 'npm test', failed],
+    ['job_cmd fails with a zero code', { result: { pass: false, code: 0 } }, 'npm test', failed],
+    ['job_cmd not a string with a failed result', { direct: { main: SWAP_MAIN[0], job: { name: 'test', cmd: 1 }, result: { pass: false, code: 1 } } }, null, unproven],
+    ['job_cmd result unreadable', { result: { pass: 'yes', code: 0, out: swapOut(...SWAP_LINES) } }, 'npm test', unproven],
+    ['job_cmd result missing', { result: null }, 'npm test', unproven],
+    ['job_cmd out not a string', { result: { pass: true, code: 0, out: 42 } }, 'npm test', unproven],
+    ['job_cmd narrowed suite', { branch: swapped('node --test test/one.test.mjs'), out: swapOut('ℹ tests 1', 'ℹ pass 1', 'ℹ fail 0') }, 'node --test test/one.test.mjs', proven],
+    ['job_name same as main_name', {}, 'npm test', proven],
+    ['job_name differs by one letter', { branch: swapped('npm test', 'tests') }, null, null],
+    ['job_name differs by case', { branch: swapped('npm test', 'Test') }, null, null],
+    ['job_name look-alike letter', { branch: swapped('npm test', `t${CYRILLIC_IE}st`) }, null, null],
+    ['job_name trailing space', { branch: swapped('npm test', 'test ') }, null, null],
+  ];
+  const summary = (probe, lines, rule) => [probe, { out: Array.isArray(lines) ? swapOut(...lines) : lines }, 'npm test', rule];
+  rows.push(
+    summary('S3 missing', ['ℹ pass 3', 'ℹ fail 0'], unproven),
+    summary('S3 twice', ['ℹ tests 3', 'ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0'], unproven),
+    summary('S3 stray', ['ℹ tests 3 total', 'ℹ pass 3', 'ℹ fail 0'], unproven),
+    summary('tests trailing space', ['ℹ tests 3 ', 'ℹ pass 3', 'ℹ fail 0'], unproven),
+    summary('tests no-break space', [`ℹ${NBSP}tests 3`, 'ℹ pass 3', 'ℹ fail 0'], unproven),
+    summary('tests tap', ['# tests 3', '# pass 3', '# fail 0'], proven),
+    summary('tests crlf endings', SWAP_LINES.join('\r\n'), proven),
+    summary('tests lone CR endings', SWAP_LINES.join('\r'), unproven),
+    summary('tests ansi colours', SWAP_LINES.map((l) => `${ESC}[34m${l}${ESC}[39m`), proven),
+    summary('tests byte-order mark first', [`${BOM}ℹ tests 3`, 'ℹ pass 3', 'ℹ fail 0'], proven),
+    summary('tests leading zeros', ['ℹ tests 03', 'ℹ pass 3', 'ℹ fail 0'], proven),
+    summary('tests npm banner', ['> x@0.1.0 test', '> node scripts/test.mjs', 'ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0'], proven),
+    summary('tests two complete blocks', ['ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0', 'x', 'ℹ tests 1', 'ℹ pass 1', 'ℹ fail 0'], unproven),
+    summary('tests indented', ['  ℹ tests 3', '  ℹ pass 3', '  ℹ fail 0'], unproven),
+    summary('tests decimal', ['ℹ tests 3.0', 'ℹ pass 3', 'ℹ fail 0'], unproven),
+    summary('tests mixed prefixes', ['ℹ tests 3', '# pass 3', 'ℹ fail 0'], unproven),
+    summary('tests=0', ['ℹ tests 0', 'ℹ pass 0', 'ℹ fail 0'], unproven),
+    summary('tests=max', [`ℹ tests ${MAX}`, `ℹ pass ${MAX}`, 'ℹ fail 0'], proven),
+    summary('tests=max+1', ['ℹ tests 9007199254740992', 'ℹ pass 9007199254740992', 'ℹ fail 0'], unproven),
+    summary('S4 missing', ['ℹ tests 3', 'ℹ fail 0'], unproven),
+    summary('S4 twice', ['ℹ tests 3', 'ℹ pass 3', 'ℹ pass 3', 'ℹ fail 0'], unproven),
+    summary('S4 stray', ['ℹ tests 3', 'ℹ pass 3 ok', 'ℹ fail 0'], unproven),
+    summary('passed with todo', ['ℹ tests 2', 'ℹ pass 1', 'ℹ fail 0', 'ℹ todo 1'], proven),
+    summary('passed=0', ['ℹ tests 1', 'ℹ pass 0', 'ℹ fail 0', 'ℹ skipped 1'], unproven),
+    summary('S5 missing', ['ℹ tests 3', 'ℹ pass 3'], unproven),
+    summary('S5 twice', ['ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0', 'ℹ fail 0'], unproven),
+    summary('S5 stray', ['ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0 ok'], unproven),
+    summary('failed stderr glued to the last line', ['ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0warning: x'], unproven),
+    summary('failed=0', SWAP_LINES, proven),
+    summary('failed=max', ['ℹ tests 3', 'ℹ pass 3', `ℹ fail ${MAX}`], unproven),
+    summary('S6 missing', ['ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0'], proven),
+    summary('S6 twice', ['ℹ tests 3', 'ℹ pass 2', 'ℹ fail 0', 'ℹ skipped 1', 'ℹ skipped 1'], unproven),
+    summary('S6 stray', ['ℹ tests 3', 'ℹ pass 2', 'ℹ fail 0', 'ℹ skipped 1 x'], unproven),
+    summary('skipped=0', ['ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0', 'ℹ skipped 0'], proven),
+    summary('skipped=max', ['ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0', `ℹ skipped ${MAX}`], unproven),
+    summary('S7 missing', ['ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0', 'ℹ skipped 0'], proven),
+    summary('S7 twice', ['ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0', 'ℹ cancelled 0', 'ℹ cancelled 0'], unproven),
+    summary('S7 stray', ['ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0', 'ℹ cancelled 1 x'], proven),
+    summary('cancelled=max', ['ℹ tests 3', 'ℹ pass 3', 'ℹ fail 0', `ℹ cancelled ${MAX}`], unproven),
+    summary('R1 edge', ['ℹ tests 3', 'ℹ pass 2', 'ℹ fail 0', 'ℹ skipped 1'], proven),
+    summary('R1 past', ['ℹ tests 3', 'ℹ pass 2', 'ℹ fail 0', 'ℹ skipped 0'], unproven),
+  );
+  for (const [probe, row, marked, rule] of rows) {
+    if (row.direct) {
+      assert.equal(decideReplacement(row.direct).rule, rule, probe);
+      continue;
+    }
+    const checks = jobRules(cfg, row.branch ?? SWAP_BRANCH, row.main ?? SWAP_MAIN).checks.filter((c) => Object.hasOwn(c, 'replaces'));
+    assert.deepEqual(checks.map((c) => c.cmd), marked ? [marked] : [], `${probe}: marked`);
+    if (!marked) continue;
+    const result = Object.hasOwn(row, 'result') ? row.result : { pass: true, code: 0, out: row.out ?? swapOut(...SWAP_LINES) };
+    assert.equal(decideReplacement({ main: checks[0].replaces, job: checks[0], result }).rule, rule, probe);
+  }
+});
+
+test('jobRules marks only a replacement, with main\'s name and cmd only (AC1)', () => {
+  const [rep] = jobRules(cfg, SWAP_BRANCH, [{ name: 'test', cmd: 'node --test test/', timeout: 5 }]).checks;
+  assert.deepEqual(rep, { name: 'test', cmd: 'npm test', replaces: { name: 'test', cmd: 'node --test test/' } });
+  const added = jobRules(cfg, { checks: [{ name: 'own', cmd: 'node -e 0' }, { name: 'test', cmd: 'npm test' }] }, [...SWAP_MAIN, 'x']).checks;
+  assert.deepEqual(added.map((c) => Object.hasOwn(c, 'replaces')), [false, true]);
+  assert.deepEqual(jobRules(cfg, SWAP_BRANCH, 'nope').checks, [{ name: 'test', cmd: 'npm test' }], 'main checks not a list');
+  assert.deepEqual(jobRules(cfg, { checks: SWAP_BRANCH.checks, slop: { mode: 'off' } }, SWAP_MAIN).checks, [], 'an error marks nothing');
+  assert.deepEqual(jobRules(cfg, { checks: [...SWAP_BRANCH.checks, ...SWAP_BRANCH.checks] }, SWAP_MAIN).checks, [{ name: 'test', cmd: 'npm test' }], 'deduped as today, and not a replacement');
+});
+
+test('decideReplacement never throws, and writes the exact reason and line (AC2, AC3)', () => {
+  const main = SWAP_MAIN[0];
+  const job = SWAP_BRANCH.checks[0];
+  for (const input of [null, undefined, [null], {}, 'x', { main, job, result: null }, { main, job, result: { pass: 1 } }, { main, job, result: { pass: true, out: 7 } }]) {
+    assert.equal(decideReplacement(input).rule, 'replacement-unproven', JSON.stringify(input));
+    assert.equal(decideReplacement(input).skip, false);
+  }
+  assert.equal(decideReplacement({ main: null, job, result: { pass: false, code: 1 } }).rule, 'replacement-unproven');
+  assert.equal(decideReplacement({ main, job: { name: 'test', cmd: 1 }, result: { pass: false, code: 1 } }).rule, 'replacement-unproven');
+  const edge = decideReplacement({ main, job, result: { pass: true, code: 0, out: swapOut('ℹ tests 3', 'ℹ pass 2', 'ℹ fail 0', 'ℹ skipped 1') } });
+  const provenReason = "this job's config replaced it with `npm test`, which passed a full node --test run (3 run, 2 passed, 1 skipped), so main's check did not run.";
+  assert.deepEqual(edge, { skip: true, rule: 'replaced-proven', reason: provenReason, line: `- SKIPPED \`node --test test/\` (main's check "test"): ${provenReason}` });
+  const todo = decideReplacement({ main, job, result: { pass: true, code: 0, out: swapOut('ℹ tests 2', 'ℹ pass 1', 'ℹ fail 0', 'ℹ todo 1') } });
+  assert.match(todo.reason, /\(2 run, 1 passed, 1 todo\)/);
+  const fail = decideReplacement({ main, job: { name: 'test', cmd: 'npm\ntest' }, result: { pass: false, code: 3 } });
+  assert.equal(fail.reason, "this job's config replaced it with `npm test`, which failed with exit code 3; the gate fails on that, so main's check did not run.");
+  assert.match(decideReplacement({ main, job, result: { pass: false, code: 1.5 } }).reason, /with exit code \?;/);
+  assert.equal(decideReplacement({ main: null, job, result: { pass: true, code: 0, out: '' } }).line,
+    "- RAN BOTH `?` (main's check \"?\"): this job's config replaced it with `npm test`, which did not show a full passing node --test run, so main's check ran too.");
+});
+
+test('decideApproval: every skipped check sends the job to a human, with the test count (AC10)', () => {
+  const skip = (over = {}) => ({ name: 'test', cmd: 'node --test test/', set: 'main', rule: 'replaced-proven', replacedBy: 'npm test', ...over });
+  const ran = (tests) => ({ name: 'test', cmd: 'npm test', set: 'job', pass: true, code: 0, ms: 1, tests });
+  const job = (lastGate) => ({ id: 'j1', risk: 'low', lastGate: { none: false, ...lastGate } });
+  const reasons = (lastGate) => decideApproval({ job: job(lastGate), recommendation: 'merge', files: ['src/a.js'] }, noAudit).reasons;
+  const says = (cmd, by, n) => `The gate skipped main's check \`${cmd}\`: this job's config replaced it with \`${by}\`, which ran ${n}`;
+  assert.deepEqual(reasons({ checks: [ran({ tests: 365 })], skipped: [skip()] }), [says('node --test test/', 'npm test', '365 tests')]);
+  assert.deepEqual(decideApproval({ job: job({ checks: [], skipped: [] }), recommendation: 'merge', files: ['src/a.js'] }, noAudit), { merge: true, reasons: [] });
+  assert.equal(decideApproval({ job: job({ checks: [ran({ tests: 3 })], skipped: [skip()] }), recommendation: 'merge', files: ['src/a.js'] }, noAudit).merge, false);
+  assert.deepEqual(reasons({ checks: [ran({ tests: 1 })], skipped: [skip()] }), [says('node --test test/', 'npm test', '1 test')]);
+  assert.deepEqual(reasons({ checks: [ran(null)], skipped: [skip()] }), [says('node --test test/', 'npm test', '? tests')]);
+  assert.deepEqual(reasons({ checks: [], skipped: [skip()] }), [says('node --test test/', 'npm test', '? tests')]);
+  assert.deepEqual(reasons({ checks: 'x', skipped: [skip()] }), [says('node --test test/', 'npm test', '? tests')]);
+  assert.deepEqual(reasons({ checks: [{ ...ran({ tests: 9 }), set: 'main' }], skipped: [skip()] }), [says('node --test test/', 'npm test', '? tests')], 'only a job-set check counts');
+  assert.deepEqual(reasons({ checks: [ran({ tests: 365 })], skipped: [skip({ cmd: 'node --test\ntest/' })] }), [says('node --test test/', 'npm test', '365 tests')]);
+  for (const bad of [null, 'x']) assert.deepEqual(reasons({ checks: [ran({ tests: 365 })], skipped: [bad] }), [says('?', '?', '? tests')]);
+  assert.deepEqual(reasons({ checks: [null, ran({ tests: 365 })], skipped: [skip()] }), [says('node --test test/', 'npm test', '365 tests')]);
+  for (const bad of [null, {}, 'x']) assert.deepEqual(reasons({ checks: [], skipped: bad }), ["The gate's record of skipped checks cannot be read, so a skipped check may be hidden"]);
+  assert.deepEqual(reasons({ checks: [] }), [], 'an old record with no skipped list');
+  assert.deepEqual(decideApproval({ job: { id: 'j1', risk: 'low' }, recommendation: 'merge', files: [] }, noAudit).reasons, ['The gate ran no checks, so nothing verified this build']);
+});
+
+test('base check: a clean re-run that skips a check the approved record did not goes to a human (AC11)', () => {
+  const skip = (cmd) => ({ name: 'test', cmd, set: 'main', rule: 'replaced-proven', replacedBy: 'npm test' });
+  const green = (skipped) => facts({ head: H, merge: 'clean', checks: 'pass', ...(skipped !== undefined && { skipped }) });
+  const job = (skipped) => ({ round: 1, lastGate: { skipped } });
+  const human = (cmds) => ({ next: 'human', rule: 'base-new-skip', reason: `The base branch moved, and the gate on the merged head skipped main's check \`${cmds}\`, which the approved record did not skip, so a human must approve the merge.` });
+  const merge = { next: 'merge', recheck: true, reviewAgain: false };
+  assert.deepEqual(decideBaseCheck(green([skip('node --test test/')]), job([]), cfg), human('node --test test/'));
+  assert.deepEqual(decideBaseCheck(green([skip('node --test test/')]), job([skip('node --test test/')]), cfg), merge);
+  assert.deepEqual(decideBaseCheck(green(), { round: 1, lastGate: {} }, cfg), merge, 'an old record');
+  assert.deepEqual(decideBaseCheck(green([]), job(undefined), cfg), merge);
+  const unreadable = 'The base branch moved, and the gate\'s record of skipped checks on the merged head cannot be read, so a human must approve the merge.';
+  for (const bad of [null, {}, 'x']) assert.deepEqual(decideBaseCheck(green(bad), job([]), cfg), { next: 'human', rule: 'base-new-skip', reason: unreadable });
+  assert.deepEqual(decideBaseCheck(green([null]), job([]), cfg), human('?'));
+  assert.deepEqual(decideBaseCheck(green([{ ...skip('x'), cmd: 1 }]), job([{ ...skip('x'), cmd: 1 }]), cfg), human('?'));
+  assert.deepEqual(decideBaseCheck(green([skip('node --test\ntest/'), skip('a')]), job([skip('a')]), cfg), human('node --test test/'));
+  assert.deepEqual(decideBaseCheck(green([skip('a'), skip('b')]), job([]), cfg), human('a`, `b'));
+  assert.deepEqual(decideBaseCheck(green([skip('a')]), job([null]), cfg), human('a'));
+  assert.deepEqual(decideBaseCheck(facts({ head: H, merge: 'clean', checks: 'fail', skipped: [skip('a')] }), { round: 2 }, cfg).rule, 'base-checks', 'a failing re-run decides as today');
+});
+
+test('skippedCheckRows: one pull request row per skipped check (AC14)', () => {
+  assert.deepEqual(skippedCheckRows([{ cmd: 'node --test\ntest/', replacedBy: 'npm test' }, null]), ['| `node --test test/` | skipped: replaced by `npm test` | - |', '| `?` | skipped: replaced by `?` | - |']);
+  for (const bad of [undefined, null, {}, 'x']) assert.deepEqual(skippedCheckRows(bad), []);
 });
 
 test('gate base: merge a moved base only into a clean branch with work on it, and send a conflict back', () => {
@@ -4263,6 +4445,12 @@ const REQUIRED_ANCHORS = [
   'hunkInside',
   'parseBoundaryProbes',
   'fullPassingRun',
+  'decideReplacement',
+  'summarizeTestOutput',
+  'summaryBlock',
+  'SUMMARY_LINE',
+  'OPTIONAL_COUNTS',
+  'normalise',
   'hashFraction',
   'autoAnswerCount',
   'path:factory.config.json',
