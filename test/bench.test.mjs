@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  BENCH_HEADLINE,
   DEFAULT_CONFIG,
   mergeConfig,
   parseDiff,
@@ -61,6 +62,12 @@ test('each gate-base case the gate cannot resolve itself goes back to the builde
   const fired = (id) => evaluate(cases.find((c) => c.id === `stale-base/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
   for (const id of ['gate-conflict-in-code', 'gate-conflict-mixed-file', 'gate-conflict-other-module', 'gate-conflict-name-removed', 'gate-conflict-modify-delete']) assert.deepEqual(fired(id), ['gate-base:block:gate-base-conflict'], id);
   for (const id of ['clean-gate-resolves-import-list', 'clean-gate-resolves-one-line-import']) assert.deepEqual(fired(id), [], id);
+});
+
+test('the headline the bench renders is the one line of the scorecard BENCH_HEADLINE matches, so the gate can regenerate README (#193)', () => {
+  const lines = run.markdown.split('\n').filter((l) => BENCH_HEADLINE.test(l));
+  assert.equal(lines.length, 1);
+  assert.deepEqual(staleProblems({ markdown: run.markdown, json: run.json, readme: lines[0] }, run), []);
 });
 
 test('each unprobed-rule case fires only its intended rules, and the clean twins fire nothing', () => {
