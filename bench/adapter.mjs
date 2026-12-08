@@ -15,12 +15,14 @@ import {
   decideGateBase,
   decideGateFailure,
   decideHeadPin,
+  decideReplacement,
   decidePanel,
   decideReroute,
   decideReviewRanges,
   failureSignature,
   grillFormatProblems,
   isFlag,
+  jobRules,
   mergeConfig,
   missingBoundaryProbes,
   missingIoTrace,
@@ -32,6 +34,7 @@ import {
   route,
   scanDiff,
   scanSecrets,
+  summarizeTestOutput,
   validatePrDescription,
 } from '../factory/lib/core.mjs';
 
@@ -41,7 +44,24 @@ const UNSUPPORTED = [];
 export const ROLES = LESSON_AGENTS.filter((a) => a !== 'all');
 
 const approvalRule = (reason) => (reason.startsWith('Touches protected paths') ? 'protected-path' : reason.startsWith('Risk is') ? 'risk'
-  : reason.startsWith('The gate ran no checks') ? 'unverified-gate' : reason.startsWith('Changes the product charter') ? 'charter' : 'approval-other');
+  : reason.startsWith('The gate ran no checks') ? 'unverified-gate' : reason.startsWith('Changes the product charter') ? 'charter'
+  : reason.startsWith('The gate skipped') || reason.startsWith("The gate's record of skipped") ? 'skipped-check' : 'approval-other');
+
+/**
+ * The gate record of a fixture whose branch config changes main's checks: `checkSwap: { main, branch, results }`,
+ * where results maps a cmd to its `{ pass, code, out }`. The skip entries come from the real jobRules and decideReplacement.
+ */
+function swapGate({ main, branch, results }, cfg) {
+  const skipped = [];
+  const checks = [];
+  for (const rep of jobRules(cfg, branch, main).checks.filter((c) => c.replaces)) {
+    const result = Object.hasOwn(results, rep.cmd) ? results[rep.cmd] : null;
+    const d = decideReplacement({ main: rep.replaces, job: rep, result });
+    checks.push({ name: rep.name, cmd: rep.cmd, set: 'job', pass: result?.pass === true, tests: summarizeTestOutput(result?.out) });
+    if (d.skip) skipped.push({ name: rep.replaces.name, cmd: rep.replaces.cmd, set: 'main', rule: d.rule, replacedBy: rep.cmd });
+  }
+  return { none: false, checks, skipped };
+}
 
 /** Every signal the factory gives for one fixture: `{ probe, outcome, rule }`. A probe that throws is reported, not thrown. */
 export function evaluate(fixture, cfg = BENCH_CONFIG) {
@@ -66,7 +86,7 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     for (const r of fixture.reviews ?? []) evidence.push(...checkReview(r.text, r.verdict));
     for (const p of evidence) signals.push({ probe: 'evidence', outcome: 'block', rule: p.rule });
     // A fixture without a gate record is about something else, so its gate counts as one that ran checks.
-    const job = { id: 'bench', title: 'bench', ...fixture.job, lastGate: fixture.gate ?? { none: false, checks: [] }, plan: { autoMerge: true } };
+    const job = { id: 'bench', title: 'bench', ...fixture.job, lastGate: fixture.checkSwap ? swapGate(fixture.checkSwap, cfg) : fixture.gate ?? { none: false, checks: [] }, plan: { autoMerge: true } };
     // The spec check's write-time refusal: every grill fixture is a REVISE file, so each format problem blocks it.
     if (fixture.grill !== undefined) signals.push(...grillFormatProblems(parseGrill(fixture.grill)).map(() => ({ probe: 'grill', outcome: 'block', rule: 'grill-format' })));
     // The spec check's auto-answer: each reason the factory would not accept the recommendations itself.
