@@ -48,6 +48,10 @@ function buildTemplate(config) {
     g('config', 'user.name', 'Factory Test');
     g('config', 'commit.gpgsign', 'false');
     g('config', 'core.autocrlf', 'false');
+    // A commit otherwise starts a detached `git maintenance run --auto`, which can still be writing objects/maintenance.lock
+    // while cpSync reads the template, or while a test's cleanup removes its copy. Every copy inherits this config.
+    g('config', 'maintenance.auto', 'false');
+    g('config', 'gc.auto', '0');
     writeFileSync(join(root, 'README.md'), '# demo\n');
     writeFileSync(join(root, '.gitignore'), 'factory/jobs/\n.factory/\n');
     mkdirSync(join(root, 'factory'), { recursive: true });
@@ -117,6 +121,7 @@ if (shard === 0) nodeTest('test harness: the job test shards are complete and ea
       assert.ok(!r1.root.startsWith(template) && !r2.root.startsWith(template), 'a repository is never inside its template');
     }
     assert.equal(r2.g('status', '--porcelain'), '', 'a fresh copy has a clean status');
+    assert.equal(r2.g('config', 'maintenance.auto').trim(), 'false', 'a commit in a template or a copy starts no background maintenance');
     const start = r2.g('rev-parse', 'main').trim();
     r1.g('commit', '--allow-empty', '-q', '-m', 'x');
     assert.notEqual(r1.g('rev-parse', 'main').trim(), start);
@@ -1200,7 +1205,8 @@ test('stall: the signature reads the full check output, not the tail in the gate
   } finally { r.cleanup(); }
 });
 
-const PRINT_300 = 'for (let i = 1; i <= 300; i++) console.log(`line ${i}`);\nprocess.exit(1);\n';
+// exitCode, not process.exit(): on Linux and macOS stdout to a pipe is asynchronous, and exit() drops what is still queued.
+const PRINT_300 = 'for (let i = 1; i <= 300; i++) console.log(`line ${i}`);\nprocess.exitCode = 1;\n';
 
 test('gate: a failed check shows its head and tail with a count, and its full output is in a log the gate file names', () => {
   const r = makeRepo({ checks: [{ name: 'check', cmd: 'node out.js' }] });
