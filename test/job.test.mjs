@@ -5,7 +5,7 @@
 import nodeTest, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1010,6 +1010,154 @@ test("job's own rules: the branch config's checks and slop run on top of main's,
   } finally { r.cleanup(); }
 });
 
+// A replacement that prints a node --test summary itself: a nested `node --test` prints nothing under the test runner.
+const SUMMARY_JS = (code = 0) => `console.log(['ℹ tests 1', 'ℹ pass 1', 'ℹ fail 0'].join('\\n'));\nprocess.exit(${code});\n`;
+const SWAP_CONFIG = (cmd, name = 'check') => JSON.stringify({ checks: [{ name, cmd }] });
+// The lines of a gate file section, from its heading to the next heading.
+const sectionLines = (text, heading) => {
+  const lines = text.split('\n');
+  const start = lines.indexOf(heading);
+  if (start === -1) return null;
+  const end = lines.findIndex((l, i) => i > start && l.startsWith('#'));
+  return lines.slice(start + 1, end === -1 ? undefined : end).filter(Boolean);
+};
+const SKIPPED_CHECK = "- SKIPPED `node check.js` (main's check \"check\"): this job's config replaced it with `node summary.js`, which";
+
+test("check swap: a failing replacement fails the gate, and a proven one stands in for main's check (#226, AC4, AC5, AC14)", () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Swap');
+    specDone(r, id);
+    r.commit(id, 'BROKEN', 'x\n');
+    r.commit(id, 'summary.js', SUMMARY_JS(3));
+    r.commit(id, 'factory/factory.config.json', SWAP_CONFIG('node summary.js'));
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    let gate = jobText(r, id, 'gate-1.md');
+    assert.match(gate, /- The job's own rules \(factory\/factory\.config\.json on the branch\) fail where main's pass: check `node summary\.js` failed with exit code 3\./);
+    assert.deepEqual(r.state(id).lastGate.checks.map((c) => c.cmd), ['node summary.js'], "main's check did not run");
+    assert.equal(r.state(id).lastGate.skipped[0].rule, 'replaced-failed');
+    assert.ok(existsSync(join(r.root, 'factory', 'jobs', id, 'gate-1-job-check.log')));
+    const output = gate.indexOf('### Output of `node summary.js`');
+    assert.ok(gate.indexOf('\n## Checks\n') < output && output < gate.indexOf("## Checks replaced by this job's config"), 'the output follows the check it belongs to');
+    assert.deepEqual(sectionLines(gate, "## Checks replaced by this job's config"), [`${SKIPPED_CHECK} failed with exit code 3; the gate fails on that, so main's check did not run.`]);
+
+    r.commit(id, 'summary.js', SUMMARY_JS(0));
+    r.jobFile(id, 'build-1.md', `${BUILD_NOTE}\n${PROBES_BEYOND}`); // the diff still touches factory/
+    assert.match(r.job('gate', id).out, /Gate PASSED/, "main's node check.js would have failed on BROKEN");
+    const last = r.state(id).lastGate;
+    assert.deepEqual(last.checks.map(({ cmd, set, pass }) => ({ cmd, set, pass })), [{ cmd: 'node summary.js', set: 'job', pass: true }]);
+    assert.deepEqual(last.skipped, [{ name: 'check', cmd: 'node check.js', set: 'main', rule: 'replaced-proven', replacedBy: 'node summary.js' }]);
+    assert.equal(last.none, false);
+    gate = jobText(r, id, 'gate-1.md');
+    const listed = sectionLines(gate, '## Checks');
+    assert.equal(listed.length, 1);
+    assert.ok(listed[0].startsWith('- PASS `node summary.js` ') && listed[0].endsWith('Tests: 1 run, 1 passed, 0 failed.'), listed[0]);
+    assert.deepEqual(sectionLines(gate, "## Checks replaced by this job's config"), [`${SKIPPED_CHECK} passed a full node --test run (1 run, 1 passed), so main's check did not run.`]);
+    assert.ok(!gate.includes("## Checks (this job's config)"));
+    assert.ok(!gate.includes('no checks are configured'));
+    const preview = r.job('pr-preview', id).out;
+    assert.ok(preview.includes("| `node summary.js` (this job's config) | passed |"), preview);
+    assert.ok(preview.includes('| `node check.js` | skipped: replaced by `node summary.js` | - |'), preview);
+  } finally { r.cleanup(); }
+});
+
+test("check swap: a replacement that proves nothing runs main's check too, and an added check runs on top (#226, AC6, AC7)", () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Swap to nothing');
+    specDone(r, id);
+    r.commit(id, 'BROKEN', 'x\n');
+    r.commit(id, 'factory/factory.config.json', SWAP_CONFIG('node -e 0'));
+    const out = r.job('gate', id).out;
+    assert.match(out, /Gate FAILED/);
+    let last = r.state(id).lastGate;
+    assert.deepEqual(last.skipped, []);
+    assert.deepEqual(last.checks.map((c) => [c.cmd, c.set]), [['node check.js', 'main'], ['node -e 0', 'job']]);
+    let gate = jobText(r, id, 'gate-1.md');
+    assert.ok(gate.includes('- Check `node check.js` failed with exit code 1.'));
+    assert.deepEqual(sectionLines(gate, "## Checks replaced by this job's config"), ["- RAN BOTH `node check.js` (main's check \"check\"): this job's config replaced it with `node -e 0`, which did not show a full passing node --test run, so main's check ran too."]);
+    assert.match(sectionLines(gate, "## Checks (this job's config)")[0], /^- PASS `node -e 0` /);
+
+    rmSync(join(r.state(id).worktree, 'BROKEN'));
+    r.commit(id, 'factory/factory.config.json', SWAP_CONFIG('node -e 0', 'own'));
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    last = r.state(id).lastGate;
+    assert.deepEqual([last.checks.map((c) => c.set), last.skipped], [['main', 'job'], []]);
+    gate = jobText(r, id, 'gate-1.md');
+    assert.ok(!gate.includes("## Checks replaced by this job's config"));
+  } finally { r.cleanup(); }
+});
+
+test("check swap: a replacement runs after main's checks listed before the one it replaces (#226, AC19)", () => {
+  const r = makeRepo({ checks: [{ name: 'build', cmd: 'node build.js' }, { name: 'check', cmd: 'node check.js' }] });
+  try {
+    const id = toBuild(r, 'Swap after build');
+    specDone(r, id);
+    r.commit(id, 'build.js', 'require("fs").writeFileSync("made.txt", "x");\n');
+    r.commit(id, '.gitignore', 'factory/jobs/\n.factory/\nmade.txt\n');
+    r.commit(id, 'summary.js', `if (!require('fs').existsSync('made.txt')) process.exit(1);\n${SUMMARY_JS(0)}`);
+    r.commit(id, 'factory/factory.config.json', SWAP_CONFIG('node summary.js'));
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    const last = r.state(id).lastGate;
+    assert.deepEqual(last.checks.map((c) => [c.cmd, c.set]), [['node build.js', 'main'], ['node summary.js', 'job']]);
+    assert.equal(last.skipped[0].rule, 'replaced-proven');
+  } finally { r.cleanup(); }
+});
+
+// Prints s.txt when main has it: the branch's replacement proves nothing until the base moves.
+const R_JS = "const fs = require('fs');\nif (fs.existsSync('s.txt')) process.stdout.write(fs.readFileSync('s.txt', 'utf8'));\n";
+const S_TXT = 'ℹ tests 1\nℹ pass 1\nℹ fail 0\n';
+const NEW_SKIP = "The base branch moved, and the gate on the merged head skipped main's check `node check.js`, which the approved record did not skip, so a human must approve the merge.";
+// A job whose gate skipped nothing, reviewed, and escalated at approve because its diff touches factory/.
+function toNewSkip(r, title) {
+  const id = toBuild(r, title);
+  specDone(r, id);
+  r.commit(id, 'r.js', R_JS);
+  r.commit(id, 'factory/factory.config.json', SWAP_CONFIG('node r.js'));
+  assert.match(r.job('gate', id).out, /Gate PASSED/);
+  assert.deepEqual(r.state(id).lastGate.skipped, []);
+  passAllReviews(r, id);
+  assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Escalated to a human/);
+  onMain(r, 's.txt', S_TXT);
+  return id;
+}
+
+test('check swap: a base check whose re-run skips a new check goes to a human, who then merges that record (#226, AC12)', () => {
+  const r = makeRepo();
+  try {
+    const id = toNewSkip(r, 'Swap at base');
+    r.job('approve-human', id);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage], ['needs-human', 'approval', 'approve']);
+    assert.equal(s.blockedReason, `${NEW_SKIP} See base-1.md.`);
+    assert.equal(s.lastGate.rechecked, true);
+    assert.equal(s.lastGate.skipped[0].cmd, 'node check.js');
+    assert.ok(jobText(r, id, 'base-1.md').includes('- SKIPPED `node check.js`'));
+    assert.equal(existsSync(join(r.root, 'r.js')), false, 'nothing merged into main');
+    assert.match(r.job('approve-human', id).out, /Merged \(human\)/);
+  } finally { r.cleanup(); }
+});
+
+test('check swap: a failed push on a new base skip keeps the skip reason (#226, AC13)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  try {
+    // The last verdict pushed the branch and opened the pull request; only then does the origin start refusing pushes.
+    const id = toNewSkip(r, 7);
+    r.g('push', '-q', 'origin', 'main');
+    const hooks = join(h.origin, 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(join(hooks, 'pre-receive'), '#!/bin/sh\nexit 1\n');
+    chmodSync(join(hooks, 'pre-receive'), 0o755);
+    execFileSync('git', ['config', 'core.hooksPath', hooks], { cwd: h.origin });
+    r.job('approve-human', id);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage], ['needs-human', 'approval', 'approve']);
+    assert.ok(s.blockedReason.startsWith(`${NEW_SKIP} See base-1.md. The pull request could not be updated: git push failed:`), s.blockedReason);
+    assert.equal(s.lastGate.skipped[0].cmd, 'node check.js');
+  } finally { r.cleanup(); }
+});
+
 test('pin: a branch reset to a commit without the reviewed head is not merged, and waits for a person (#30)', () => {
   const r = makeRepo();
   try {
@@ -1185,6 +1333,7 @@ test('stall: two different failures in a row go back to the builder, and a missi
     r.job('gate', other);
     r.job('gate', other);
     const t = r.state(other);
+    assert.deepEqual([t.lastGate.none, t.lastGate.skipped], [false, []], 'the checks never ran');
     assert.equal(t.stage, 'needs-human');
     assert.equal(t.blockedReason, 'The gate failed the same way twice in a row, so the build is not converging: pr: pr.md is missing. See gate-1.md.');
     assert.ok(!t.blockedReason.includes(join(r.root, 'factory', 'jobs', other)));
@@ -1577,6 +1726,7 @@ test('a gate that ran no checks passes, but the job never auto-merges', () => {
   try {
     const id = toApprove(r, 'Unchecked', 'a.txt', 'a\n');
     assert.equal(r.state(id).lastGate.none, true);
+    assert.deepEqual(r.state(id).lastGate.skipped, []);
     assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Escalated to a human/);
     assert.match(r.state(id).blockedReason, /The gate ran no checks, so nothing verified this build/);
   } finally { r.cleanup(); }

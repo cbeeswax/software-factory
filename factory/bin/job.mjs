@@ -45,6 +45,7 @@ import {
   decideHeadPin,
   decideHostMerge,
   decidePanel,
+  decideReplacement,
   decideReroute,
   decideReviewRanges,
   editLesson,
@@ -89,6 +90,7 @@ import {
   roundReviewers,
   sampled,
   scanDiff,
+  skippedCheckRows,
   sliceAfterMark,
   slugify,
   stageDurations,
@@ -729,7 +731,8 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
   if (scan.blocking) problems.push('The slop and secrets scan found blocking problems (listed below). Fix the cause; do not suppress checks, skip tests, or commit credentials.');
   // The job's own rules: `checks` and `slop` from the branch's config, on top of main's (jobRules).
   const branch = readConfigAt(wt);
-  const own = jobRules(cfg, branch.cfg, resolveChecks(wt, cfg));
+  const mainChecks = resolveChecks(wt, cfg);
+  const own = jobRules(cfg, branch.cfg, mainChecks);
   const ownError = branch.error || own.error;
   const ownFindings = own.slop ? jobOnlyFindings(scan.findings, scanDiff(diff, nameStatus, { ...cfg, slop: own.slop }, deps).findings) : [];
   sections.push(...renderFindings({ main: scan.findings, job: ownFindings }));
@@ -753,23 +756,49 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
 
   let checks = { results: [], pass: true, none: false };
   let ownChecks = { results: [], pass: true };
+  const skipped = [];
   if (!problems.length) {
-    checks = runChecks(wt, cfg);
+    // Main's checks in main's order; a replacement runs in its main check's place, and main's runs too only when the
+    // replacement proves nothing (decideReplacement). The added checks run last.
+    const run = (set, c) => runChecks(wt, cfg, { set, checks: [c] }).results[0];
+    const ran = new Map(); // each branch check -> its result
+    const decisions = new Map(); // each replacement -> decideReplacement's answer
+    const mainRan = [];
+    const listed = []; // the `## Checks` lines: main's checks that ran, and a skipped check's replacement in its place
+    for (const m of mainChecks) {
+      const rep = own.checks.find((c) => c.replaces && c.replaces.name === m?.name);
+      if (rep) {
+        ran.set(rep, run('job', rep));
+        decisions.set(rep, decideReplacement({ main: m, job: rep, result: ran.get(rep) }));
+        if (decisions.get(rep).skip) {
+          listed.push(ran.get(rep));
+          skipped.push({ name: m.name, cmd: m.cmd, set: 'main', rule: decisions.get(rep).rule, replacedBy: rep.cmd });
+          continue;
+        }
+      }
+      mainRan.push(run('main', m));
+      listed.push(mainRan.at(-1));
+    }
+    for (const c of own.checks) if (!ran.has(c)) ran.set(c, run('job', c));
+    checks = { results: mainRan, pass: mainRan.every((r) => r.pass), none: mainChecks.length === 0 };
+    ownChecks = { results: own.checks.map((c) => ran.get(c)), pass: own.checks.every((c) => ran.get(c).pass) };
+    // Under `## Checks (this job's config)`: the added checks and the replacements that did not stand in for main's.
+    const ownListed = own.checks.filter((c) => !decisions.get(c)?.skip).map((c) => ran.get(c));
     if (checks.none) sections.push('## Checks\n\nWARNING: no checks are configured and none were detected. Add `checks` to factory/factory.config.json.');
-    else sections.push(`## Checks\n\n${checks.results.map(renderCheck).join('\n')}`);
-    const mainFailed = checks.results.filter((x) => !x.pass);
-    for (const r of mainFailed) problems.push(`Check \`${r.cmd}\` failed with exit code ${r.code}.`);
-    if (own.checks.length) ownChecks = runChecks(wt, cfg, { set: 'job', checks: own.checks });
+    else sections.push(`## Checks\n\n${listed.map(renderCheck).join('\n')}`);
+    for (const r of mainRan.filter((x) => !x.pass)) problems.push(`Check \`${r.cmd}\` failed with exit code ${r.code}.`);
     // Every failed check's full output goes to a log in the job folder before the gate file names it.
-    const failed = [...mainFailed, ...ownChecks.results.filter((x) => !x.pass)];
+    const listedFailed = listed.filter((x) => !x.pass);
+    const failed = [...listedFailed, ...ownListed.filter((x) => !x.pass)];
     const names = checkLogNames(file.replace(/\.md$/, ''), failed);
     const output = failed.map((r, i) => {
       try { writeJobFile(job, names[i], String(r.out ?? '')); }
       catch (e) { throw new Error(`Could not write ${names[i]} in the job folder (${e.code || 'error'}).`); }
       return renderCheckOutput(r, join(dir, names[i]));
     });
-    sections.push(...output.slice(0, mainFailed.length));
-    if (own.checks.length) sections.push(`## Checks (this job's config)\n\n${ownChecks.results.map(renderCheck).join('\n')}`, ...output.slice(mainFailed.length));
+    sections.push(...output.slice(0, listedFailed.length));
+    if (decisions.size) sections.push(`## Checks replaced by this job's config\n\n${own.checks.filter((c) => decisions.has(c)).map((c) => decisions.get(c).line).join('\n')}`);
+    if (ownListed.length) sections.push(`## Checks (this job's config)\n\n${ownListed.map(renderCheck).join('\n')}`, ...output.slice(listedFailed.length));
   }
   const ownScanBlocking = ownFindings.some(isBlocking);
   const sets = combineRuleSets({ main: { scanBlocking: scan.blocking, checksPass: checks.pass }, job: { scanBlocking: ownScanBlocking, checksPass: ownChecks.pass, error: ownError } });
@@ -788,7 +817,7 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
     const { failing, ...counts } = summary;
     return counts;
   };
-  const record = { round: job.round, stats: scan.stats, none: checks.none, checks: [...checks.results, ...ownChecks.results].map((r) => ({ name: r.name, cmd: r.cmd, set: r.set, pass: r.pass, code: r.code, ms: r.ms, tests: testCounts(r.out) })), base: baseSha, head: gated };
+  const record = { round: job.round, stats: scan.stats, none: checks.none, checks: [...checks.results, ...ownChecks.results].map((r) => ({ name: r.name, cmd: r.cmd, set: r.set, pass: r.pass, code: r.code, ms: r.ms, tests: testCounts(r.out) })), skipped, base: baseSha, head: gated };
   // What made the gate fail, for the stall brake: the full check output, and no local path from the gate file.
   const failure = {
     roots: [wt, ROOT, tmpdir()], dirty: dirty ? dirty.split(/\r?\n/) : [], noCommits: !ahead, conflict: mt.code === 1 ? { base: baseSha, files: [] } : null,
@@ -956,7 +985,7 @@ function gateBaseConflict(job, file, target, m, { paths, tried } = {}) {
   const short = target.slice(0, 7);
   const files = conflicted.length ? `: ${conflicted.map((p) => `\`${p}\``).join(', ')}` : ' (git named no conflicted file; see its output below)';
   writeJobFile(job, file, `# Gate, round ${job.round}: FAIL\n\nThe base moved: ${job.baseRef} is at ${short}, which the branch did not contain, and merging it into the branch conflicts. No other check ran.\n\nChecked against ${job.baseRef} at ${short}.\n\n## Must fix\n\n- Merge ${job.baseRef} into the branch and resolve the conflicts${files}. Then commit, so the gate checks the merged result.${tried ? `\n\nThe gate did not resolve it itself: ${tried}.` : ''}\n\n### Output of \`git merge\`\n\n\`\`\`\n${tail(`${m.out}\n${m.err}`.trim())}\n\`\`\``);
-  job.lastGate = { round: job.round, base: target, head: git(['rev-parse', 'HEAD'], wt), stats: { files: 0, added: 0, removed: 0 }, none: false, checks: [], conflict: true };
+  job.lastGate = { round: job.round, base: target, head: git(['rev-parse', 'HEAD'], wt), stats: { files: 0, added: 0, removed: 0 }, none: false, checks: [], skipped: [], conflict: true };
   return gateFailed(job, file, ': the base conflicts', { conflict: { base: target, files: conflicted } });
 }
 
@@ -1142,6 +1171,7 @@ function prBody(job) {
   const ran = gate.checks.length
     ? gate.checks.map((c) => `| \`${c.cmd}\`${c.set === 'job' ? " (this job's config)" : ''} | ${c.pass ? 'passed' : 'FAILED'} | ${formatDuration(c.ms)} |`)
     : ['| (no checks configured) | - | - |'];
+  ran.push(...skippedCheckRows(gate.skipped));
   const fold = (title, body) => (body ? `<details><summary>${title}</summary>\n\n${body.length > 20000 ? `${body.slice(0, 20000)}\n\n(truncated)` : body}\n\n</details>` : '');
   return [
     finishPrDescription(read('pr.md')),
@@ -1349,8 +1379,24 @@ function recheckBase(job, target, facts) {
     gitTry(['merge', '--abort'], wt); // fails harmlessly when git refused to start the merge
     writeJobFile(job, file, `# Base check, round ${job.round}: FAIL\n\n${moved} Merging it into the branch failed.\n\nChecked against ${job.baseRef} at ${target.slice(0, 7)}.\n\n## Must fix\n\n- Merge ${job.baseRef} into the branch and resolve the conflicts, then make the gate pass on the result.\n\n### Output of \`git merge\`\n\n\`\`\`\n${tail(`${m.out}\n${m.err}`.trim())}\n\`\`\``);
   } else run = runGate(job, file, 'Base check', { intro: `${moved} The factory merged it into the branch and ran the whole gate again.\n\n`, base: target });
-  const after = { ...facts, head: git(['rev-parse', 'HEAD'], wt), merge: m.ok ? 'clean' : 'conflict', checks: run && (run.pass ? 'pass' : 'fail') };
+  const after = { ...facts, head: git(['rev-parse', 'HEAD'], wt), merge: m.ok ? 'clean' : 'conflict', checks: run && (run.pass ? 'pass' : 'fail'), skipped: run ? run.record.skipped : undefined };
   return { d: decideBaseCheck(after, job, cfg), run };
+}
+
+/**
+ * The base re-check skipped a check the approved record did not: keep the re-run record, so the next approve-human
+ * merges what the human was shown, update the pull request, and wait for a human. A failed push is added to the
+ * reason, never put in its place.
+ */
+function holdNewSkip(job, d, run, target) {
+  job.lastGate = { ...run.record, rechecked: true };
+  transition(job, job.stage, `base moved: merged ${target.slice(0, 7)} and re-checked`);
+  saveJob(job);
+  let pushed = '';
+  try { openPr(job); } catch (e) { pushed = String(e.message).trim(); }
+  blockJob(job, `${d.reason} See base-${job.round}.md.${pushed ? ` The pull request could not be updated: ${pushed}.` : ''}`, 'approval');
+  job.prevStage = 'approve';
+  return 'The base check skipped a new check: a human must approve the merge.';
 }
 
 /** Merges only what was checked and reviewed: the pinned head, after the base check (see decideBaseCheck) and, with a pull request, the host's own read (see decideHostMerge). A moved head re-gates; a host that will refuse waits. */
@@ -1369,6 +1415,7 @@ function tryMerge(job, by) {
     let d = decideBaseCheck(facts, job, cfg);
     let run = null;
     if (d.next === 'recheck') ({ d, run } = recheckBase(job, target, facts));
+    if (d.rule === 'base-new-skip') return report(job, holdNewSkip(job, d, run, target));
     if (d.next === 'build') {
       const file = `base-${job.round}.md`;
       // Why the next round exists, and the head every reviewer passed: the gate reads both to pick its panel.

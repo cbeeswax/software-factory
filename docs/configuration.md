@@ -52,6 +52,8 @@ Everything is in `factory/factory.config.json`.
 ]
 ```
 
+A job's branch may change `checks` in its own `factory/factory.config.json`. Its checks run on top of main's, with one exception: a branch check replaces one of main's checks when it is the only branch check with that check's `name`, exactly one of main's checks has that `name`, and no branch check keeps main's `cmd`. The gate runs the replacement where main's check would run and skips main's check only when the replacement failed (the gate fails anyway) or printed a full passing node --test summary; otherwise both run. The gate file lists every skip, reviewers check that the replacement covers main's tests, and a skip always sends the job to a human before it merges, with the number of tests the replacement ran.
+
 [Recommended checks](#recommended-checks) lists external tools worth adding.
 
 ## Project slop rules
