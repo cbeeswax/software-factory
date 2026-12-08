@@ -218,6 +218,10 @@ export const DEFAULT_CONFIG = {
       'surfacePaths',
       'GRILL_RESULT',
       'grillFormatProblems',
+      'MECHANICAL_KINDS',
+      'RESOLVERS',
+      'classifyBaseConflict',
+      'resolveImportList',
       'specCriteria',
       'noteItems',
       'itemEvidence',
@@ -240,6 +244,7 @@ export const DEFAULT_CONFIG = {
       'runGate',
       'blockJob',
       'comment(',
+      'resolveGateConflict',
     ],
   },
   collect: { label: 'factory:triage', autoQueue: false, maxPerRun: 5, sources: [] },
@@ -721,9 +726,16 @@ export function decideBaseCheck({ gatedHead, head, keepsPinned = null, baseInHea
  * At the gate: does a moved base need merging before the checks run? job.mjs gathers the facts; this decides.
  * Called first with merge null, and again with merge filled in when a merge was tried.
  * The factory never merges into a dirty tree or into a branch with nothing built: the gate fails on those itself.
+ * A conflict with `conflicted` (an array of job.mjs's conflict facts) that classifyBaseConflict finds mechanical is
+ * resolved by the gate itself (`next: 'resolve'`); without the array the answer is today's.
  */
-export function decideGateBase({ baseInHead, dirty, ahead, merge }) {
-  if (merge === 'conflict') return { next: 'build', rule: 'gate-base-conflict' };
+export function decideGateBase({ baseInHead, dirty, ahead, merge, conflicted }, kinds = MECHANICAL_KINDS) {
+  if (merge === 'conflict') {
+    if (!Array.isArray(conflicted)) return { next: 'build', rule: 'gate-base-conflict' };
+    const resolution = classifyBaseConflict(conflicted, kinds);
+    if (resolution.mechanical) return { next: 'resolve', rule: 'gate-base-mechanical', resolution };
+    return { next: 'build', rule: 'gate-base-conflict', refused: resolution.refused };
+  }
   if (merge === 'clean' || dirty || !ahead || baseInHead) return { next: 'gate' };
   return { next: 'merge' };
 }
@@ -741,6 +753,193 @@ export function conflictRegions(text) {
   });
   if (start) regions.push([start, last]);
   return regions;
+}
+
+/**
+ * The base conflicts the gate resolves itself, without a builder round. Frozen on purpose: a config key would let a
+ * project widen a rule that skips the builder. Each kind names its resolver in RESOLVERS by name.
+ */
+export const MECHANICAL_KINDS = Object.freeze([
+  Object.freeze({ kind: 'core-import-list', paths: Object.freeze(['**/*.mjs', '**/*.js']), module: 'core.mjs', resolver: 'import-union' }),
+]);
+
+const MARKERS = { ours: /^<{7}(?: |$)/, base: /^\|{7}(?: |$)/, middle: /^={7}$/, theirs: /^>{7}(?: |$)/ };
+const isMarker = (line) => Object.values(MARKERS).some((re) => re.test(line));
+
+/** The line grammar of a plain named import from `module` (spec of job 191): every regex is anchored and linear. */
+function importGrammar(module) {
+  const ident = '[A-Za-z_$][A-Za-z0-9_$]*';
+  const entry = `${ident}(?: as ${ident})?`;
+  const spec = `\\.{1,2}/(?:[^'"\\s/]+/)*${module.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`;
+  return {
+    open: /^import \{$/,
+    entry: new RegExp(`^([ \\t]+)(${entry}),$`),
+    close: new RegExp(`^\\} from (['"])(${spec})\\1;?$`),
+    oneLine: new RegExp(`^import \\{ (${entry}(?:, ${entry})*) \\} from (['"])(${spec})\\2;?$`),
+  };
+}
+
+/** One side's statement as { layout, entries, indents, tail }, or null when it is not a plain named import. */
+function parseImport(lines, g) {
+  if (lines.length === 1) {
+    const m = g.oneLine.exec(lines[0]);
+    return m && { layout: 'one', entries: m[1].split(', '), indents: [], tail: lines[0].slice(`import { ${m[1]} }`.length) };
+  }
+  if (lines.length < 2 || !g.open.test(lines[0]) || !g.close.test(lines.at(-1))) return null;
+  const rows = lines.slice(1, -1).map((l) => g.entry.exec(l));
+  if (rows.some((m) => !m)) return null;
+  return { layout: 'multi', entries: rows.map((m) => m[2]), indents: rows.map((m) => m[1]), tail: lines.at(-1) };
+}
+
+/** The entries a block's section lists: its entry lines, or the names of its one-line import. */
+const sectionEntries = (lines, g) => lines.flatMap((l) => g.entry.exec(l)?.[2] ?? g.oneLine.exec(l)?.[1].split(', ') ?? []);
+
+/** Does a list of entries bind an imported name or a local name twice? */
+function bindsTwice(entries) {
+  const pairs = entries.map((e) => e.split(' as '));
+  const twice = (names) => new Set(names).size !== names.length;
+  return twice(pairs.map((p) => p[0])) || twice(pairs.map((p) => p.at(-1)));
+}
+
+/** Parses the three side statements of a span: null when they differ in layout, indent or tail. */
+function parseSides(sides, g) {
+  const parsed = sides.map((lines) => parseImport(lines, g));
+  if (parsed.some((p) => !p)) return null;
+  const same = (xs) => xs.every((x) => x === xs[0]);
+  if (!same(parsed.map((p) => p.layout)) || !same(parsed.map((p) => p.tail)) || !same(parsed.flatMap((p) => p.indents))) return null;
+  return parsed;
+}
+
+/**
+ * Resolves a file whose diff3 conflict blocks all lie in one plain named import from `kind.module`, where each side
+ * only added names: each block becomes the sorted union of its two sides. The reasons are checked in the spec's order
+ * (I1 to I8) over the whole file. Lines outside the blocks are kept byte for byte; uniform CR LF is kept.
+ */
+export function resolveImportList(text, kind) {
+  const no = (reason) => ({ ok: false, reason });
+  const crlf = text.includes('\r');
+  if (crlf && text.replace(/\r\n/g, '').match(/[\r\n]/)) return no('the file mixes line endings');
+  const lines = (crlf ? text.replace(/\r\n/g, '\n') : text).split('\n');
+  const regions = conflictRegions(lines.join('\n'));
+  if (!regions.length) return no('the file has no conflict markers');
+
+  const inBlock = new Set(regions.flatMap(([s, e]) => Array.from({ length: e - s + 1 }, (_, i) => s - 1 + i)));
+  const blocks = [];
+  for (const [start, end] of regions) {
+    const inner = lines.slice(start, end - 1);
+    const at = (re) => inner.flatMap((l, i) => (re.test(l) ? [i] : []));
+    const [base, middle] = [at(MARKERS.base), at(MARKERS.middle)];
+    const sound = MARKERS.theirs.test(lines[end - 1]) && base.length === 1 && middle.length === 1 && base[0] < middle[0]
+      && !at(MARKERS.ours).length && !at(MARKERS.theirs).length;
+    if (!sound) return no('a conflict block is not in diff3 form');
+    blocks.push({ start, end, ours: inner.slice(0, base[0]), base: inner.slice(base[0] + 1, middle[0]), theirs: inner.slice(middle[0] + 1) });
+  }
+  if (lines.some((l, i) => !inBlock.has(i) && isMarker(l))) return no('a conflict block is not in diff3 form');
+
+  const g = importGrammar(kind.module);
+  for (let b = 1; b < blocks.length; b++) {
+    if (!lines.slice(blocks[b - 1].end, blocks[b].start - 1).every((l) => g.entry.test(l))) return no('the conflict blocks do not lie in one import statement');
+  }
+  // The span: up from the first block over entry lines to an open line, down from the last to a close line.
+  let top = blocks[0].start - 1;
+  while (top > 0 && g.entry.test(lines[top - 1])) top--;
+  if (top > 0 && g.open.test(lines[top - 1])) top--;
+  let bottom = blocks.at(-1).end;
+  while (bottom < lines.length && g.entry.test(lines[bottom])) bottom++;
+  if (bottom < lines.length && g.close.test(lines[bottom])) bottom++;
+  // The span's lines with each block replaced by `pick(block)`, 0-based [top, bottom).
+  const statement = (pick) => {
+    const out = [];
+    let i = top;
+    for (const b of blocks) { out.push(...lines.slice(i, b.start - 1), ...pick(b)); i = b.end; }
+    return [...out, ...lines.slice(i, bottom)];
+  };
+  const notPlain = `a conflict block is not inside a plain named import from ${kind.module} on every side`;
+  const sides = parseSides(['ours', 'base', 'theirs'].map((side) => statement((b) => b[side])), g);
+  if (!sides) return no(notPlain);
+
+  const entries = (b) => Object.fromEntries(['ours', 'base', 'theirs'].map((side) => [side, sectionEntries(b[side], g)]));
+  if (blocks.some((b) => { const e = entries(b); return e.base.some((x) => !e.ours.includes(x) || !e.theirs.includes(x)); })) return no('a side removed or changed an imported name');
+  const [layout, indent] = [sides[0].layout, sides.flatMap((s) => s.indents)[0] ?? '  '];
+  const resolve = (b) => {
+    const e = entries(b);
+    const union = [...new Set([...e.ours, ...e.theirs])].sort();
+    if (layout === 'one') return [`import { ${union.join(', ')} }${sides[0].tail}`];
+    const open = g.open.test(b.ours[0] ?? '') ? [b.ours[0]] : [];
+    const close = g.close.test(b.ours.at(-1) ?? '') ? [b.ours.at(-1)] : [];
+    return [...open, ...union.map((n) => `${indent}${n},`), ...close];
+  };
+  const resolved = parseImport(statement(resolve), g);
+  if (sides.some((s) => bindsTwice(s.entries)) || (resolved && bindsTwice(resolved.entries))) return no('the import would bind a name twice');
+  if (!parseSides([statement(resolve)], g)) return no('the resolved import does not re-parse');
+
+  const out = [];
+  let i = 0;
+  for (const b of blocks) { out.push(...lines.slice(i, b.start - 1), ...resolve(b)); i = b.end; }
+  out.push(...lines.slice(i));
+  const joined = out.join('\n');
+  return {
+    ok: true,
+    text: crlf ? joined.replace(/\n/g, '\r\n') : joined,
+    blocks: blocks.map((b) => {
+      const e = entries(b);
+      const added = (side) => e[side].filter((x) => !e.base.includes(x));
+      return { start: b.start, end: b.end, statement: top + 1, ours: added('ours'), theirs: added('theirs'), resolved: [...new Set([...e.ours, ...e.theirs])].sort() };
+    }),
+  };
+}
+
+// Module-private, so no caller can add a resolver: a kind's `resolver` must be an own key here.
+const RESOLVERS = Object.freeze({ 'import-union': resolveImportList });
+
+const MODES = ['100644', '100755'];
+const nonEmpty = (s) => typeof s === 'string' && s !== '';
+const wellFormedKind = (k) => isPlain(k) && nonEmpty(k.kind) && nonEmpty(k.module) && nonEmpty(k.resolver)
+  && Array.isArray(k.paths) && k.paths.every((p) => typeof p === 'string');
+
+/** Why the gate cannot resolve one conflicted file itself, or its resolution. */
+function classifyFile(f, kinds, seen) {
+  if (!isPlain(f) || !nonEmpty(f.path) || seen.get(f.path) > 1) return { reason: 'the conflict facts for this file cannot be read' };
+  const { stages } = f;
+  if (!isPlain(stages) || Object.keys(stages).sort().join() !== '1,2,3') return { reason: 'git did not record all three stages of this file' };
+  if (!['1', '2', '3'].every((k) => MODES.includes(stages[k])) || stages['2'] !== stages['3']) return { reason: "a side is not a regular file, or the two sides' modes differ" };
+  if (typeof f.text !== 'string') return { reason: 'the file cannot be read as UTF-8 text' };
+  const matching = kinds.filter((k) => matchesAny(f.path, k.paths));
+  if (!matching.length) return { reason: 'no conflict kind the gate resolves applies to this path' };
+  let first;
+  for (const k of matching) {
+    const r = Object.hasOwn(RESOLVERS, k.resolver) ? RESOLVERS[k.resolver](f.text, k) : { ok: false, reason: `kind ${k.kind} names no resolver` };
+    if (r.ok) return { file: { path: f.path, kind: k.kind, how: 'text', text: r.text, blocks: r.blocks } };
+    first ??= r.reason;
+  }
+  return { reason: first };
+}
+
+/**
+ * Which of the gate's conflicted files (job.mjs's gateConflictFacts) a mechanical kind resolves. Mechanical only when
+ * every file resolves. Never throws: a malformed fact or kind refuses the file instead.
+ */
+export function classifyBaseConflict(conflicted, kinds = MECHANICAL_KINDS) {
+  if (!Array.isArray(conflicted)) return { mechanical: false, files: [], refused: [] };
+  const usable = Array.isArray(kinds) ? kinds.filter(wellFormedKind) : [];
+  const seen = new Map();
+  for (const f of conflicted) if (isPlain(f) && nonEmpty(f.path)) seen.set(f.path, (seen.get(f.path) ?? 0) + 1);
+  const files = [];
+  const refused = [];
+  for (const f of conflicted) {
+    const r = classifyFile(f, usable, seen);
+    if (r.file) files.push(r.file);
+    else refused.push({ path: isPlain(f) && typeof f.path === 'string' ? f.path : '', reason: r.reason });
+  }
+  return { mechanical: conflicted.length > 0 && !refused.length, files, refused };
+}
+
+/** The gate file section that lists each block the gate resolved, files then blocks in order. */
+export function renderResolvedConflicts(files) {
+  const plain = (s) => String(s).replace(/`/g, '');
+  const names = (list) => (list.length ? list.map((n) => `\`${plain(n)}\``).join(', ') : 'nothing');
+  const lines = files.flatMap((f) => f.blocks.map((b) => `- \`${plain(f.path)}\`, lines ${b.start}-${b.end} (${f.kind}, the import at line ${b.statement}): the branch added ${names(b.ours)}; the base added ${names(b.theirs)}; resolved to ${names(b.resolved)}.`));
+  return `## Base conflicts the gate resolved\n\n${lines.join('\n')}`;
 }
 
 /** The reviewers for one round: the round's recorded panel, or the full intake panel when none was recorded. */

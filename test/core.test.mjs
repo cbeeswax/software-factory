@@ -10,6 +10,7 @@ import {
   DEFAULT_CONFIG,
   LESSON_AGENTS,
   MAX_SLOP_RULES,
+  MECHANICAL_KINDS,
   PR_SECTIONS,
   SCAN_PATTERNS,
   STAGES,
@@ -31,6 +32,7 @@ import {
   checkReview,
   checkSlopScopes,
   checkSpecCriteria,
+  classifyBaseConflict,
   combineRuleSets,
   compileSlopRules,
   computeStats,
@@ -90,7 +92,9 @@ import {
   renderFindings,
   renderLessons,
   renderReroute,
+  renderResolvedConflicts,
   renderStall,
+  resolveImportList,
   reviewRange,
   roundReviewers,
   roundsUsed,
@@ -787,6 +791,271 @@ test('conflict regions: one per block, marker lines included', () => {
   assert.deepEqual(conflictRegions('a\nb\n'), []);
   assert.deepEqual(conflictRegions(''), []);
   assert.deepEqual(conflictRegions(undefined), []);
+});
+
+// Base conflicts the gate resolves itself (job 191). Fixture F is the spec's import-list conflict, G its one-line twin.
+const CORE_CLOSE = "} from './lib/core.mjs';";
+const diff3 = (ours, base, theirs) => [`${OPEN} HEAD`, ...ours, `${BASE} 1111111`, ...base, MID, ...theirs, `${CLOSE} 2222222`];
+const F_PARTS = { head: ['import {', '  alpha,'], ours: ['  beta,'], base: [], theirs: ['  charlie,'], tail: ['  delta,', CORE_CLOSE, '', 'export const x = alpha;'] };
+const F = (over = {}) => {
+  const p = { ...F_PARTS, ...over };
+  return `${[...p.head, ...diff3(p.ours, p.base, p.theirs), ...p.tail].join('\n')}\n`;
+};
+const G_LINE = (names, from = './core.mjs') => `import { ${names} } from '${from}';`;
+const G_TEXT = (ours = G_LINE('one, two'), base = G_LINE('one'), theirs = G_LINE('one, three'), tail = ['', 'run(one);']) =>
+  `${[...diff3([ours].flat(), [base].flat(), [theirs].flat()), ...tail].join('\n')}\n`;
+// F with its 1-based line `n` replaced (null removes it, an array inserts several).
+const lineOf = (text, n, line) => { const l = text.split('\n'); l.splice(n - 1, 1, ...(line === null ? [] : [line].flat())); return l.join('\n'); };
+const RESOLVED_F = `import {\n  alpha,\n  beta,\n  charlie,\n  delta,\n${CORE_CLOSE}\n\nexport const x = alpha;\n`;
+const REGULAR = { 1: '100644', 2: '100644', 3: '100644' };
+const fact = (text = F(), over = {}) => ({ path: 'app.mjs', stages: REGULAR, text, ...over });
+const modes = (m) => ({ 1: m, 2: m, 3: m });
+const REASON = {
+  F0: 'the conflict facts for this file cannot be read', F1: 'git did not record all three stages of this file',
+  F2: "a side is not a regular file, or the two sides' modes differ", F3: 'the file cannot be read as UTF-8 text',
+  F4: 'no conflict kind the gate resolves applies to this path', I1: 'the file mixes line endings', I2: 'the file has no conflict markers',
+  I3: 'a conflict block is not in diff3 form', I4: 'the conflict blocks do not lie in one import statement',
+  I5: 'a conflict block is not inside a plain named import from core.mjs on every side', I6: 'a side removed or changed an imported name',
+  I7: 'the import would bind a name twice', I8: 'the resolved import does not re-parse',
+};
+const gateAt = (conflicted, kinds) => decideGateBase({ baseInHead: false, dirty: false, ahead: 1, merge: 'conflict', conflicted }, kinds);
+const crlf = (s) => s.replace(/\n/g, '\r\n');
+const BOM = String.fromCharCode(0xfeff);
+const kind = (over) => [{ kind: 'x', paths: ['**/*.mjs'], module: 'core.mjs', resolver: 'import-union', ...over }];
+const noModule = [{ kind: 'x', paths: ['**/*.mjs'], resolver: 'import-union' }];
+const S1_TWICE = F({ tail: ['  delta,', CORE_CLOSE, 'import {', ...diff3(['  two,'], [], ['  three,']), CORE_CLOSE, '', 'export const x = alpha;'] });
+const S12_MISSING = `${['import {', '  alpha,', '  beta,', '  delta,', CORE_CLOSE, '', ...diff3(['export const x = beta;'], ['export const x = alpha;'], ['export const x = charlie;'])].join('\n')}\n`;
+const TWO_BLOCKS = (second) => F({ tail: ['  delta,', ...diff3([second], [], ['  echo,']), CORE_CLOSE, '', 'export const x = alpha;'] });
+const N = Array.from({ length: 30 }, (_, i) => `n${String(i + 1).padStart(2, '0')}`);
+const NL = N.map((n) => `  ${n},`);
+const BC = ['beta', 'charlie'];
+const EXACT = { next: 'build', rule: 'gate-base-conflict' };
+
+// [probe, conflicted, expected, kinds]: a list of reason ids holds, an object passes, EXACT is today's answer.
+const GATE_PROBES = [
+  ['S1 missing', [fact(F({ head: ['const names = {', '  alpha,'] }))], ['I5']],
+  ['S1 twice', [fact(S1_TWICE)], ['I4']],
+  ['S1 stray comment', [fact(F({ head: ['import { // names', '  alpha,'] }))], ['I5']],
+  ['S2 missing', [fact(F({ head: ['import {'], tail: [CORE_CLOSE, '', 'export const x = alpha;'] }))], { text: `import {\n  beta,\n  charlie,\n${CORE_CLOSE}\n\nexport const x = alpha;\n` }],
+  ['S2 twice', [fact(F({ theirs: ['  beta,', '  charlie,'] }))], { ours: ['beta'], theirs: BC }],
+  ['S2 stray', [fact(F({ ours: ['  beta, // new'] }))], ['I5']],
+  ['indent tab', [fact(F({ head: ['import {', '\talpha,'], ours: ['\tbeta,'], theirs: ['\tcharlie,'], tail: ['\tdelta,', CORE_CLOSE, ''] }))], { text: `import {\n\talpha,\n\tbeta,\n\tcharlie,\n\tdelta,\n${CORE_CLOSE}\n\n` }],
+  ['indent differs', [fact(F({ ours: ['    beta,'] }))], ['I5']],
+  ['entry alias', [fact(F({ ours: ['  jobFiles as filesJobNames,'] }))], { resolved: [[['charlie', 'jobFiles as filesJobNames']]] }],
+  ['entry type keyword', [fact(F({ ours: ['  type Beta,'] }))], ['I5']],
+  ['entry non-ascii', [fact(F({ ours: ['  bêta,'] }))], ['I5']],
+  ['entry alias clash', [fact(F({ ours: ['  beta as x,'], theirs: ['  charlie as x,'] }))], ['I7']],
+  ['entry imported twice', [fact(F({ ours: ['  beta as b,'], theirs: ['  beta,'] }))], ['I7']],
+  ['entry in two blocks', [fact(TWO_BLOCKS('  beta,'))], ['I7']],
+  ['entry two blocks', [fact(TWO_BLOCKS('  foxtrot,'))], { resolved: [[BC, ['echo', 'foxtrot']]] }],
+  ['eol crlf', [fact(crlf(F()))], { text: crlf(RESOLVED_F) }],
+  ['eol mixed', [fact(lineOf(F(), 4, '  beta,\r'))], ['I1']],
+  ['eol lone cr', [fact(lineOf(F(), 12, 'export const x\r= alpha;'))], ['I1']],
+  ['eol none at end', [fact(F().slice(0, -1))], { text: RESOLVED_F.slice(0, -1) }],
+  ['eol bom on the import line', [fact(BOM + F())], ['I5']],
+  ['eol bom before other code', [fact(`${BOM}// app\n${F()}`)], { text: `${BOM}// app\n${RESOLVED_F}` }],
+  ['entry last without comma', [fact(lineOf(F(), 9, '  delta'))], ['I5']],
+  ['entry trailing space', [fact(F({ ours: ['  beta, '] }))], ['I5']],
+  ['entry repeated on one side', [fact(F({ ours: ['  beta,', '  beta,'] }))], ['I7']],
+  ['entry added by both sides', [fact(F({ theirs: ['  beta,'] }))], { ours: ['beta'], theirs: ['beta'], resolved: [[['beta']]] }],
+  ['entry removed by both sides', [fact(F({ ours: [], base: ['  gamma,'], theirs: [] }))], ['I6']],
+  ['indent blank line in braces', [fact(F({ head: ['import {', '', '  alpha,'] }))], ['I5']],
+  ['S3 missing', [fact(lineOf(F(), 10, null))], ['I5']],
+  ['S3 twice', [fact(F({ ours: ['  beta,', CORE_CLOSE], base: [CORE_CLOSE.slice(0, -1)], theirs: ['  charlie,', CORE_CLOSE.slice(0, -1)], tail: ['', 'export const x = alpha;'] }))], ['I5']],
+  ['S3 stray', [fact(lineOf(F(), 10, `${CORE_CLOSE} // core`))], ['I5']],
+  ['specifier double-quoted', [fact(lineOf(F(), 10, '} from "./lib/core.mjs";'))], {}],
+  ['specifier no semicolon', [fact(lineOf(F(), 10, CORE_CLOSE.slice(0, -1)))], {}],
+  ['specifier deep', [fact(lineOf(F(), 10, "} from '../../factory/lib/core.mjs';"))], {}],
+  ['specifier other module', [fact(lineOf(F(), 10, "} from '../lib/env.mjs';"))], ['I5']],
+  ['specifier bare', [fact(lineOf(F(), 10, "} from 'core.mjs';"))], ['I5']],
+  ['specifier package', [fact(lineOf(F(), 10, "} from 'pkg/core.mjs';"))], ['I5']],
+  ['specifier longer name', [fact(lineOf(F(), 10, "} from './lib/mycore.mjs';"))], ['I5']],
+  ['specifier dot-dot segment', [fact(lineOf(F(), 10, "} from './lib/../core.mjs';"))], {}],
+  ['specifier query', [fact(lineOf(F(), 10, "} from './core.mjs?v=1';"))], ['I5']],
+  ['specifier three dots', [fact(lineOf(F(), 10, "} from '.../core.mjs';"))], ['I5']],
+  ['specifier upper case', [fact(lineOf(F(), 10, "} from './lib/Core.mjs';"))], ['I5']],
+  ['S1 stray trailing space', [fact(lineOf(F(), 1, 'import { '))], ['I5']],
+  ['S4 missing', [fact()], {}],
+  ['S4 twice', [fact(G_TEXT(undefined, undefined, undefined, ['', ...diff3([G_LINE('a, b')], [G_LINE('a')], [G_LINE('a, c')]), '', 'run(one);']))], ['I4']],
+  ['S4 stray', [fact(G_TEXT(G_LINE('one, two,')))], ['I5']],
+  ['entries any', [fact(G_TEXT())], { text: `${G_LINE('one, three, two')}\n\nrun(one);\n`, resolved: [[['one', 'three', 'two']]] }],
+  ['entries layout differs', [fact(G_TEXT(undefined, undefined, ['import {', '  one,', '  three,', "} from './core.mjs';"]))], ['I5']],
+  ['entries one dropped', [fact(G_TEXT(G_LINE('two')))], ['I6']],
+  ['one_line_specifier other module', [fact(G_TEXT(G_LINE('one, two', './env.mjs'), G_LINE('one', './env.mjs'), G_LINE('one, three', './env.mjs')))], ['I5']],
+  ['one_line_specifier differs', [fact(G_TEXT(undefined, undefined, G_LINE('one, three', '../core.mjs')))], ['I5']],
+  ['S5 missing', [fact(lineOf(F(), 3, null))], ['I2']],
+  ['S5 twice', [fact(lineOf(F(), 4, ['  beta,', `${OPEN} HEAD`]))], ['I3']],
+  ['S5 stray', [fact(lineOf(F(), 3, `${OPEN}< HEAD`))], ['I2']],
+  ['ours_label branch name', [fact(lineOf(F(), 3, `${OPEN} factory/job-a`))], {}],
+  ['ours_label empty', [fact(lineOf(F(), 3, OPEN))], {}],
+  ['S6 missing', [fact(lineOf(F(), 5, null))], ['I3']],
+  ['S6 twice', [fact(lineOf(F(), 5, [`${BASE} 1111111`, `${BASE} 1111111`]))], ['I3']],
+  ['S6 stray', [fact(lineOf(F(), 5, `${BASE}|`))], ['I3']],
+  ['base_label any', [fact(lineOf(F(), 5, `${BASE} merged common ancestors`))], {}],
+  ['S7 missing', [fact(lineOf(F(), 6, null))], ['I3']],
+  ['S7 twice', [fact(lineOf(F(), 7, ['  charlie,', MID]))], ['I3']],
+  ['S7 stray', [fact(lineOf(F(), 6, `${MID} x`))], ['I3']],
+  ['S8 missing', [fact(lineOf(F(), 8, null))], ['I3']],
+  ['S8 twice', [fact(lineOf(F(), 12, ['export const x = alpha;', `${CLOSE} 2222222`]))], ['I3']],
+  ['S8 stray', [fact(lineOf(F(), 8, `${CLOSE}x`))], ['I3']],
+  ['S8 stray tab', [fact(lineOf(F(), 8, `${CLOSE}\tmain`))], ['I3']],
+  ['theirs_label any', [fact(lineOf(F(), 8, `${CLOSE} main`))], {}],
+  ['ours_label swapped sides', [fact(F({ ours: ['  charlie,'], theirs: ['  beta,'] }))], { text: RESOLVED_F, ours: ['charlie'], theirs: ['beta'] }],
+  ['S9 missing', [fact(F(), { stages: {} })], ['F1']],
+  ['S9 twice', [fact(), fact()], ['F0', 'F0']],
+  ['S9 stray', [fact(F(), { stages: { 0: '100644', ...REGULAR } })], ['F1']],
+  ['path test file', [fact(F(), { path: 'test/x.test.mjs' })], {}],
+  ['path js', [fact(F(), { path: 'src/app.js' })], {}],
+  ['path other extension', [fact(F(), { path: 'src/app.ts' })], ['F4']],
+  ['path cjs', [fact(F(), { path: 'src/app.cjs' })], ['F4']],
+  ['path empty', [fact(F(), { path: '' })], ['F0']],
+  ['path unreadable', [fact(null)], ['F3']],
+  ['path unknown resolver', [fact()], ['kind x names no resolver'], kind({ resolver: 'nope' })],
+  ['path kinds null', [fact()], ['F4'], null],
+  ['path kind without module', [fact()], ['F4'], noModule],
+  ['path kind paths not a list', [fact()], ['F4'], kind({ paths: '**/*.mjs' })],
+  ['path kind paths not strings', [fact()], ['F4'], kind({ paths: [7] })],
+  ['path empty file', [fact('')], ['I2']],
+  ['stage=0', [fact(F(), { stages: { 0: '100644' } })], ['F1']],
+  ['stage=max', [fact()], {}],
+  ['stage=max+1', [fact(F(), { stages: { ...REGULAR, 4: '100644' } })], ['F1']],
+  ['stage theirs absent', [fact(F(), { stages: { 1: '100644', 2: '100644' } })], ['F1']],
+  ['mode=0', [fact(F(), { stages: { ...REGULAR, 2: '000000' } })], ['F2']],
+  ['mode=max', [fact(F(), { stages: modes('100755') })], {}],
+  ['mode=max+1', [fact(F(), { stages: modes('120000') })], ['F2']],
+  ['mode differs', [fact(F(), { stages: { ...REGULAR, 3: '100755' } })], ['F2']],
+  ['mode base executable', [fact(F(), { stages: { ...REGULAR, 1: '100755' } })], {}],
+  ['mode submodule', [fact(F(), { stages: modes('160000') })], ['F2']],
+  ['mode as a number', [fact(F(), { stages: modes(100644) })], ['F2']],
+  ['mode seven digits', [fact(F(), { stages: modes('1006440') })], ['F2']],
+  ['mode symlink read', [fact(F(), { stages: modes('120000') })], ['F2']],
+  ['path upper-case extension', [fact(F(), { path: 'app.MJS' })], ['F4']],
+  ['path proto name', [fact(F(), { path: '__proto__.mjs' })], {}],
+  ['statements blank line between blocks', [fact(F({ tail: ['  delta,', '', ...diff3(['  foxtrot,'], [], ['  echo,']), CORE_CLOSE, '', 'export const x = alpha;'] }))], ['I4']],
+  ['S5 stray six', [fact(lineOf(F(), 3, '<'.repeat(6) + ' HEAD'))], ['I2']],
+  ['S1 stray export', [fact(lineOf(F(), 1, 'export {'))], ['I5']],
+  ['S1 stray no space', [fact(lineOf(F(), 1, 'import{'))], ['I5']],
+  ['S3 stray space', [fact(lineOf(F(), 10, "} from './lib/core.mjs' ;"))], ['I5']],
+  ['specifier backslash', [fact(lineOf(F(), 10, "} from '.\\lib\\core.mjs';"))], ['I5']],
+  ['S10 missing', undefined, EXACT],
+  ['S10 twice', [fact(F(), { path: 'a.mjs' }), fact(G_TEXT(), { path: 'b.mjs' })], { files: ['a.mjs', 'b.mjs'], resolved: [[BC], [['one', 'three', 'two']]] }],
+  ['S10 stray', 'app.mjs', EXACT],
+  ['files=0', [], []],
+  ['files=max', Array.from({ length: 40 }, (_, i) => fact(F(), { path: `f${String(i).padStart(2, '0')}.mjs` })), { resolved: Array(40).fill([BC]) }],
+  ['files mixed', [fact(), fact(F(), { path: 'README.md' })], ['F4']],
+  ['S11 missing', [fact(lineOf(F(), 5, null))], ['I3']],
+  ['S11 twice', [fact(lineOf(F(), 5, [`${BASE} 1111111`, '  gamma,', `${BASE} 1111111`]))], ['I3']],
+  ['S11 stray', [fact(F({ base: ['  // old'] }))], ['I5']],
+  ['base_n=0', [fact()], {}],
+  ['base_n=max', [fact(F({ ours: [...NL, '  beta,'], base: NL, theirs: [...NL, '  charlie,'] }))], { resolved: [[[...BC, ...N]]] }],
+  ['kept_ours=0', [fact()], {}],
+  ['kept_ours=max', [fact(F({ ours: [...NL, '  beta,'], base: NL, theirs: [...NL, '  charlie,'] }))], { resolved: [[[...BC, ...N]]] }],
+  ['kept_ours alias changed', [fact(F({ ours: ['  gamma as g,'], base: ['  gamma,'], theirs: ['  charlie,', '  gamma,'] }))], ['I6']],
+  ['kept_theirs=0', [fact()], {}],
+  ['kept_theirs=max', [fact(F({ ours: [...NL, '  beta,'], base: NL, theirs: [...NL, '  charlie,'] }))], { resolved: [[[...BC, ...N]]] }],
+  ['R1 edge', [fact(F({ ours: ['  beta,', '  gamma,'], base: ['  gamma,'], theirs: ['  charlie,', '  gamma,'] }))], { resolved: [[[...BC, 'gamma']]] }],
+  ['R1 past', [fact(F({ ours: ['  beta,'], base: ['  gamma,'], theirs: ['  charlie,', '  gamma,'] }))], ['I6']],
+  ['R2 edge', [fact(F({ ours: ['  gamma,', '  beta,'], base: ['  gamma,'], theirs: ['  gamma,', '  charlie,'] }))], { resolved: [[[...BC, 'gamma']]] }],
+  ['R2 past', [fact(F({ ours: ['  beta,', '  gamma,'], base: ['  gamma,'], theirs: ['  charlie,'] }))], ['I6']],
+  ['S12 missing', [fact(S12_MISSING)], ['I5']],
+  ['S12 twice', [fact(S1_TWICE)], ['I4']],
+  ['S12 stray', [fact(F({ ours: [CORE_CLOSE, 'import {'], base: [CORE_CLOSE, 'import {'], theirs: [CORE_CLOSE, 'import {'] }))], ['I5']],
+  ['statements=0', [fact(S12_MISSING)], ['I5']],
+  ['statements=max', [fact()], {}],
+  ['statements=max+1', [fact(S1_TWICE)], ['I4']],
+  ['R3 edge', [fact(TWO_BLOCKS('  foxtrot,'))], { resolved: [[BC, ['echo', 'foxtrot']]] }],
+  ['R3 past', [fact(S1_TWICE)], ['I4']],
+  ['entry open line inside the block', [fact(F({ head: [], ours: ['import {', '  alpha,', '  beta,'], base: ['import {', '  alpha,'], theirs: ['import {', '  alpha,', '  charlie,'] }))], { resolved: [[['alpha', ...BC]]], statement: 1 }],
+  ['entry close line inside the block', [fact(F({ ours: ['  beta,', CORE_CLOSE], base: [CORE_CLOSE], theirs: ['  charlie,', CORE_CLOSE], tail: ['', 'export const x = alpha;'] }))], { statement: 1 }],
+  ['entry re-imports an outside name', [fact(F({ ours: ['  alpha,'] }))], ['I7']],
+  ['entry aliases an outside name', [fact(F({ theirs: ['  alpha as a2,'] }))], ['I7']],
+  ['eol line separator in an entry', [fact(F({ ours: [`  beta,${String.fromCharCode(0x2028)}`] }))], ['I5']],
+  ['entry dollar name', [fact(F({ ours: ['  $beta,'] }))], { resolved: [[['$beta', 'charlie']]] }],
+  ['entry leading digit', [fact(F({ ours: ['  1beta,'] }))], ['I5']],
+  ['entry double comma', [fact(F({ ours: ['  beta,,'] }))], ['I5']],
+  ['entries default import', [fact(G_TEXT(G_LINE('one, two').replace('import {', 'import core, {'), G_LINE('one').replace('import {', 'import core, {'), G_LINE('one, three').replace('import {', 'import core, {')))], ['I5']],
+  ['entries namespace import', [fact(G_TEXT(...Array(3).fill("import * as core from './core.mjs';")))], ['I5']],
+];
+
+test('gate base: the boundary probes of the rule that lets the gate resolve a base conflict itself', () => {
+  for (const [probe, conflicted, expected, ...kinds] of GATE_PROBES) {
+    const d = gateAt(conflicted, ...kinds);
+    if (expected === EXACT) assert.deepEqual(d, EXACT, probe);
+    else if (Array.isArray(expected)) {
+      assert.deepEqual([d.next, d.rule], ['build', 'gate-base-conflict'], probe);
+      assert.deepEqual(d.refused.map((r) => r.reason), expected.map((id) => REASON[id] ?? id), probe);
+    } else {
+      assert.deepEqual([d.next, d.rule], ['resolve', 'gate-base-mechanical'], `${probe}: ${JSON.stringify(d.refused)}`);
+      const { files } = d.resolution;
+      assert.deepEqual(files.map((f) => f.blocks.map((b) => b.resolved)), expected.resolved ?? [[BC]], probe);
+      if (expected.statement) assert.equal(files[0].blocks[0].statement, expected.statement, probe);
+      if (expected.text !== undefined) assert.equal(files[0].text, expected.text, probe);
+      if (expected.ours) assert.deepEqual([files[0].blocks[0].ours, files[0].blocks[0].theirs], [expected.ours, expected.theirs], probe);
+      if (expected.files) assert.deepEqual(files.map((f) => f.path), expected.files, probe);
+    }
+  }
+});
+
+test('gate base: the mechanical kinds are one frozen import-list kind, and the resolvers stay private', async () => {
+  assert.deepEqual(MECHANICAL_KINDS, [{ kind: 'core-import-list', paths: ['**/*.mjs', '**/*.js'], module: 'core.mjs', resolver: 'import-union' }]);
+  assert.ok([MECHANICAL_KINDS, MECHANICAL_KINDS[0], MECHANICAL_KINDS[0].paths].every(Object.isFrozen));
+  assert.equal('RESOLVERS' in await import('../factory/lib/core.mjs'), false);
+});
+
+test('gate base: an import list resolves to the sorted union of both sides, whichever side is ours', () => {
+  const block = { start: 3, end: 8, statement: 1, ours: ['beta'], theirs: ['charlie'], resolved: BC };
+  assert.deepEqual(resolveImportList(F(), MECHANICAL_KINDS[0]), { ok: true, text: RESOLVED_F, blocks: [block] });
+  const swapped = resolveImportList(F({ ours: ['  charlie,'], theirs: ['  beta,'] }), MECHANICAL_KINDS[0]);
+  assert.deepEqual(swapped, { ok: true, text: RESOLVED_F, blocks: [{ ...block, ours: ['charlie'], theirs: ['beta'] }] });
+  const g = { start: 1, end: 7, statement: 1, ours: ['two'], theirs: ['three'], resolved: ['one', 'three', 'two'] };
+  const gText = `${G_LINE('one, three, two')}\n\nrun(one);\n`;
+  assert.deepEqual(resolveImportList(G_TEXT(), MECHANICAL_KINDS[0]), { ok: true, text: gText, blocks: [g] });
+  assert.deepEqual(resolveImportList(G_TEXT(G_LINE('one, three'), undefined, G_LINE('one, two')), MECHANICAL_KINDS[0]), { ok: true, text: gText, blocks: [{ ...g, ours: ['three'], theirs: ['two'] }] });
+  assert.deepEqual(resolveImportList(crlf(F()), MECHANICAL_KINDS[0]), { ok: true, text: crlf(RESOLVED_F), blocks: [block] });
+  assert.deepEqual(resolveImportList(lineOf(F(), 4, '  beta,\r'), MECHANICAL_KINDS[0]), { ok: false, reason: REASON.I1 });
+});
+
+test('gate base: the classifier never throws, and reads a malformed kind list as no kind', () => {
+  assert.deepEqual(classifyBaseConflict('app.mjs'), { mechanical: false, files: [], refused: [] });
+  const reasons = (list, kinds) => classifyBaseConflict(list, kinds).refused.map((r) => r.reason);
+  assert.deepEqual(reasons([null]), [REASON.F0]);
+  assert.deepEqual(reasons([{ path: 7 }]), [REASON.F0]);
+  assert.deepEqual(reasons([{ path: 'a.mjs', stages: null, text: 'x' }]), [REASON.F1]);
+  assert.deepEqual(reasons([{ path: 'a.mjs', stages: REGULAR, text: 5 }]), [REASON.F3]);
+  const refusedF4 = [{ path: 'app.mjs', reason: REASON.F4 }];
+  for (const kinds of [null, 'x', [null], noModule, kind({ paths: '**/*.mjs' }), kind({ paths: [7] })]) {
+    assert.deepEqual(classifyBaseConflict([fact()], kinds), { mechanical: false, files: [], refused: refusedF4 }, JSON.stringify(kinds));
+    assert.deepEqual(gateAt([fact()], kinds), { next: 'build', rule: 'gate-base-conflict', refused: refusedF4 });
+  }
+  const { text, blocks } = resolveImportList(F(), MECHANICAL_KINDS[0]);
+  assert.deepEqual(classifyBaseConflict([fact()]), { mechanical: true, files: [{ path: 'app.mjs', kind: 'core-import-list', how: 'text', text, blocks }], refused: [] });
+});
+
+test('gate base: the gate file lists each resolved block, and the review contract explains the section', () => {
+  const { files } = classifyBaseConflict([fact()]);
+  const section = renderResolvedConflicts(files);
+  assert.equal(section, '## Base conflicts the gate resolved\n\n- `app.mjs`, lines 3-8 (core-import-list, the import at line 1): the branch added `beta`; the base added `charlie`; resolved to `beta`, `charlie`.');
+  const odd = [{ path: 'a`b.mjs', kind: 'k', blocks: [{ start: 1, end: 7, statement: 1, ours: [], theirs: ['c`d'], resolved: ['c`d'] }] }];
+  assert.equal(renderResolvedConflicts(odd).split('\n')[2], '- `ab.mjs`, lines 1-7 (k, the import at line 1): the branch added nothing; the base added `cd`; resolved to `cd`.');
+  const contract = readFileSync(new URL('../factory/REVIEW_CONTRACT.md', import.meta.url), 'utf8');
+  assert.ok(contract.includes('A `## Base conflicts the gate resolved` section lists import-list conflicts the gate resolved itself when it merged the base: the merged lines are in your diff like any other change, and the section needs no answer.'));
+  assert.ok(section.startsWith('## Base conflicts the gate resolved\n'));
+});
+
+test('gate base: resolving a conflict grows linearly with a hostile line', () => {
+  const facts = {
+    'long entry': (n) => fact(lineOf(F(), 9, `  ${'a'.repeat(n)} as`)),
+    'deep specifier': (n) => fact(lineOf(F(), 10, `} from './${'a/'.repeat(n / 2)}core.mjsx';`)),
+    'long label': (n) => fact(lineOf(F(), 3, `${OPEN} ${'x'.repeat(n)}`)),
+    'long one-line import': (n) => fact(G_TEXT(`import { ${'a, '.repeat(Math.floor(n / 3))}} from './core.mjs';`)),
+  };
+  const expected = { 'long entry': ['I5'], 'deep specifier': ['I5'], 'long label': null, 'long one-line import': ['I5'] };
+  for (const [label, make] of Object.entries(facts)) {
+    const d = gateAt([make(100_000)]);
+    if (expected[label]) assert.deepEqual(d.refused.map((r) => r.reason), expected[label].map((id) => REASON[id]), label);
+    else assert.deepEqual(d.resolution.files.map((f) => f.blocks.map((b) => b.resolved)), [[BC]], label);
+    assertLinear(label, (n) => { const conflicted = [make(n)]; return () => gateAt(conflicted); });
+  }
 });
 
 test('parseDiff reads hunk positions, with a left-out count meaning 1', () => {
@@ -3738,6 +4007,10 @@ const REQUIRED_ANCHORS = [
   'surfacePaths',
   'GRILL_RESULT',
   'grillFormatProblems',
+  'MECHANICAL_KINDS',
+  'RESOLVERS',
+  'classifyBaseConflict',
+  'resolveImportList',
   'specCriteria',
   'noteItems',
   'itemEvidence',
@@ -3759,6 +4032,7 @@ const REQUIRED_TRACE_ANCHORS = [
   'runGate',
   'blockJob',
   'comment(',
+  'resolveGateConflict',
 ];
 
 test('probes.anchors holds every required name once (AC7)', () => {
