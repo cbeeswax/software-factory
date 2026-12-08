@@ -838,7 +838,7 @@ test('gate: a dirty worktree, or a branch with nothing built, is never merged in
 
 // The host, played by a Node script job.mjs runs in place of gh (FACTORY_GH): it logs every call and stdin body,
 // answers `pr view` from a state file over the bare origin's branch tip, and merges, queues or refuses as the state says.
-// `issue create` files issues numbered from 101, and refuses once `create.failAfter` of them were filed.
+// `issue create` files issues numbered from 101, and refuses once `create.failAfter` of them were filed; `issue edit` fails with `edit.code`.
 function hostStub() {
   const fs = require('fs');
   const { FACTORY_GH_STATE: file, FACTORY_GH_ORIGIN: origin } = process.env;
@@ -855,6 +855,7 @@ function hostStub() {
     fs.writeFileSync(file, JSON.stringify({ ...st, created: created + 1 }));
     console.log(`https://example.invalid/o/r/issues/${created + 1}`);
   }
+  if (call === 'issue edit' && st.edit?.code) { process.stderr.write('edit refused'); process.exit(st.edit.code); }
   if (call === 'pr create') console.log('https://example.invalid/o/r/pull/7');
   // `views` answers the next reads in turn, each over the same default as `view`; `checks` acts once on `pr checks`.
   if (call === 'pr view' && st.views?.length) fs.writeFileSync(file, JSON.stringify({ ...st, views: st.views.slice(1) }));
@@ -3523,6 +3524,24 @@ test('host: a lesson that starts waiting for a check gets one ticket, found agai
     assert.equal(edits().length, 1);
     assert.ok(edits()[0].startsWith('issue edit 101 --title Turn lesson L1 into a check (spec-done): ') && edits()[0].endsWith(' --body-file -'), edits()[0]);
     assert.ok(!h.log().slice(h.log().indexOf('issue edit ')).toLowerCase().includes(forms[0]));
+    h.host({ edit: { code: 1 } });
+    const editFailed = r.job('lesson', 'draft', 'L1', '--kind', 'gate-check');
+    assert.equal(editFailed.code, 0, 'a failed ticket update never fails the command');
+    assert.ok(editFailed.out.includes('Could not update ticket #101 for lesson L1: edit refused.'), editFailed.out);
+    assert.equal(storedLesson(r, 'L1').promotion.kind, 'gate-check', 'the draft is saved before the ticket is updated');
+
+    // A search the factory cannot read files nothing and keeps the lesson unfiled.
+    r.job('lesson', 'add', '--text', 'Every gh call passes its arguments as an array, never one string.');
+    r.job('lesson', 'seen', 'L4');
+    const filedBefore = calls('issue create').length;
+    for (const [i, issues] of ['not a list', [{ number: 0 }], [{ number: '7' }]].entries()) {
+      h.host({ issues });
+      const out = i === 0 ? r.job('lesson', 'seen', 'L4') : r.job('lesson', 'file');
+      assert.equal(out.code, 0);
+      assert.match(out.out, /^Could not file a ticket for lesson L4: .+\. It is tried again on the next lesson command or learned\.$/m, JSON.stringify(issues));
+    }
+    assert.deepEqual([storedLesson(r, 'L4').seen, storedLesson(r, 'L4').promotion], [3, undefined]);
+    assert.equal(calls('issue create').length, filedBefore, 'nothing was filed for L4');
     assert.equal(r.job('lesson', 'remove', 'L1').out.trim(), 'Removed lesson L1. Its ticket #101 stays open; close it if the check is no longer wanted.');
   } finally { r.cleanup(); }
 });
@@ -3607,5 +3626,8 @@ test('memory: learned saves the job and warns, with exit 0, when lessons.json ca
     assert.equal(out.code, 0, out.out);
     assert.match(out.out, /^Could not read factory\/memory\/lessons\.json, so no lesson tickets were filed: .+\.$/m);
     assert.equal(r.state(id).learn, 'done');
+    const queue = r.job('queue');
+    assert.equal(queue.code, 0, 'queue tolerates a memory it cannot read');
+    assert.equal(JSON.parse(queue.out).lessonsWithoutTicket, undefined);
   } finally { r.cleanup(); }
 });
