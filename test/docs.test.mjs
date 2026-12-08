@@ -117,21 +117,37 @@ test('docs: README.md is a front page: size, one flowchart, the scorecard headli
 /** The first non-blank line after the closing fence of the mermaid block that opens at `open` in `lines`. */
 const lineAfterFence = (lines, open) => lines.slice(lines.indexOf('```', open + 1) + 1).find((l) => l.trim());
 
+const COLOUR_PROPERTIES = new Set(['fill', 'stroke', 'color', 'stroke-dasharray']);
+const NOTE_CLASSES = new Set(['note', 'source']);
+
 /**
- * What breaks the README chart's limits, one string per problem: more than 12 nodes, a node or edge label over 3 words, a node
- * label over 16 characters, and any styling (a classDef, class, style or linkStyle line, or `:::`).
+ * What breaks the README chart's limits, one string per problem: more than 14 nodes; a station label (a node not in class note
+ * or source) over 3 words or 16 characters; a line of a note or source label (split on `<br>`) over 20 characters; a classDef
+ * property other than a colour (fill, stroke, color, stroke-dasharray); and a style or linkStyle line or a `:::`.
  */
 function simpleChartProblems(body) {
-  const { nodes, edgeLabels } = flowchartLabels(body);
+  const { nodes } = flowchartLabels(body);
   const problems = [];
-  if (nodes.size > 12) problems.push(`${nodes.size} nodes`);
-  const labels = [...nodes.values()].filter((label) => label !== null);
-  for (const label of [...labels, ...edgeLabels]) {
-    if (label.trim().split(/\s+/).length > 3) problems.push(`over 3 words: ${label}`);
+  if (nodes.size > 14) problems.push(`${nodes.size} nodes`);
+  const notes = new Set();
+  for (const raw of body) {
+    const line = raw.trim();
+    const classed = /^class\s+([\w,-]+)\s+([\w-]+)/.exec(line);
+    if (classed && NOTE_CLASSES.has(classed[2])) for (const id of classed[1].split(',')) notes.add(id);
+    const def = /^classDef\s+\S+\s+(.*)$/.exec(line);
+    for (const property of def ? def[1].split(',') : []) {
+      if (!COLOUR_PROPERTIES.has(property.split(':')[0].trim())) problems.push(`not a colour: ${property.trim()}`);
+    }
+    if (/^(?:style|linkStyle)\s/.test(line) || line.includes(':::')) problems.push(`styled: ${line}`);
   }
-  for (const label of labels) if (label.length > 16) problems.push(`over 16 characters: ${label}`);
-  for (const line of body) {
-    if (/^(?:classDef|class|style|linkStyle)\s/.test(line.trim()) || line.includes(':::')) problems.push(`styled: ${line.trim()}`);
+  for (const [id, label] of nodes) {
+    if (label === null) continue;
+    if (notes.has(id)) {
+      for (const part of label.split(/<br\s*\/?>/i)) if (part.length > 20) problems.push(`a note line over 20 characters: ${part}`);
+      continue;
+    }
+    if (label.trim().split(/\s+/).length > 3) problems.push(`over 3 words: ${label}`);
+    if (label.length > 16) problems.push(`over 16 characters: ${label}`);
   }
   return problems;
 }
@@ -139,20 +155,37 @@ function simpleChartProblems(body) {
 const trimmed = (body) => body.map((l) => l.trimEnd());
 
 const README_CHART = [
+  '%%{init: {"flowchart": {"rankSpacing": 28, "nodeSpacing": 18, "padding": 8}}}%%',
   'flowchart LR',
-  '    issue["Issue or task"] --> intake["Intake"]',
-  '    intake --> spec["Spec"]',
-  '    spec --> build["Build"]',
-  '    build --> gate{"Gate"}',
+  '    src["GitHub issues<br>Sentry errors<br>Inbox notes<br>Any command"] --> intake',
+  '    intake["intake"] --> spec["spec"] --> build["build"] --> gate{{"GATE"}} --> reviews["reviews"] --> approve["approve"] --> merge(["merge"])',
+  '    intake -.- reject["reject or<br>ask a human"]',
+  '    spec <-- gaps --> check["spec check"]',
+  '    check -.- plan["human answers,<br>approves the plan"]',
   '    gate -- fails --> build',
-  '    gate -- passes --> reviews["Reviews"]',
-  '    reviews -- findings --> build',
-  '    reviews --> approve{"Approve"}',
-  '    approve -- merge --> merged["Merged PR"]',
-  '    approve -- needs a person --> human["You"]',
-  '    human --> approve',
-  '    merged --> learn["Learn"]',
-  '    learn -. lessons .-> intake',
+  '    reviews -- fails --> build',
+  '    approve -.- human["human approves<br>when risky"]',
+  '',
+  '    classDef source fill:#f3f4f6,stroke:#6b7280,color:#111827',
+  '    classDef intake fill:#ede9fe,stroke:#7c3aed,color:#2e1065',
+  '    classDef spec fill:#dbeafe,stroke:#2563eb,color:#172554',
+  '    classDef check fill:#cffafe,stroke:#0891b2,color:#083344',
+  '    classDef build fill:#dcfce7,stroke:#16a34a,color:#052e16',
+  '    classDef gate fill:#fee2e2,stroke:#dc2626,color:#450a0a',
+  '    classDef reviews fill:#ffedd5,stroke:#ea580c,color:#431407',
+  '    classDef approve fill:#fef9c3,stroke:#ca8a04,color:#422006',
+  '    classDef merge fill:#16a34a,stroke:#166534,color:#ffffff',
+  '    classDef note fill:#ffffff,stroke:#9ca3af,color:#374151,stroke-dasharray:3 3',
+  '    class src source',
+  '    class intake intake',
+  '    class spec spec',
+  '    class check check',
+  '    class build build',
+  '    class gate gate',
+  '    class reviews reviews',
+  '    class approve approve',
+  '    class merge merge',
+  '    class reject,plan,human note',
 ];
 
 test('docs: flowchartLabels reads each node and edge label form, skips styling and subgraph lines, and counts bare ids', () => {
@@ -172,13 +205,17 @@ test('docs: flowchartLabels reads each node and edge label form, skips styling a
     '  style a fill:#fff',
     '  linkStyle 0 stroke:#000',
     '  lonely["no edge"]',
+    '  j -.- k',
+    '  l <-- both ways --> m',
+    '  m["late label"]',
   ];
   const { nodes, edgeLabels } = flowchartLabels(body);
   assert.deepEqual([...nodes], [
     ['a', 'square'], ['b', 'round'], ['c', 'diamond'], ['d', 'hexagon'], ['e', 'stadium'],
     ['f', null], ['g', null], ['h', null], ['i', null], ['lonely', 'no edge'],
+    ['j', null], ['k', null], ['l', null], ['m', 'late label'],
   ]);
-  assert.deepEqual(edgeLabels, ['piped', 'dotted pipe', 'spaced text', 'dotted text', 'joined']);
+  assert.deepEqual(edgeLabels, ['piped', 'dotted pipe', 'spaced text', 'dotted text', 'joined', 'both ways']);
   assert.deepEqual(flowchartLabels(['flowchart LR', 'x --> y']).nodes, new Map([['x', null], ['y', null]]), 'unlabelled bare nodes count');
   assert.deepEqual(flowchartLabels([]), { nodes: new Map(), edgeLabels: [] });
 });
@@ -187,16 +224,24 @@ test('docs: the README chart limits fail on each kind of excess', () => {
   assert.deepEqual(simpleChartProblems(README_CHART), []);
   const add = (...lines) => [...README_CHART, ...lines];
   const hold = {
-    'a 13th node': [add('    learn --> a', '    learn --> b', '    learn --> c'), ['13 nodes']],
-    'a 4-word node label': [add('    x["a b c d"]'), ['over 3 words: a b c d']],
-    'a 4-word edge label': [add('    learn -- one two three four --> intake'), ['over 3 words: one two three four']],
-    'a 17-character node label': [add('    x["seventeen chars.."]'), ['over 16 characters: seventeen chars..']],
-    'a classDef line': [add('    classDef warm fill:#fff'), ['styled: classDef warm fill:#fff']],
-    'a style line': [add('    style learn fill:#fff'), ['styled: style learn fill:#fff']],
-    'a ::: use': [add('    learn:::warm --> intake'), ['styled: learn:::warm --> intake']],
+    'a 15th node': [add('    merge --> a', '    merge --> b', '    merge --> c'), ['15 nodes']],
+    'a 4-word station label': [add('    x["a b c d"]'), ['over 3 words: a b c d']],
+    'a 17-character station label': [add('    x["seventeen chars.."]'), ['over 16 characters: seventeen chars..']],
+    'a 21-character note line': [add('    x["short<br>twenty-one characters"]', '    class x note'), ['a note line over 20 characters: twenty-one characters']],
+    'a 21-character source line': [add('    x["twenty-one characters"]', '    class x source'), ['a note line over 20 characters: twenty-one characters']],
+    'a classDef that sets more than colour': [add('    classDef warm fill:#fff,font-size:20px'), ['not a colour: font-size:20px']],
+    'a style line': [add('    style merge fill:#fff'), ['styled: style merge fill:#fff']],
+    'a linkStyle line': [add('    linkStyle 0 stroke:#000'), ['styled: linkStyle 0 stroke:#000']],
+    'a ::: use': [add('    merge:::warm --> intake'), ['styled: merge:::warm --> intake']],
   };
   for (const [name, [body, expected]] of Object.entries(hold)) assert.deepEqual(simpleChartProblems(body), expected, name);
-  assert.equal(flowchartLabels(add('    learn --> bare')).nodes.size, 11, 'an unlabelled bare node counts');
+  const pass = {
+    'a 4-word edge label': add('    merge -- one two three four --> intake'),
+    'a 4-word note': add('    x["one two three four"]', '    class x note'),
+    'a dashed note': add('    classDef dashed fill:#fff,stroke:#000,color:#000,stroke-dasharray:3 3'),
+  };
+  for (const [name, body] of Object.entries(pass)) assert.deepEqual(simpleChartProblems(body), [], name);
+  assert.equal(flowchartLabels(add('    merge --> bare')).nodes.size, 13, 'an unlabelled bare node counts');
 });
 
 test('docs: README.md opens with the simple flowchart, then a line that points to docs/how-it-works.md', () => {
@@ -206,8 +251,9 @@ test('docs: README.md opens with the simple flowchart, then a line that points t
   assert.deepEqual(trimmed(bodies[0]), README_CHART);
   assert.deepEqual(simpleChartProblems(bodies[0]), []);
   const { nodes, edgeLabels } = flowchartLabels(bodies[0]);
-  assert.equal(nodes.size, 10);
-  assert.deepEqual(edgeLabels, ['fails', 'passes', 'findings', 'merge', 'needs a person', 'lessons']);
+  assert.equal(nodes.size, 12);
+  assert.ok([...nodes.values()].every((label) => label !== null), 'every node has a label');
+  assert.deepEqual(edgeLabels, ['gaps', 'fails', 'fails']);
   const fileLines = text.split(/\r?\n/);
   const after = lineAfterFence(fileLines, fileLines.indexOf('```mermaid'));
   assert.ok(after.includes('](docs/how-it-works.md)'), after);
@@ -289,6 +335,7 @@ test('docs: boundary cases for frontPageProblems', () => {
     'a titled link target': valid(`${'x'.repeat(396)}[ab](${'t'.repeat(80)} "A title")`),
     'a count inside a fence': valid('```text', '104 small fixtures', '```'),
     'a tilde fence': valid('~~~bash', 'npm test', '~~~'),
+    'an init directive before the kind line': valid().replace('flowchart TD', '%%{init: {"flowchart": {"padding": 8}}}%%\nflowchart TD'),
   };
   for (const [name, text] of Object.entries(pass)) assert.deepEqual(check(text), [], name);
   assert.equal(pass['400 characters'].split('\n')[9].length, 500, 'the raw paragraph is 500 characters');
@@ -309,6 +356,7 @@ test('docs: boundary cases for frontPageProblems', () => {
     '401 characters': [valid('x'.repeat(401)), ['README.md line 10: a paragraph of 401 characters; the limit is 400.']],
     'CRLF, 161 lines': [valid(...lines(161)).replace(/\n/g, '\r\n'), ['README.md has 161 lines; the limit is 160.']],
     'a list item ends a paragraph, a lazy line continues it': [valid('a'.repeat(300), '- '.concat('b'.repeat(300)), 'c'.repeat(200)), ['README.md line 11: a paragraph of 503 characters; the limit is 400.']],
+    'a comment, then another first line': [valid().replace('flowchart TD', '%% a comment\ngraph TD'), ['README.md: the mermaid block starts with "graph TD", not flowchart LR or flowchart TD.']],
     'a mermaid block with only blank lines': [valid().replace('flowchart TD\n  a --> b', ''), ['README.md: the mermaid block starts with "", not flowchart LR or flowchart TD.']],
     'an unclosed fence hides counts, not headlines': [valid('```text', 'It runs 104 small fixtures.', H), ['README.md has the benchmark headline 2 times; it needs exactly one.']],
     'counts with commas, several on a line': [valid('It ran 1,024 commits and 3 Agents.'), [
