@@ -10,6 +10,7 @@ import {
   BENCH_OUTPUTS,
   BRIEF_ROLES,
   BUILTIN_RULES,
+  CHECK_KINDS,
   CHECK_OUTPUT_LINES,
   DEFAULT_CONFIG,
   HOST_NEXT_STEP,
@@ -32,6 +33,7 @@ import {
   autoAnswerCount,
   benchFailure,
   blankRoots,
+  changePromotion,
   changedPaths,
   charterFiles,
   charterGlobs,
@@ -76,13 +78,17 @@ import {
   jobOnlyFindings,
   jobRules,
   lastReviewed,
+  lessonsToFile,
+  lessonsToPromote,
   lintMermaid,
   localSplitStatus,
+  markSeen,
   matchesAny,
   mergeConfig,
   mergeLockHeld,
   missingBoundaryProbes,
   missingIoTrace,
+  missingLessonRows,
   missingProbesBeyond,
   missingSkills,
   needsPlanReview,
@@ -99,6 +105,8 @@ import {
   planReviewAhead,
   planStarts,
   priceRecord,
+  promotionOf,
+  promotionTicket,
   relativeLinks,
   renderBrief,
   renderBriefs,
@@ -130,12 +138,14 @@ import {
   slugify,
   stageDurations,
   stalledJobs,
+  suggestCheckKind,
   summarizeTestOutput,
   summarizeUsage,
   surfacesFromPaths,
   usageRecords,
   validatePrDescription,
   validateTickets,
+  waitingLessonsFor,
   waitingOnChecks,
   waivedNote,
 } from '../factory/lib/core.mjs';
@@ -4796,6 +4806,9 @@ const REQUIRED_ANCHORS = [
   'decideLoopStall',
   'reviewFindings',
   'repeatsValue',
+  'promotionOf',
+  'waitingLessonsFor',
+  'missingLessonRows',
   'afterGrill',
   'autoAnswerHeld',
   'parseGrill',
@@ -6043,7 +6056,7 @@ test('role brief: a lesson for all reaches every brief, one for grill only the g
 
 test('role brief: lessons are cut to the reader before the cap', () => {
   assert.equal(cfg.memory.maxLessonsInBrief, 12);
-  const lessons = [...Array.from({ length: 13 }, (_, i) => roleLesson(`B${i}`, ['builder'], 9)), roleLesson('G1', ['grill']), roleLesson('G2', ['grill'])];
+  const lessons = [...Array.from({ length: 13 }, (_, i) => roleLesson(`B${i}`, ['builder'], 2)), roleLesson('G1', ['grill']), roleLesson('G2', ['grill'])];
   const grill = renderBrief(briefJob, lessons, cfg, [], 'grill');
   assert.ok(grill.includes('**Spec check**\n- Lesson G1 text. [G1]\n- Lesson G2 text. [G2]'), grill);
   assert.doesNotMatch(renderBrief(briefJob, lessons, cfg), /Lesson G\d/);
@@ -7413,4 +7426,417 @@ test('afterReviews records a failed round and stops one that repeats the last be
   for (const reviewSignatures of [undefined, null, {}, [null]]) assert.equal(afterReviews(job(2, { code: fail(A, [1]), qa: pass(A) }, reviewSignatures), cfg).stall, undefined, JSON.stringify(reviewSignatures));
   assert.deepEqual(afterReviews(job(2, { code: pass(B), qa: pass(B) }, [r1.record]), cfg), { done: true, stage: 'approve', failed: [] }, 'an all-pass round has no record');
   assert.deepEqual(afterReviews(job(2, { code: fail(B, [1]) }, [r1.record]), cfg), { done: false, pending: ['qa'] }, 'pending has no record');
+});
+
+// Recurring lessons wait for a check (#152): the promotion record, the ticket, the briefs and the grill's lesson table.
+const PROMO_NOW = '2026-05-05T00:00:00.000Z';
+const promoLesson = (over = {}) => ({ id: 'L7', text: 'Lesson L7 text.', agents: ['builder'], types: [], surfaces: [], jobs: ['j1'], seen: 3, createdAt: '2026-01-02T03:04:05.000Z', updatedAt: '2026-01-03T00:00:00.000Z', ...over });
+const WAITING_RECORD = { state: 'waiting', kind: 'spec-done', draft: null, issue: null, filedAt: null, check: null, landedAt: null, since: '2026-01-01T00:00:00.000Z' };
+const LANDED_RECORD = { ...WAITING_RECORD, state: 'landed', check: 'missingIoTrace in core', landedAt: '2026-02-01T00:00:00.000Z' };
+const DERIVED = { state: 'waiting', kind: 'slop-rule', draft: null, issue: null, filedAt: null, check: null, landedAt: null, since: '2026-01-03T00:00:00.000Z' };
+const withPromoteAfter = (n) => ({ ...cfg, memory: { ...cfg.memory, promoteAfter: n } });
+
+test('promotionOf: a valid record as stored, else waiting from the seen count, and never a throw (AC1)', () => {
+  const derivedFrom = [undefined, null, 'x', [], { state: 'landed' }, { ...WAITING_RECORD, issue: 0 }, { ...WAITING_RECORD, issue: 1.5 },
+    { ...WAITING_RECORD, issue: '7', filedAt: 'now' }, { ...WAITING_RECORD, draft: 'x'.repeat(19) }, { ...WAITING_RECORD, kind: 'lint' },
+    { ...WAITING_RECORD, filedAt: '2026-01-01' }, { ...LANDED_RECORD, check: null }];
+  for (const promotion of derivedFrom) assert.deepEqual(promotionOf(promoLesson({ promotion })), DERIVED, JSON.stringify(promotion));
+  assert.deepEqual(promotionOf(promoLesson({ promotion: { ...WAITING_RECORD, extra: 1 } })), WAITING_RECORD, 'extra keys are dropped');
+  assert.deepEqual(Object.keys(promotionOf(promoLesson({ promotion: { ...WAITING_RECORD, extra: 1 } }))), Object.keys(WAITING_RECORD));
+  assert.deepEqual(promotionOf(promoLesson({ promotion: LANDED_RECORD })), LANDED_RECORD);
+  assert.deepEqual(promotionOf(promoLesson({ seen: 1, promotion: LANDED_RECORD })), LANDED_RECORD, 'a landed record holds at any seen count');
+  const filed = { ...WAITING_RECORD, issue: 241, filedAt: PROMO_NOW, draft: 'a draft of twenty or more characters' };
+  assert.deepEqual(promotionOf(promoLesson({ promotion: filed })), filed);
+  assert.equal(promotionOf(promoLesson({ seen: 2 })), null);
+  for (const n of [0, '3', null, 2.5]) {
+    assert.equal(promotionOf(promoLesson({ seen: 2 }), withPromoteAfter(n)), null, `promoteAfter ${n} reads as 3`);
+    assert.deepEqual(promotionOf(promoLesson(), withPromoteAfter(n)), DERIVED, `promoteAfter ${n} reads as 3`);
+  }
+  assert.deepEqual(promotionOf(promoLesson(), null), DERIVED, 'a null config reads as 3');
+  assert.equal(promotionOf(promoLesson({ seen: 4 }), withPromoteAfter(5)), null);
+  assert.equal(promotionOf(promoLesson({ seen: '3' })), null);
+  assert.equal(promotionOf(promoLesson({ updatedAt: undefined })).since, null);
+  for (const bad of [null, undefined, [null], 'L7', 7]) assert.equal(promotionOf(bad), null, String(bad));
+});
+
+test('suggestCheckKind: from who the lesson is for (AC2)', () => {
+  for (const agents of [['spec'], ['grill'], ['design'], ['builder', 'spec']]) assert.equal(suggestCheckKind({ agents }), 'spec-done', agents.join());
+  assert.equal(suggestCheckKind({ agents: ['builder', 'all'] }), 'slop-rule');
+  for (const agents of [['all'], ['reviewers'], [], undefined, 'spec', null]) assert.equal(suggestCheckKind({ agents }), 'gate-check', String(agents));
+  assert.equal(suggestCheckKind(null), 'gate-check');
+  assert.deepEqual(CHECK_KINDS, ['slop-rule', 'spec-done', 'gate-check']);
+});
+
+test('changePromotion: each change, the refusals in order, and every record reads back as written (AC3)', () => {
+  const below = promoLesson({ id: 'L1', seen: 1 });
+  const list = [below, promoLesson()];
+  const frozen = JSON.stringify(list);
+  const ok = (lessons, id, change, c = cfg) => {
+    const r = changePromotion(lessons, id, change, c, PROMO_NOW);
+    assert.deepEqual(promotionOf(r.lesson, c), r.lesson.promotion, `${id} ${JSON.stringify(change)} round trips`);
+    return r;
+  };
+  const refuses = (lessons, id, change, message, c = cfg) => assert.throws(() => changePromotion(lessons, id, change, c, PROMO_NOW), (e) => e instanceof Error && e.message === message, `${id} ${JSON.stringify(change)}`);
+
+  const kind = ok(list, 'L7', { draft: { kind: 'gate-check' } });
+  assert.deepEqual(kind.lesson.promotion, { ...DERIVED, kind: 'gate-check' });
+  assert.equal(kind.lessons[0], below, 'every other lesson is the same object');
+  assert.deepEqual([kind.lesson.seen, kind.lesson.jobs, kind.lesson.updatedAt], [3, ['j1'], '2026-01-03T00:00:00.000Z']);
+  assert.equal(JSON.stringify(list), frozen, 'the input is not mutated');
+  const sep = String.fromCharCode(0x2028);
+  const text = ok(list, 'L7', { draft: { text: `  first line of the draft\r\nsecond${sep}line of it  ` } });
+  assert.equal(text.lesson.promotion.draft, 'first line of the draft\nsecond line of it');
+  const both = ok(text.lessons, 'L7', { draft: { kind: 'spec-done', text: 'x'.repeat(1500) } });
+  assert.deepEqual([both.lesson.promotion.kind, both.lesson.promotion.draft.length], ['spec-done', 1500]);
+  const noTime = ok([promoLesson({ updatedAt: undefined })], 'L7', { draft: { kind: 'gate-check' } });
+  assert.equal(noTime.lesson.promotion.since, PROMO_NOW, 'a derived record without a time takes now');
+
+  const filed = ok(list, 'L7', { filed: { issue: 241 } });
+  assert.deepEqual([filed.lesson.promotion.issue, filed.lesson.promotion.filedAt], [241, PROMO_NOW]);
+  refuses(filed.lessons, 'L7', { filed: { issue: 242 } }, 'Lesson L7 already has ticket #241.');
+  for (const issue of [0, 1.5, '7', null, undefined]) refuses(list, 'L7', { filed: { issue } }, "Lesson L7's ticket must be a whole number of 1 or more.");
+
+  const landed = ok(list, 'L1', { landed: { check: '  missingIoTrace\n in   core.mjs  ' } });
+  assert.deepEqual(landed.lesson.promotion, { state: 'landed', kind: 'slop-rule', draft: null, issue: null, filedAt: null, check: 'missingIoTrace in core.mjs', landedAt: PROMO_NOW, since: PROMO_NOW });
+  const again = ok(landed.lessons, 'L1', { landed: { check: 'a second check landed here' } });
+  assert.deepEqual([again.lesson.promotion.check, again.lesson.promotion.since], ['a second check landed here', PROMO_NOW]);
+  for (const check of ['short', 'x'.repeat(201), null, 7]) refuses(list, 'L7', { landed: { check } }, "Lesson L7's check must be 10 to 200 characters on one line.");
+
+  const filedLanded = ok(filed.lessons, 'L7', { landed: { check: 'missingIoTrace in core' } });
+  const reopened = ok(filedLanded.lessons, 'L7', { reopen: true });
+  assert.deepEqual(reopened.lesson.promotion, { ...DERIVED, issue: 241, filedAt: PROMO_NOW });
+  refuses(list, 'L7', { reopen: true }, 'Lesson L7 is not landed, so there is nothing to reopen.');
+  refuses(list, 'L1', { reopen: true }, 'Lesson L1 is not landed, so there is nothing to reopen.');
+
+  const landedMsg = (doing) => `Lesson L7's check has landed (missingIoTrace in core); run lesson landed L7 --reopen before ${doing}.`;
+  refuses(filedLanded.lessons, 'L7', { draft: { kind: 'gate-check' } }, landedMsg('changing its draft'));
+  refuses([promoLesson({ promotion: LANDED_RECORD })], 'L7', { filed: { issue: 3 } }, landedMsg('filing it'));
+  refuses(list, 'L1', { draft: { kind: 'gate-check' } }, 'Lesson L1 is not waiting for a check (seen 1 of 3).');
+  refuses(list, 'L1', { filed: { issue: 3 } }, 'Lesson L1 is not waiting for a check (seen 1 of 3).');
+  refuses(list, 'L7', { draft: { kind: 'gate-check' } }, 'Lesson L7 is not waiting for a check (seen 3 of 5).', withPromoteAfter(5));
+  refuses(list, 'L7', { filed: { issue: 3 } }, 'Lesson L7 is not waiting for a check (seen 3 of 5).', withPromoteAfter(5));
+
+  refuses(list, 'L7', { draft: {} }, 'A draft change gives kind, text or both.');
+  refuses(list, 'L7', { draft: { kind: undefined, text: undefined } }, 'A draft change gives kind, text or both.');
+  for (const k of [null, '', 'lint']) refuses(list, 'L7', { draft: { kind: k } }, "Lesson L7's check kind must be one of slop-rule, spec-done, gate-check.");
+  for (const t of [null, '', 'x'.repeat(19), `  ${'x'.repeat(19)}  `, 'x'.repeat(1501), 5]) refuses(list, 'L7', { draft: { text: t } }, "Lesson L7's draft must be 20 to 1500 characters.");
+  const shape = 'A promotion change is exactly one of draft, filed, landed or reopen.';
+  for (const change of [{}, null, [], 'draft', { bogus: 1 }, { reopen: false }, { draft: {}, landed: {} }]) refuses(list, 'L7', change, shape);
+  refuses(list, 'L99', { draft: { kind: 'gate-check' } }, 'No lesson L99');
+  refuses(null, 'L7', { reopen: true }, 'No lesson L7');
+
+  // Which refusal wins: one pair from each adjacent level.
+  refuses([promoLesson({ id: 'L2', seen: 2 })], 'L2', { draft: { kind: 'bogus' } }, "Lesson L2's check kind must be one of slop-rule, spec-done, gate-check.");
+  refuses([promoLesson({ promotion: LANDED_RECORD })], 'L7', { draft: { text: 'short' } }, "Lesson L7's draft must be 20 to 1500 characters.");
+  refuses(list, 'L99', { filed: { issue: 0 } }, 'No lesson L99');
+  refuses(list, 'L99', { draft: {}, landed: {} }, shape);
+});
+
+test('promotion: sightings and edits keep the record, and the views read it (AC4)', () => {
+  const kept = { ...WAITING_RECORD, issue: 241, filedAt: PROMO_NOW };
+  const list = [promoLesson({ promotion: kept }), promoLesson({ id: 'L8', text: 'Lesson L8 says something else.', seen: 1 })];
+  assert.deepEqual(markSeen(list, 'L7', 'j2', PROMO_NOW).lessons[0].promotion, kept);
+  assert.deepEqual(editLesson(list, 'L7', { text: 'Lesson L7 reworded in full.' }, PROMO_NOW).lesson.promotion, kept);
+  const added = addLesson(list, { text: 'A brand new lesson about something.' }, PROMO_NOW);
+  assert.equal(Object.hasOwn(added.lesson, 'promotion'), false);
+  assert.equal(Object.hasOwn(addLesson(list, { text: 'Lesson L8 says something else.' }, PROMO_NOW).lessons[1], 'promotion'), false);
+
+  const derived = promoLesson({ id: 'L9', text: 'Lesson L9 text here.' });
+  const landed = promoLesson({ id: 'L10', text: 'Lesson L10 text here.', promotion: LANDED_RECORD });
+  const all = [...list, landed, derived];
+  assert.deepEqual(lessonsToPromote(all).map((l) => l.id), ['L7', 'L9']);
+  assert.deepEqual(lessonsToFile(all).map((l) => l.id), ['L9']);
+  for (const bad of [null, undefined, {}, 'x']) assert.deepEqual([lessonsToPromote(bad), lessonsToFile(bad)], [[], []]);
+  assert.deepEqual(lessonsToPromote([null, 7, derived]), [derived]);
+});
+
+test('waitingLessonsFor: the brief\'s filter, whoever the lesson is for, and never a throw (AC5)', () => {
+  const feature = { type: 'feature', surfaces: ['logic'] };
+  assert.deepEqual(waitingLessonsFor(feature, [{ id: 'L7', seen: 3 }]).map((l) => l.id), ['L7']);
+  assert.deepEqual(waitingLessonsFor({ type: 'feature', surfaces: 'logic' }, [promoLesson({ surfaces: ['logic'] })]), []);
+  const many = Array.from({ length: 15 }, (_, i) => promoLesson({ id: `L${i + 1}`, agents: [['builder'], ['reviewers'], ['approver']][i % 3] }));
+  assert.equal(waitingLessonsFor(feature, many, { ...cfg, memory: { ...cfg.memory, maxLessonsInBrief: 2 } }).length, 15);
+  const tagged = [promoLesson({ id: 'L1', types: ['bug'] }), promoLesson({ id: 'L2', surfaces: ['ui'] }), promoLesson({ id: 'L3', surfaces: ['ui', 'logic'] }), promoLesson({ id: 'L4', seen: 2 })];
+  assert.deepEqual(waitingLessonsFor(feature, tagged).map((l) => l.id), ['L3']);
+  assert.deepEqual(waitingLessonsFor({ type: 'bug', surfaces: ['ui'] }, tagged).map((l) => l.id), ['L1', 'L2', 'L3']);
+  // Bad shapes on the lesson read as empty, so the lesson applies to every job; bad job fields read as none.
+  assert.deepEqual(waitingLessonsFor(feature, [promoLesson({ types: 'bug', surfaces: [7] })]).map((l) => l.id), ['L7']);
+  assert.deepEqual(waitingLessonsFor({ type: 7, surfaces: ['logic'] }, [promoLesson({ types: ['bug'] })]).map((l) => l.id), ['L7']);
+  assert.deepEqual(waitingLessonsFor('job', [promoLesson({ surfaces: ['logic'] })]), []);
+  assert.deepEqual(waitingLessonsFor(null, [promoLesson()]).map((l) => l.id), ['L7']);
+  assert.deepEqual(waitingLessonsFor(null, null), []);
+  assert.deepEqual(waitingLessonsFor({}, [null]), []);
+});
+
+test('promotionTicket: the key, the title cut after blanking, and the whole body (AC6)', () => {
+  const tick = (s) => '`'.repeat(s);
+  const draft = `Use ${tick(3)}js fences${tick(3)} around the rule text here.`;
+  const lesson = promoLesson({ agents: ['builder', 'spec'], jobs: ['j1', 'j2'], seen: 4, text: 'Never cut a path before blanking it.', promotion: { ...WAITING_RECORD, kind: 'slop-rule', draft } });
+  const t = promotionTicket(lesson);
+  assert.equal(t.key, 'lesson:L7:20260102030405000');
+  assert.equal(t.title, 'Turn lesson L7 into a check (slop-rule): Never cut a path before blanking it.');
+  assert.equal(t.body, [
+    "A lesson in the factory's memory has gone wrong 4 times, at or over `memory.promoteAfter` (3). Advice is not working: it needs a check.",
+    '',
+    '**The lesson** (L7, for builder, spec)',
+    '',
+    tick(3), 'Never cut a path before blanking it.', tick(3),
+    '',
+    '**Seen in jobs:** `j1`, `j2`',
+    '',
+    '**Drafted check (slop-rule)**',
+    '',
+    tick(4), draft, tick(4),
+    '',
+    '**Done when** the check is on the default branch and someone has run `node factory/bin/job.mjs lesson landed L7 --check "<what and where>"`. Until then, every job whose brief carries this lesson answers it in the `## Lessons waiting for a check` table of its spec check. Closing this ticket without a check leaves the lesson waiting.',
+    '',
+    '---',
+    'Filed automatically by the software factory from its lessons.',
+    'Factory-Source: lesson:L7:20260102030405000',
+  ].join('\n'));
+
+  const templates = {
+    'slop-rule': 'Add a `slop.rules` entry to `factory/factory.config.json` (`name`, `pattern`, optional `paths`, `message`, `severity`) whose pattern, within the subset `docs/configuration.md` lists under "Project slop rules", matches the added lines this lesson warns about. Use `flag` when it can also match correct code.',
+    'spec-done': 'Add a reader in `factory/lib/core.mjs`, called by `spec-done` beside `missingIoTrace`, that refuses a spec repeating this mistake, with a test in `test/core.test.mjs` and a case in `bench/cases/`.',
+    'gate-check': 'Add a check the gate runs that fails a build repeating this mistake: a `checks` entry in `factory/factory.config.json`, or a `scanDiff` rule in `factory/lib/core.mjs` with a test.',
+  };
+  for (const [kind, template] of Object.entries(templates)) {
+    assert.ok(promotionTicket(promoLesson({ promotion: { ...WAITING_RECORD, kind } })).body.includes(`**Drafted check (${kind})**\n\n${template}\n\n**Done when**`), kind);
+  }
+
+  const bare = promotionTicket({ id: 'L7', seen: 3 });
+  assert.equal(bare.key, 'lesson:L7:0');
+  assert.equal(bare.title, 'Turn lesson L7 into a check (gate-check): ');
+  assert.ok(bare.body.includes('**The lesson** (L7, for everyone)') && bare.body.includes('**Seen in jobs:** none recorded'));
+  assert.equal(promotionTicket({ id: 'L7', seen: 3, createdAt: 'no digits', jobs: 'j1', agents: [1], text: 5 }).key, 'lesson:L7:0');
+  for (const bad of [null, undefined, [null], promoLesson({ seen: 2 }), promoLesson({ promotion: LANDED_RECORD })]) assert.equal(promotionTicket(bad), null);
+
+  // Blanked before the cut, counted from 1: the root straddles code point 60.
+  const straddle = { id: 'L7', seen: 3, text: `${'a'.repeat(57)}/home/u/notes and more words here` };
+  const blank = (s) => s.replaceAll('/home/u', '<root>');
+  assert.equal(promotionTicket(straddle, cfg, blank).title, `Turn lesson L7 into a check (gate-check): ${'a'.repeat(57)}<ro...`);
+  assert.ok(promotionTicket(straddle, cfg, blank).body.includes(`${'a'.repeat(57)}<root>/notes and more words here`));
+  for (const odd of ['not a function', () => 7, () => null]) assert.equal(promotionTicket(straddle, cfg, odd).title, `Turn lesson L7 into a check (gate-check): ${'a'.repeat(57)}/ho...`);
+  const emoji = String.fromCodePoint(0x1F600);
+  const title = promotionTicket({ id: 'L7', seen: 3, text: `${'b'.repeat(59)}${emoji}tail` }).title;
+  assert.ok(title.endsWith(`${'b'.repeat(59)}${emoji}...`), title);
+  assert.equal(title.isWellFormed(), true, 'no lone surrogate');
+  assert.equal(promotionTicket({ id: 'L7', seen: 3, text: 'c'.repeat(60) }).title.endsWith('c'.repeat(60)), true, 'exactly 60 code points get no ...');
+});
+
+test('renderBrief: lessons waiting for a check get their own section in the full, spec and grill briefs (AC7)', () => {
+  const job = { ...briefJob, plan: { ...briefJob.plan, specCheck: true } };
+  const waiting = promoLesson();
+  const other = roleLesson('L2', ['all']);
+  const intro = (role) => `This copy is for the ${ROLE_LABEL[role]}: only that stage's skills and the lessons for it and for everyone. The full brief is \`brief.md\`.`;
+  const held = 'Until it lands, the spec check answers each one in the "## Lessons waiting for a check" table of `grill-<n>.md`, and `job.mjs grill` refuses the file without a readable row for each. Spec writer: meet each one in the spec.';
+  const section = (sentence, ticket = 'ticket not filed yet') => `## Lessons waiting for a check\n\nThese mistakes have happened 3 or more times, and the check that would catch them has not landed yet. ${sentence}\n\n- [L7] Lesson L7 text. (gone wrong 3 times; drafted check: slop-rule; ${ticket})\n\n## Lessons from earlier jobs\n\n`;
+  for (const role of [null, 'spec', 'grill']) {
+    const brief = renderBrief(job, [waiting, other], cfg, [], role);
+    assert.ok(brief.includes(section(held)), `${role}: ${brief}`);
+    assert.equal(brief.split('Lesson L7 text.').length, 2, `${role}: L7 appears once`);
+    assert.ok(brief.includes('- Lesson L2 text. [L2]'));
+    if (role) assert.ok(brief.includes(`${intro(role)} It also lists every lesson waiting for a check, whoever it is for.\n`), role);
+    const alone = renderBrief(job, [waiting], cfg, [], role);
+    assert.ok(alone.endsWith('## Lessons from earlier jobs\n\nNone besides the ones waiting for a check above.\n'), `${role}: ${alone}`);
+  }
+  for (const role of ['intake', 'design', 'builder', 'reviewers']) {
+    const brief = renderBrief(job, [waiting], cfg, [], role);
+    assert.doesNotMatch(brief, /waiting for a check/, role);
+    assert.equal(brief.includes('- Lesson L7 text. (this has gone wrong 3 times) [L7]'), role === 'builder', role);
+    assert.ok(brief.includes(`${intro(role)}\n`), role);
+  }
+  const filed = promoLesson({ promotion: { ...DERIVED, issue: 241, filedAt: PROMO_NOW } });
+  assert.ok(renderBrief(job, [filed], cfg).includes(section(held, 'ticket #241')));
+  assert.ok(renderBrief(briefJob, [waiting], cfg).includes(section('This job has no spec check to hold it to them, so read each one before you start.')));
+  const tight = { ...cfg, memory: { ...cfg.memory, maxLessonsInBrief: 1 } };
+  const capped = renderBrief(job, [waiting, promoLesson({ id: 'L8', text: 'Lesson L8 text.' }), other], tight);
+  assert.ok(capped.includes('- [L8] Lesson L8 text.') && capped.includes('- Lesson L2 text. [L2]'), 'waiting lessons do not count against the cap');
+  // Before intake every brief is as today, and the waiting lesson stays in the normal list.
+  const before = { title: 'Add export', type: 'feature', surfaces: [] };
+  const full = renderBrief(before, [promoLesson({ agents: ['all'] })], cfg);
+  assert.ok(full.includes('This job has not been through intake yet.'));
+  assert.ok(full.includes('## Lessons from earlier jobs\n\nEach of these') && full.includes('- Lesson L7 text. (this has gone wrong 3 times) [L7]'));
+  for (const role of [null, 'spec', 'grill']) {
+    const brief = renderBrief(before, [promoLesson({ agents: ['all'] })], cfg, [], role);
+    assert.doesNotMatch(brief, /## Lessons waiting for a check|has no spec check/, String(role));
+  }
+});
+
+test('renderLessons: waiting lessons with their drafted tickets, then the checks that landed (AC8)', () => {
+  const waiting = promoLesson();
+  const filed = promoLesson({ id: 'L8', text: 'Lesson L8 text.', promotion: { ...WAITING_RECORD, issue: 241, filedAt: PROMO_NOW } });
+  const landed = promoLesson({ id: 'L14', text: 'Lesson L14 text.', promotion: LANDED_RECORD });
+  const quiet = promoLesson({ id: 'L2', text: 'Lesson L2 text.', seen: 1 });
+  const md = renderLessons([quiet, waiting, filed, landed], cfg);
+  const ticket = (l) => promotionTicket(l, cfg);
+  const expected = [
+    '## Waiting for a check', '',
+    `### ${ticket(waiting).title}`, '', 'Ticket: not filed yet', '', ticket(waiting).body, '',
+    `### ${ticket(filed).title}`, '', 'Ticket: #241', '', ticket(filed).body, '',
+    '## Checks that landed', '', '- [L14] missingIoTrace in core (landed 2026-02-01)', '',
+    '## All lessons', '',
+  ].join('\n');
+  assert.ok(md.includes(`not by hand.\n\n${expected}`), md);
+  assert.doesNotMatch(md, /Keeps happening/);
+  const none = renderLessons([quiet], cfg);
+  assert.doesNotMatch(none, /## Waiting for a check|## Checks that landed/);
+  assert.match(renderLessons([landed], cfg), /not by hand\.\n\n## Checks that landed\n/);
+});
+
+// The spec check's "## Lessons waiting for a check" table (AC9, AC10): every row of the spec's Boundary probes table that is a unit test.
+const LESSON_HEADING = '## Lessons waiting for a check';
+const LESSON_REASON = 'the spec gives the whole regex for every line';
+const lessonRow = (id = 'L7', result = 'met', reason = LESSON_REASON) => `| ${id} | ${result} | ${reason} |`;
+const LESSON_HEADER = '| Lesson | Result | Reason |';
+const LESSON_SEP = '|---|---|---|';
+const lessonTable = (...rows) => [LESSON_HEADER, LESSON_SEP, ...(rows.length ? rows : [lessonRow()])].join('\n');
+const lessonSection = (...lines) => [LESSON_HEADING, ...lines].join('\n');
+const GOOD_LESSONS = lessonSection(lessonTable());
+const PROBES_SECTION = '## Probes beyond the spec\n\n| Probe | Input | Expected |\n|---|---|---|\n| list empty | `first([])` | pass |';
+const GRILL_HEAD = '# Spec check, round 1: REVISE\n\n## Verdict\nOne gap, settled by the code.\n\n## Questions for a human\nNone.\n\n'
+  + '## Gaps the spec writer should close\n- **Gap:** what an empty list returns.\n  **Answer:** return null.\n  **Repeats:** no\n  **Needs a human:** no\n\n'
+  + '## Claims checked\nThe claim about `src/app.js` holds.\n';
+const lessonGrill = (section, claims = '') => `${GRILL_HEAD}${claims}\n${section}\n\nRESULT: result=revise summary="one gap"\n`;
+const unreadUnder = (label) => `content the factory does not read under "${label}"`;
+const LESSON_JOB = { type: 'feature', surfaces: ['logic'] };
+const L7_WAITING = [{ id: 'L7', text: 'Lesson L7 text.' }];
+const ZWSP = String.fromCharCode(0x200b);
+const TICKS3 = '`'.repeat(3);
+
+// [probe, grill text, rules, options]: options.result (default revise), options.format (revise and ask only),
+// options.waiting, or options.lessons and options.cfg to compute it with waitingLessonsFor.
+const LESSON_PROBES = [
+  ['S1 missing: no heading', lessonGrill(''), ['lesson-row-missing']],
+  ['S1 missing: nothing waiting', lessonGrill(''), [], { waiting: [] }],
+  ['S1 missing: L7 is for bugs only', lessonGrill(''), [], { lessons: [promoLesson({ types: ['bug'] })] }],
+  ['S1 twice: empty, then the good row', lessonGrill(`${LESSON_HEADING}\n\n${GOOD_LESSONS}`), ['lesson-row-missing'], { format: [unreadUnder(LESSON_HEADING)] }],
+  ['S1 twice: clear', lessonGrill(`${LESSON_HEADING}\n\n${GOOD_LESSONS}`), ['lesson-row-missing'], { result: 'clear' }],
+  ['S1 stray: trailing colon', lessonGrill(`${LESSON_HEADING}:\n${lessonTable()}`), ['lesson-row-missing'], { format: [unreadUnder(`${LESSON_HEADING}:`)] }],
+  ['S1 stray: lower case', lessonGrill(`## lessons waiting for a check\n${lessonTable()}`), [], { format: [unreadUnder('## lessons waiting for a check')] }],
+  ['S1 stray: lower case, clear', lessonGrill(`## lessons waiting for a check\n${lessonTable()}`), [], { result: 'clear' }],
+  ['S1 stray: zero-width space in the heading', lessonGrill(`## Lessons ${ZWSP}waiting for a check\n${lessonTable()}`), []],
+  ['S2 missing: no header', lessonGrill(lessonSection(LESSON_SEP, lessonRow())), ['lesson-row-missing']],
+  ['S2 twice: the header again', lessonGrill(lessonSection(LESSON_HEADER, LESSON_SEP, LESSON_HEADER, lessonRow())), []],
+  ['S2 stray: Why as the header', lessonGrill(lessonSection('| Lesson | Result | Why |', LESSON_SEP, lessonRow())), ['lesson-row-missing']],
+  ['S3 missing: no separator', lessonGrill(lessonSection(LESSON_HEADER, lessonRow())), ['lesson-row-missing']],
+  ['S3 twice: two separators', lessonGrill(lessonSection(LESSON_HEADER, LESSON_SEP, LESSON_SEP, lessonRow())), []],
+  ['S3 stray: two cells', lessonGrill(lessonSection(LESSON_HEADER, '|---|---|', lessonRow())), ['lesson-row-missing']],
+  ['S4 missing: no row', lessonGrill(lessonSection(LESSON_HEADER, LESSON_SEP)), ['lesson-row-missing']],
+  ['S4 twice: two good rows', lessonGrill(lessonSection(lessonTable(lessonRow(), lessonRow()))), ['lesson-row-repeated']],
+  ['S4 stray: in an HTML comment', lessonGrill(lessonSection('<!--', lessonTable(), '-->')), ['lesson-row-missing'], { format: [unreadUnder(LESSON_HEADING)] }],
+  ['S4 stray: in an HTML comment, clear', lessonGrill(lessonSection('<!--', lessonTable(), '-->')), ['lesson-row-missing'], { result: 'clear' }],
+  ['S4 stray: in a code fence', lessonGrill(lessonSection(TICKS3, lessonTable(), TICKS3)), ['lesson-row-missing'], { format: [unreadUnder(LESSON_HEADING)] }],
+  ['S4 stray: four cells', lessonGrill(lessonSection(lessonTable('| L7 | met | a reason long enough to count here | extra |'))), ['lesson-row-unreadable']],
+  ['S4 stray: indented row', lessonGrill(lessonSection(LESSON_HEADER, LESSON_SEP, ` ${lessonRow()}`)), ['lesson-row-missing'], { format: [unreadUnder(LESSON_HEADING)] }],
+  ['S4 stray: blank before the row', lessonGrill(lessonSection(LESSON_HEADER, LESSON_SEP, '', lessonRow())), ['lesson-row-missing'], { format: [unreadUnder(LESSON_HEADING)] }],
+  ['S4 stray: blank before the row, clear', lessonGrill(lessonSection(LESSON_HEADER, LESSON_SEP, '', lessonRow())), ['lesson-row-missing'], { result: 'clear' }],
+  ['lesson any: in backticks', lessonGrill(lessonSection(lessonTable(lessonRow('`L7`')))), []],
+  ['lesson any: bold lower case', lessonGrill(lessonSection(lessonTable(lessonRow('**l7**')))), []],
+  ['lesson any: L07', lessonGrill(lessonSection(lessonTable(lessonRow('L07')))), ['lesson-row-missing']],
+  ['lesson any: [L7]', lessonGrill(lessonSection(lessonTable(lessonRow('[L7]')))), ['lesson-row-missing']],
+  ['lesson any: only L8', lessonGrill(lessonSection(lessonTable(lessonRow('L8')))), ['lesson-row-missing']],
+  ['result any: Met', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'Met')))), []],
+  ['result any: NOT APPLICABLE', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'NOT APPLICABLE')))), []],
+  ['result any: two spaces', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'not  applicable')))), []],
+  ['result any: n/a', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'n/a')))), ['lesson-row-unreadable']],
+  ['result any: met.', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'met.')))), ['lesson-row-unreadable']],
+  ['result any: gap, revise', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'gap')))), []],
+  ['reason any: nineteen letters', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'met', 'abcdefghij  klmnopqrs')))), ['lesson-row-unreadable']],
+  ['reason any: twenty letters', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'met', 'abcdefghij klmnopqrst')))), []],
+  ['reason any: digits', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'met', '1'.repeat(25))))), ['lesson-row-unreadable']],
+  ['reason any: accented', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'met', String.fromCharCode(0xe9).repeat(25))))), ['lesson-row-unreadable']],
+  ['outcome any: clear with gap', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'gap')))), ['lesson-gap-cleared'], { result: 'clear' }],
+  ['outcome any: ask with gap', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'gap')))), [], { result: 'ask' }],
+  ['outcome any: clear with met', lessonGrill(GOOD_LESSONS), [], { result: 'clear' }],
+  ['S1 stray: two spaces after ##', lessonGrill(`##  Lessons waiting for a check\n${lessonTable()}`), ['lesson-row-missing'], { format: [unreadUnder('##  Lessons waiting for a check')] }],
+  ['S1 twice: a fenced decoy, clear', lessonGrill(GOOD_LESSONS, `${TICKS3}\n${LESSON_HEADING}\n${LESSON_HEADER}\n${LESSON_SEP}\n${TICKS3}\n`), [], { result: 'clear' }],
+  ['S1 twice: a fenced decoy', lessonGrill(GOOD_LESSONS, `${TICKS3}\n${LESSON_HEADING}\n${LESSON_HEADER}\n${LESSON_SEP}\n${TICKS3}\n`), [],
+    { format: [TICKS3, LESSON_HEADING, LESSON_HEADER, LESSON_SEP, TICKS3].map((l) => `${unreadUnder('## Claims checked')}: "${l}"`) }],
+  ['S2 stray: bold header cell', lessonGrill(lessonSection('| **Lesson** | Result | Reason |', LESSON_SEP, lessonRow())), ['lesson-row-missing']],
+  ['S3 stray: four cells', lessonGrill(lessonSection(LESSON_HEADER, '|---|---|---|---|', lessonRow())), ['lesson-row-missing']],
+  ['S3 stray: aligned', lessonGrill(lessonSection(LESSON_HEADER, '|:--|:-:|--:|', lessonRow())), []],
+  ['S4 stray: no closing pipe', lessonGrill(lessonSection(lessonTable(`| L7 | met | ${LESSON_REASON}`))), []],
+  ['S4 stray: prose after the row', lessonGrill(lessonSection(lessonTable(), 'And one more thing.')), [], { format: [unreadUnder(LESSON_HEADING)] }],
+  ['lesson any: fullwidth', lessonGrill(lessonSection(lessonTable(lessonRow(String.fromCharCode(0xff2c, 0xff17))))), []],
+  ['lesson any: L7.', lessonGrill(lessonSection(lessonTable(lessonRow('L7.')))), ['lesson-row-missing']],
+  ['lesson any: two L8 rows', lessonGrill(lessonSection(lessonTable(lessonRow(), lessonRow('L8'), lessonRow('L8')))), ['lesson-row-repeated'],
+    { waiting: [...L7_WAITING, { id: 'L8', text: 'Lesson L8 text.' }] }],
+  ['reason any: escaped pipe', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'met', 'a \\| b and well over twenty letters')))), []],
+  ['S4 stray: a bare pipe', lessonGrill(lessonSection(LESSON_HEADER, LESSON_SEP, '|')), ['lesson-row-missing']],
+  ['S4 stray: one cell', lessonGrill(lessonSection(lessonTable('| L7 |'))), ['lesson-row-unreadable']],
+  ['S4 twice: good and four cells', lessonGrill(lessonSection(lessonTable(lessonRow(), `| L7 | met | ${LESSON_REASON} | x |`))), ['lesson-row-repeated']],
+  ['S1 stray: trailing space', lessonGrill(`${LESSON_HEADING} \n${lessonTable()}`), [], { format: [unreadUnder(LESSON_HEADING)] }],
+  ['S1 stray: trailing space, clear', lessonGrill(`${LESSON_HEADING} \n${lessonTable()}`), [], { result: 'clear' }],
+  ['S1 stray: ###', lessonGrill(`#${LESSON_HEADING}\n${lessonTable()}`), ['lesson-row-missing'], { format: [unreadUnder(`#${LESSON_HEADING}`)] }],
+  ['S1 missing: no types or surfaces keys', lessonGrill(''), ['lesson-row-missing'], { lessons: [{ id: 'L7', text: 'Lesson L7 text.', seen: 3 }] }],
+  ['S1 missing: promoteAfter 5', lessonGrill(''), [], { lessons: [promoLesson()], cfg: withPromoteAfter(5) }],
+  ['lesson any: L 7', lessonGrill(lessonSection(lessonTable(lessonRow('L 7')))), ['lesson-row-missing']],
+  ['S2 stray: an extra empty header cell', lessonGrill(lessonSection('| Lesson | Result | Reason | |', LESSON_SEP, lessonRow())), ['lesson-row-missing']],
+  ['S4 stray: a quoted row', lessonGrill(lessonSection(LESSON_HEADER, LESSON_SEP, `> ${lessonRow()}`)), ['lesson-row-missing'], { format: [unreadUnder(LESSON_HEADING)] }],
+  ['S1 stray: a leading space', lessonGrill(` ${LESSON_HEADING}\n${lessonTable()}`), ['lesson-row-missing'], { format: [unreadUnder(LESSON_HEADING)] }],
+  ['S1 stray: a tab after ##', lessonGrill(`##\tLessons waiting for a check\n${lessonTable()}`), ['lesson-row-missing'], { format: [unreadUnder('##\tLessons waiting for a check')] }],
+  ['result any: bold met', lessonGrill(lessonSection(lessonTable(lessonRow('L7', '**met**')))), []],
+  ['S1 stray: CR LF', lessonGrill(GOOD_LESSONS).replace(/\n/g, '\r\n'), []],
+  ['result any: Gap, clear', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'Gap')))), ['lesson-gap-cleared'], { result: 'clear' }],
+  ['S2 stray: text after the last pipe', lessonGrill(lessonSection('| Lesson | Result | Reason | x', LESSON_SEP, lessonRow())), ['lesson-row-missing']],
+  ['lesson any: zero-width space inside', lessonGrill(lessonSection(lessonTable(lessonRow(`L${ZWSP}7`)))), []],
+  ['S3 stray: spaced separator', lessonGrill(lessonSection(LESSON_HEADER, '| --- | --- | --- |', lessonRow())), []],
+  ['S1 missing: no lessons, clear', lessonGrill(''), [], { lessons: [], result: 'clear' }],
+  ['S2 stray: capitals', lessonGrill(lessonSection('| LESSON | RESULT | REASON |', LESSON_SEP, lessonRow())), []],
+  ['result any: hyphen', lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'not-applicable')))), ['lesson-row-unreadable']],
+  ['S4 stray: a tab before the row', lessonGrill(lessonSection(LESSON_HEADER, LESSON_SEP, `\t${lessonRow()}`)), ['lesson-row-missing'], { format: [unreadUnder(LESSON_HEADING)] }],
+  ['S4 twice: a second table', lessonGrill(lessonSection(lessonTable(), '', lessonTable())), [], { format: [unreadUnder(LESSON_HEADING)] }],
+  ['S4 twice: a second table, clear', lessonGrill(lessonSection(lessonTable(), '', lessonTable())), [], { result: 'clear' }],
+  ['S1 stray: lessons, then probes', lessonGrill(`${GOOD_LESSONS}\n\n${PROBES_SECTION}`), []],
+  ['S1 stray: probes, then lessons', lessonGrill(`${PROBES_SECTION}\n\n${GOOD_LESSONS}`), []],
+  ['S2 stray: prose before the table', lessonGrill(lessonSection('First a word.', lessonTable())), [], { format: [unreadUnder(LESSON_HEADING)] }],
+  ['S2 stray: prose before the table, clear', lessonGrill(lessonSection('First a word.', lessonTable())), [], { result: 'clear' }],
+  ['lesson any: L7 and L70', lessonGrill(lessonSection(lessonTable(lessonRow(), lessonRow('L70')))), [], { waiting: [...L7_WAITING, { id: 'L70', text: 'Lesson L70 text.' }] }],
+  ['S4 twice: L8 before L7', lessonGrill(lessonSection(lessonTable(lessonRow('L8'), lessonRow()))), [], { waiting: [...L7_WAITING, { id: 'L8', text: 'Lesson L8 text.' }] }],
+  ['S4 stray: an empty last cell', lessonGrill(lessonSection(lessonTable(`| L7 | met | ${LESSON_REASON} | |`))), ['lesson-row-unreadable']],
+  ['lesson any: L_7', lessonGrill(lessonSection(lessonTable(lessonRow('L_7')))), []],
+  ['lesson any: L7, L8 in one cell', lessonGrill(lessonSection(lessonTable(lessonRow('L7, L8')))), ['lesson-row-missing', 'lesson-row-missing'],
+    { waiting: [...L7_WAITING, { id: 'L8', text: 'Lesson L8 text.' }] }],
+  ['S1 stray: right after the title', GRILL_HEAD.replace('\n\n## Verdict', `\n\n${GOOD_LESSONS}\n\n## Verdict`), []],
+];
+
+test('missingLessonRows and the grill format: every unit row of the Boundary probes table (AC9, AC10)', () => {
+  assert.equal(LESSON_PROBES.length, 89, 'the 95 rows of the spec table but the 6 job tests');
+  for (const [name, text, rules, options = {}] of LESSON_PROBES) {
+    const result = options.result ?? 'revise';
+    const waiting = options.waiting ?? (options.lessons ? waitingLessonsFor(LESSON_JOB, options.lessons, options.cfg ?? cfg).map(({ id, text: t }) => ({ id, text: t })) : L7_WAITING);
+    const found = missingLessonRows({ text, file: 'grill-1.md', result, waiting });
+    assert.deepEqual(found.map((p) => p.rule), rules, `${name}: ${JSON.stringify(found)}`);
+    if (result !== 'clear') assert.deepEqual(grillFormatProblems(parseGrill(text)), (options.format ?? []).map((f) => `the spec check file has ${f}`), name);
+  }
+});
+
+test('missingLessonRows: the messages, the defaults, and no throw on any shape (AC10)', () => {
+  const at = (text, result = 'revise', waiting = L7_WAITING, file = 'grill-1.md') => missingLessonRows({ text, file, result, waiting }).map((p) => p.message);
+  assert.deepEqual(at(lessonGrill('')), ['grill-1.md has no row for lesson L7 in its "## Lessons waiting for a check" table (header | Lesson | Result | Reason |, then |---|---|---|). Add "| L7 | met, gap or not applicable | why, in at least 20 letters |". The lesson says: Lesson L7 text.']);
+  assert.deepEqual(at(lessonGrill(lessonSection(lessonTable(lessonRow(), lessonRow(), lessonRow())))), ['grill-1.md has 3 rows for lesson L7; give it exactly one.']);
+  assert.deepEqual(at(lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'n/a'))))), [`The row for lesson L7 in grill-1.md cannot be read: Result must be met, gap or not applicable, and Reason needs at least 20 letters. The row is: | L7 | n/a | ${LESSON_REASON} |`]);
+  assert.deepEqual(at(lessonGrill(lessonSection(lessonTable(lessonRow('L7', 'gap')))), 'clear'), ['grill-1.md says lesson L7 is a gap, but the result is clear. Record the gap under "## Gaps the spec writer should close" with --result revise, or answer met or not applicable.']);
+  assert.match(missingLessonRows({ text: '', waiting: [{ id: 'L7', text: 7 }] })[0].message, /^the spec check file has no row for lesson L7 .*The lesson says: $/);
+  for (const arg of [null, undefined, [null], 'x', {}, { waiting: 'L7' }, { waiting: [null, 7, { id: 7 }, { text: 'no id' }] }]) assert.deepEqual(missingLessonRows(arg), [], JSON.stringify(arg));
+  assert.deepEqual(missingLessonRows({ text: null, waiting: L7_WAITING }).map((p) => p.rule), ['lesson-row-missing']);
+});
+
+test('grill format: each table heading keeps its own first-table count, and only the first lessons table is read (AC9)', () => {
+  const spec = '# Spec\n\n## Plan\n\n1. Change `parseGrill`.\n';
+  for (const body of [`${GOOD_LESSONS}\n\n${PROBES_SECTION}`, `${PROBES_SECTION}\n\n${GOOD_LESSONS}`]) {
+    const text = lessonGrill(body);
+    assert.deepEqual(grillFormatProblems(parseGrill(text)), []);
+    assert.deepEqual(missingLessonRows({ text, file: 'grill-1.md', result: 'revise', waiting: L7_WAITING }), []);
+    assert.deepEqual(missingProbesBeyond({ spec, text, file: 'grill-1.md' }, cfg), []);
+  }
+  const unread = [`the spec check file has ${unreadUnder(LESSON_HEADING)}`];
+  const blankFirst = lessonGrill(lessonSection(LESSON_HEADER, LESSON_SEP, '', lessonRow()));
+  assert.deepEqual(grillFormatProblems(parseGrill(blankFirst)), unread);
+  assert.deepEqual(missingLessonRows({ text: blankFirst, result: 'revise', waiting: L7_WAITING }).map((p) => p.rule), ['lesson-row-missing']);
+  const secondTable = lessonGrill(lessonSection(lessonTable(), '', lessonTable()));
+  assert.deepEqual(grillFormatProblems(parseGrill(secondTable)), unread);
+  assert.deepEqual(missingLessonRows({ text: secondTable, result: 'revise', waiting: L7_WAITING }), []);
+  assert.deepEqual(grillFormatProblems(parseGrill(lessonGrill(`${PROBES_SECTION}\n\n${PROBES_SECTION.split('\n').slice(2).join('\n')}`))), [], 'a second probes table is read as today');
 });
