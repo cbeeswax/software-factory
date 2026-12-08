@@ -847,45 +847,37 @@ export function resolveImportList(text, kind) {
   let bottom = blocks.at(-1).end;
   while (bottom < lines.length && g.entry.test(lines[bottom])) bottom++;
   if (bottom < lines.length && g.close.test(lines[bottom])) bottom++;
-  // The span's lines with each block replaced by `pick(block)`, 0-based [top, bottom).
-  const statement = (pick) => {
+  // Lines [from, to) (0-based) with each block replaced by `pick(block)`; the span by default.
+  const replaced = (pick, from = top, to = bottom) => {
     const out = [];
-    let i = top;
+    let i = from;
     for (const b of blocks) { out.push(...lines.slice(i, b.start - 1), ...pick(b)); i = b.end; }
-    return [...out, ...lines.slice(i, bottom)];
+    return [...out, ...lines.slice(i, to)];
   };
-  const notPlain = `a conflict block is not inside a plain named import from ${kind.module} on every side`;
-  const sides = parseSides(['ours', 'base', 'theirs'].map((side) => statement((b) => b[side])), g);
-  if (!sides) return no(notPlain);
+  const sides = parseSides(['ours', 'base', 'theirs'].map((side) => replaced((b) => b[side])), g);
+  if (!sides) return no(`a conflict block is not inside a plain named import from ${kind.module} on every side`);
 
-  const entries = (b) => Object.fromEntries(['ours', 'base', 'theirs'].map((side) => [side, sectionEntries(b[side], g)]));
-  if (blocks.some((b) => { const e = entries(b); return e.base.some((x) => !e.ours.includes(x) || !e.theirs.includes(x)); })) return no('a side removed or changed an imported name');
-  const [layout, indent] = [sides[0].layout, sides.flatMap((s) => s.indents)[0] ?? '  '];
+  for (const b of blocks) {
+    const e = Object.fromEntries(['ours', 'base', 'theirs'].map((side) => [side, sectionEntries(b[side], g)]));
+    if (e.base.some((x) => !e.ours.includes(x) || !e.theirs.includes(x))) return no('a side removed or changed an imported name');
+    Object.assign(b, { added: { ours: e.ours.filter((x) => !e.base.includes(x)), theirs: e.theirs.filter((x) => !e.base.includes(x)) }, union: [...new Set([...e.ours, ...e.theirs])].sort() });
+  }
+  const indent = sides.flatMap((s) => s.indents)[0] ?? '  ';
   const resolve = (b) => {
-    const e = entries(b);
-    const union = [...new Set([...e.ours, ...e.theirs])].sort();
-    if (layout === 'one') return [`import { ${union.join(', ')} }${sides[0].tail}`];
+    if (sides[0].layout === 'one') return [`import { ${b.union.join(', ')} }${sides[0].tail}`];
     const open = g.open.test(b.ours[0] ?? '') ? [b.ours[0]] : [];
     const close = g.close.test(b.ours.at(-1) ?? '') ? [b.ours.at(-1)] : [];
-    return [...open, ...union.map((n) => `${indent}${n},`), ...close];
+    return [...open, ...b.union.map((n) => `${indent}${n},`), ...close];
   };
-  const resolved = parseImport(statement(resolve), g);
-  if (sides.some((s) => bindsTwice(s.entries)) || (resolved && bindsTwice(resolved.entries))) return no('the import would bind a name twice');
-  if (!parseSides([statement(resolve)], g)) return no('the resolved import does not re-parse');
+  const merged = parseSides([replaced(resolve)], g);
+  if ([...sides, ...(merged ?? [])].some((s) => bindsTwice(s.entries))) return no('the import would bind a name twice');
+  if (!merged) return no('the resolved import does not re-parse');
 
-  const out = [];
-  let i = 0;
-  for (const b of blocks) { out.push(...lines.slice(i, b.start - 1), ...resolve(b)); i = b.end; }
-  out.push(...lines.slice(i));
-  const joined = out.join('\n');
+  const joined = replaced(resolve, 0, lines.length).join('\n');
   return {
     ok: true,
     text: crlf ? joined.replace(/\n/g, '\r\n') : joined,
-    blocks: blocks.map((b) => {
-      const e = entries(b);
-      const added = (side) => e[side].filter((x) => !e.base.includes(x));
-      return { start: b.start, end: b.end, statement: top + 1, ours: added('ours'), theirs: added('theirs'), resolved: [...new Set([...e.ours, ...e.theirs])].sort() };
-    }),
+    blocks: blocks.map((b) => ({ start: b.start, end: b.end, statement: top + 1, ours: b.added.ours, theirs: b.added.theirs, resolved: b.union })),
   };
 }
 
