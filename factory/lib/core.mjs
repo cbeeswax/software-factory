@@ -222,6 +222,13 @@ export const DEFAULT_CONFIG = {
       'RESOLVERS',
       'classifyBaseConflict',
       'resolveImportList',
+      'BENCH_MARKERS',
+      'BENCH_HEADLINE',
+      'BENCH_OUTPUTS',
+      'resolveHeadline',
+      'completeRegeneration',
+      'needsRegeneration',
+      'benchPresent',
       'specCriteria',
       'noteItems',
       'itemEvidence',
@@ -245,6 +252,8 @@ export const DEFAULT_CONFIG = {
       'blockJob',
       'comment(',
       'resolveGateConflict',
+      'regenerateBench',
+      'restoreGateWrites',
     ],
   },
   collect: { label: 'factory:triage', autoQueue: false, maxPerRun: 5, sources: [] },
@@ -729,10 +738,10 @@ export function decideBaseCheck({ gatedHead, head, keepsPinned = null, baseInHea
  * A conflict with `conflicted` (an array of job.mjs's conflict facts) that classifyBaseConflict finds mechanical is
  * resolved by the gate itself (`next: 'resolve'`); without the array the answer is today's.
  */
-export function decideGateBase({ baseInHead, dirty, ahead, merge, conflicted }, kinds = MECHANICAL_KINDS) {
+export function decideGateBase({ baseInHead, dirty, ahead, merge, conflicted, bench }, kinds = MECHANICAL_KINDS) {
   if (merge === 'conflict') {
     if (!Array.isArray(conflicted)) return { next: 'build', rule: 'gate-base-conflict' };
-    const resolution = classifyBaseConflict(conflicted, kinds);
+    const resolution = classifyBaseConflict(conflicted, kinds, { bench });
     if (resolution.mechanical) return { next: 'resolve', rule: 'gate-base-mechanical', resolution };
     return { next: 'build', rule: 'gate-base-conflict', refused: resolution.refused };
   }
@@ -757,11 +766,21 @@ export function conflictRegions(text) {
 
 /**
  * The base conflicts the gate resolves itself, without a builder round. Frozen on purpose: a config key would let a
- * project widen a rule that skips the builder. Each kind names its resolver in RESOLVERS by name.
+ * project widen a rule that skips the builder. Each kind names its resolver in RESOLVERS by name. A kind that
+ * `needs: 'bench'` applies only in the factory's own repository (benchPresent), and matches its paths exactly.
  */
 export const MECHANICAL_KINDS = Object.freeze([
   Object.freeze({ kind: 'core-import-list', paths: Object.freeze(['**/*.mjs', '**/*.js']), module: 'core.mjs', resolver: 'import-union' }),
+  Object.freeze({ kind: 'bench-scorecard', paths: Object.freeze(['bench/SCORECARD.md', 'bench/scorecard.json']), resolver: 'regenerate', needs: 'bench' }),
+  Object.freeze({ kind: 'readme-headline', paths: Object.freeze(['README.md']), resolver: 'headline', needs: 'bench' }),
 ]);
+/** The tracked files that show a checkout is the factory's own repository: install.mjs never copies them into a project. */
+export const BENCH_MARKERS = Object.freeze(['install.mjs', 'bench/run.mjs', 'bench/bench.mjs', 'bench/adapter.mjs', 'bench/floor.json']);
+export const BENCH_OUTPUTS = Object.freeze(['bench/SCORECARD.md', 'bench/scorecard.json']);
+/** The bench the gate reruns on a merged tree: fixed, with no arguments, so it never passes --advance-replay. */
+export const BENCH_COMMAND = Object.freeze({ script: 'bench/run.mjs', timeoutMs: 300_000 });
+/** The README headline line that headline() in bench/bench.mjs renders; test/bench.test.mjs pins that they agree. */
+export const BENCH_HEADLINE = /^Planted problems detected: \d+ of \d+; false positives: \d+ of \d+; replay findings: \d+$/;
 
 const MARKERS = { ours: /^<{7}(?: |$)/, base: /^\|{7}(?: |$)/, middle: /^={7}$/, theirs: /^>{7}(?: |$)/ };
 const isMarker = (line) => Object.values(MARKERS).some((re) => re.test(line));
@@ -811,18 +830,17 @@ function parseSides(sides, g) {
 }
 
 /**
- * Resolves a file whose diff3 conflict blocks all lie in one plain named import from `kind.module`, where each side
- * only added names: each block becomes the sorted union of its two sides. The reasons are checked in the spec's order
- * (I1 to I8) over the whole file. Lines outside the blocks are kept byte for byte; uniform CR LF is kept.
+ * A conflicted file's diff3 blocks, read on its LF form ({ crlf, lines, blocks }, each block's sections as line
+ * arrays), or { reason } when its line endings are mixed, it has no block, or a block or stray marker is not diff3.
  */
-export function resolveImportList(text, kind) {
-  const no = (reason) => ({ ok: false, reason });
+function diff3Blocks(text) {
   const crlf = text.includes('\r');
-  if (crlf && text.replace(/\r\n/g, '').match(/[\r\n]/)) return no('the file mixes line endings');
+  if (crlf && text.replace(/\r\n/g, '').match(/[\r\n]/)) return { reason: 'the file mixes line endings' };
   const lines = (crlf ? text.replace(/\r\n/g, '\n') : text).split('\n');
   const regions = conflictRegions(lines.join('\n'));
-  if (!regions.length) return no('the file has no conflict markers');
+  if (!regions.length) return { reason: 'the file has no conflict markers' };
 
+  const notDiff3 = { reason: 'a conflict block is not in diff3 form' };
   const inBlock = new Set(regions.flatMap(([s, e]) => Array.from({ length: e - s + 1 }, (_, i) => s - 1 + i)));
   const blocks = [];
   for (const [start, end] of regions) {
@@ -831,10 +849,23 @@ export function resolveImportList(text, kind) {
     const [base, middle] = [at(MARKERS.base), at(MARKERS.middle)];
     const sound = MARKERS.theirs.test(lines[end - 1]) && base.length === 1 && middle.length === 1 && base[0] < middle[0]
       && !at(MARKERS.ours).length && !at(MARKERS.theirs).length;
-    if (!sound) return no('a conflict block is not in diff3 form');
+    if (!sound) return notDiff3;
     blocks.push({ start, end, ours: inner.slice(0, base[0]), base: inner.slice(base[0] + 1, middle[0]), theirs: inner.slice(middle[0] + 1) });
   }
-  if (lines.some((l, i) => !inBlock.has(i) && isMarker(l))) return no('a conflict block is not in diff3 form');
+  if (lines.some((l, i) => !inBlock.has(i) && isMarker(l))) return notDiff3;
+  return { crlf, lines, blocks };
+}
+
+/**
+ * Resolves a file whose diff3 conflict blocks all lie in one plain named import from `kind.module`, where each side
+ * only added names: each block becomes the sorted union of its two sides. The reasons are checked in the spec's order
+ * (I1 to I8) over the whole file. Lines outside the blocks are kept byte for byte; uniform CR LF is kept.
+ */
+export function resolveImportList(text, kind) {
+  const no = (reason) => ({ ok: false, reason });
+  const parsed = diff3Blocks(text);
+  if (parsed.reason) return no(parsed.reason);
+  const { crlf, lines, blocks } = parsed;
 
   const g = importGrammar(kind.module);
   for (let b = 1; b < blocks.length; b++) {
@@ -881,13 +912,34 @@ export function resolveImportList(text, kind) {
   };
 }
 
-// Module-private, so no caller can add a resolver: a kind's `resolver` must be an own key here.
-const RESOLVERS = Object.freeze({ 'import-union': resolveImportList });
+/**
+ * A README conflict whose every diff3 block holds only the benchmark headline: one BENCH_HEADLINE line on each side,
+ * and an empty base section or one such line. The gate replaces each block once the bench has rerun.
+ */
+export function resolveHeadline(text) {
+  if (typeof text !== 'string') return { ok: false, reason: 'the file cannot be read as UTF-8 text' };
+  const parsed = diff3Blocks(text);
+  if (parsed.reason) return { ok: false, reason: parsed.reason };
+  const one = (section) => section.length === 1 && BENCH_HEADLINE.test(section[0]);
+  if (!parsed.blocks.every((b) => one(b.ours) && one(b.theirs) && (!b.base.length || one(b.base)))) {
+    return { ok: false, reason: 'a conflict block holds a line other than the benchmark headline' };
+  }
+  return { ok: true, how: 'headline', blocks: parsed.blocks.map((b) => ({ start: b.start, end: b.end, ours: b.ours[0], base: b.base[0] ?? null, theirs: b.theirs[0] })) };
+}
+
+// Module-private, so no caller can add a resolver: a kind's `resolver` must be an own key here. A generated file's
+// contents are not inspected: the bench rewrites it from the merged code.
+const RESOLVERS = Object.freeze({ 'import-union': resolveImportList, regenerate: () => ({ ok: true, how: 'regenerate' }), headline: resolveHeadline });
 
 const MODES = ['100644', '100755'];
 const nonEmpty = (s) => typeof s === 'string' && s !== '';
-const wellFormedKind = (k) => isPlain(k) && nonEmpty(k.kind) && nonEmpty(k.module) && nonEmpty(k.resolver)
+const wellFormedKind = (k) => isPlain(k) && nonEmpty(k.kind) && nonEmpty(k.resolver) && (k.resolver !== 'import-union' || nonEmpty(k.module))
   && Array.isArray(k.paths) && k.paths.every((p) => typeof p === 'string');
+/** Is this the factory's own repository: does the `bench` fact list every bench marker? */
+const benchPresent = (bench) => Array.isArray(bench) && BENCH_MARKERS.every((m) => bench.includes(m));
+const usableKind = (k, bench) => wellFormedKind(k) && (k.needs === undefined || (k.needs === 'bench' && bench));
+// A kind with `needs` names exact files; matchesAny would read a backslash as a folder separator.
+const kindMatches = (path, k) => (k.needs === undefined ? matchesAny(path, k.paths) : k.paths.includes(path));
 
 /** Why the gate cannot resolve one conflicted file itself, or its resolution. */
 function classifyFile(f, kinds, seen) {
@@ -896,12 +948,13 @@ function classifyFile(f, kinds, seen) {
   if (!isPlain(stages) || Object.keys(stages).sort().join() !== '1,2,3') return { reason: 'git did not record all three stages of this file' };
   if (!['1', '2', '3'].every((k) => MODES.includes(stages[k])) || stages['2'] !== stages['3']) return { reason: "a side is not a regular file, or the two sides' modes differ" };
   if (typeof f.text !== 'string') return { reason: 'the file cannot be read as UTF-8 text' };
-  const matching = kinds.filter((k) => matchesAny(f.path, k.paths));
+  const matching = kinds.filter((k) => kindMatches(f.path, k));
   if (!matching.length) return { reason: 'no conflict kind the gate resolves applies to this path' };
   let first;
   for (const k of matching) {
-    const r = Object.hasOwn(RESOLVERS, k.resolver) ? RESOLVERS[k.resolver](f.text, k) : { ok: false, reason: `kind ${k.kind} names no resolver` };
-    if (r.ok) return { file: { path: f.path, kind: k.kind, how: 'text', text: r.text, blocks: r.blocks } };
+    const { ok, ...r } = Object.hasOwn(RESOLVERS, k.resolver) ? RESOLVERS[k.resolver](f.text, k) : { ok: false, reason: `kind ${k.kind} names no resolver` };
+    // A text resolver gives the final text; a regenerate or headline record waits for the bench (completeRegeneration).
+    if (ok) return { file: { path: f.path, kind: k.kind, how: 'text', ...r } };
     first ??= r.reason;
   }
   return { reason: first };
@@ -909,11 +962,13 @@ function classifyFile(f, kinds, seen) {
 
 /**
  * Which of the gate's conflicted files (job.mjs's gateConflictFacts) a mechanical kind resolves. Mechanical only when
- * every file resolves. Never throws: a malformed fact or kind refuses the file instead.
+ * every file resolves. `options.bench` is the bench markers tracked in the merge, for the kinds that need the bench.
+ * Never throws: a malformed fact, kind or option refuses the file instead.
  */
-export function classifyBaseConflict(conflicted, kinds = MECHANICAL_KINDS) {
+export function classifyBaseConflict(conflicted, kinds = MECHANICAL_KINDS, options) {
   if (!Array.isArray(conflicted)) return { mechanical: false, files: [], refused: [] };
-  const usable = Array.isArray(kinds) ? kinds.filter(wellFormedKind) : [];
+  const bench = benchPresent(isPlain(options) ? options.bench : undefined);
+  const usable = Array.isArray(kinds) ? kinds.filter((k) => usableKind(k, bench)) : [];
   const seen = new Map();
   for (const f of conflicted) if (isPlain(f) && nonEmpty(f.path)) seen.set(f.path, (seen.get(f.path) ?? 0) + 1);
   const files = [];
@@ -926,11 +981,114 @@ export function classifyBaseConflict(conflicted, kinds = MECHANICAL_KINDS) {
   return { mechanical: conflicted.length > 0 && !refused.length, files, refused };
 }
 
-/** The gate file section that lists each block the gate resolved, files then blocks in order. */
+/** Does a resolution need the bench rerun before it can be committed: does any file regenerate or hold a headline? */
+export function needsRegeneration(files) {
+  return Array.isArray(files) && files.some((f) => isPlain(f) && (f.how === 'regenerate' || f.how === 'headline'));
+}
+
+const sameBlocks = (a, b) => Array.isArray(b) && a.length === b.length
+  && a.every((x, i) => isPlain(b[i]) && ['start', 'end', 'ours', 'base', 'theirs'].every((k) => x[k] === b[i][k]));
+
+/**
+ * After the gate ran BENCH_COMMAND on the merged tree: the README text to write, the paths to stage and the completed
+ * file records, or { ok: false, reason }. `facts` holds the regenerated `scorecard` text, README's current text
+ * (`readme`), the BENCH_OUTPUTS that exist (`outputs`) and the paths the worktree changed (`changed`). README's headline
+ * blocks, and any stale headline line outside them, become the fresh headline; every other byte is kept. Never throws.
+ */
+export function completeRegeneration(resolution, facts) {
+  const no = (reason) => ({ ok: false, reason });
+  const files = isPlain(resolution) ? resolution.files : undefined;
+  if (!Array.isArray(files) || !files.every((f) => isPlain(f) && nonEmpty(f.path))) return no('the resolution cannot be read');
+  const { scorecard, readme, outputs, changed } = isPlain(facts) ? facts : {};
+  if (typeof scorecard !== 'string') return no('the regenerated bench/SCORECARD.md cannot be read');
+  const found = scorecard.split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => BENCH_HEADLINE.test(l));
+  if (found.length !== 1) return no('the regenerated bench/SCORECARD.md does not hold exactly one benchmark headline line');
+  const [headline] = found;
+  const missing = BENCH_OUTPUTS.find((p) => !(Array.isArray(outputs) ? outputs : []).includes(p));
+  if (missing) return no(`the bench did not write ${missing}`);
+  if (!Array.isArray(changed) || !changed.every((p) => typeof p === 'string')) return no('what the bench changed cannot be read');
+  const paths = files.map((f) => f.path);
+  const stray = changed.find((p) => !paths.includes(p) && !BENCH_OUTPUTS.includes(p));
+  if (stray !== undefined) return no(`the bench changed a file it does not generate: ${stray}`);
+  const record = files.find((f) => f.how === 'headline');
+  if (record && typeof readme !== 'string') return no('README.md cannot be read');
+  const now = record && resolveHeadline(readme);
+  if (record && !(now.ok && sameBlocks(now.blocks, record.blocks))) return no('README.md changed while the bench ran');
+
+  const rewritten = [];
+  let text = readme;
+  if (typeof readme === 'string') {
+    const lines = readme.split('\n');
+    const blocks = record ? record.blocks : [];
+    const cr = (line) => (line.endsWith('\r') ? '\r' : '');
+    const out = [];
+    for (let i = 0, b = 0; i < lines.length; i++) {
+      if (b < blocks.length && i + 1 === blocks[b].start) {
+        out.push(headline + cr(lines[blocks[b].end - 1]));
+        i = blocks[b++].end - 1;
+        continue;
+      }
+      const bare = lines[i].slice(0, lines[i].length - cr(lines[i]).length);
+      const stale = BENCH_HEADLINE.test(bare) && bare !== headline;
+      if (stale) rewritten.push({ line: i + 1, was: bare });
+      out.push(stale ? headline + cr(lines[i]) : lines[i]);
+    }
+    text = out.join('\n');
+  }
+  const written = typeof readme === 'string' && text !== readme;
+  const added = BENCH_OUTPUTS.filter((p) => !paths.includes(p));
+  const completed = files.map((f) => (f.how === 'regenerate' ? { ...f, conflicted: true } : f.how === 'headline' ? { ...f, rewritten, headline } : f));
+  return {
+    ok: true,
+    headline,
+    writes: written ? [{ path: 'README.md', text }] : [],
+    stage: [...paths, ...added, ...(written && !paths.includes('README.md') ? ['README.md'] : [])],
+    files: [
+      ...completed,
+      ...added.map((path) => ({ path, kind: 'bench-scorecard', how: 'regenerate', conflicted: false })),
+      ...(!record && rewritten.length ? [{ path: 'README.md', kind: 'readme-headline', how: 'headline', blocks: [], rewritten, headline }] : []),
+    ],
+  };
+}
+
+// For benchFailure: the line that names the error, and the lines that never do (Node's banner, stack frames).
+const BENCH_ERROR = /^[A-Za-z]*Error\b[^:\n]*: /;
+const NODE_BANNER = /^Node\.js v\d/;
+const STACK_FRAME = /^\s+at /;
+
+/** Why BENCH_COMMAND failed, for the gate file, from what execFileSync threw. Never throws. */
+export function benchFailure(e) {
+  const x = isPlain(e) ? e : {};
+  const clean = (s) => s.trim().replace(/`/g, '').slice(0, 200);
+  if (x.code === 'ETIMEDOUT') return `regenerating the bench timed out after ${BENCH_COMMAND.timeoutMs / 1000} s`;
+  if (Number.isInteger(x.status)) {
+    const lines = (s) => (typeof s === 'string' ? s.split('\n').map((l) => l.replace(/\r$/, '')) : []);
+    const [out, err] = [lines(x.stdout), lines(x.stderr)];
+    const line = err.findLast((l) => BENCH_ERROR.test(l)) ?? [...out, ...err].findLast((l) => /\S/.test(l) && !NODE_BANNER.test(l) && !STACK_FRAME.test(l));
+    const why = line === undefined ? '' : clean(line);
+    return `regenerating the bench failed (exit ${x.status})${why ? `: ${why}` : ''}`;
+  }
+  if (nonEmpty(x.code)) return `regenerating the bench could not run (${clean(x.code)})`;
+  if (nonEmpty(x.signal)) return `regenerating the bench was stopped by ${clean(x.signal)}`;
+  return 'regenerating the bench could not run (error)';
+}
+
+/** The gate file section that lists what the gate resolved: each import block, regenerated file and replaced headline. */
 export function renderResolvedConflicts(files) {
   const plain = (s) => String(s).replace(/`/g, '');
   const names = (list) => (list.length ? list.map((n) => `\`${plain(n)}\``).join(', ') : 'nothing');
-  const lines = files.flatMap((f) => f.blocks.map((b) => `- \`${plain(f.path)}\`, lines ${b.start}-${b.end} (${f.kind}, the import at line ${b.statement}): the branch added ${names(b.ours)}; the base added ${names(b.theirs)}; resolved to ${names(b.resolved)}.`));
+  const lines = files.flatMap((f) => {
+    const at = `- \`${plain(f.path)}\``;
+    const fresh = `replaced with the regenerated headline \`${plain(f.headline)}\`.`;
+    if (f.how === 'regenerate') return [`${at} (${plain(f.kind)}): ${f.conflicted === false ? 'did not conflict' : 'conflicted'}; regenerated by \`node ${BENCH_COMMAND.script}\` on the merged code.`];
+    if (f.how === 'headline') {
+      return [
+        ...f.blocks.map((b) => `${at}, lines ${b.start}-${b.end} (${plain(f.kind)}): the branch had \`${plain(b.ours)}\`; the base had \`${plain(b.theirs)}\`; ${fresh}`),
+        ...f.rewritten.map((w) => `${at}, line ${w.line} (${plain(f.kind)}): did not conflict; the stale headline \`${plain(w.was)}\` was ${fresh}`),
+      ];
+    }
+    return f.blocks.map((b) => `${at}, lines ${b.start}-${b.end} (${f.kind}, the import at line ${b.statement}): the branch added ${names(b.ours)}; the base added ${names(b.theirs)}; resolved to ${names(b.resolved)}.`);
+  });
   return `## Base conflicts the gate resolved\n\n${lines.join('\n')}`;
 }
 
