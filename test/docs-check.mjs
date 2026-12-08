@@ -63,3 +63,100 @@ export function docProblems(root, rel) {
   }
   return problems;
 }
+
+/** The lines of `text` split on /\r?\n/, without the empty element a final newline leaves. */
+function linesOf(text) {
+  const lines = text.split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+}
+
+/**
+ * Every fenced block of `lines`: its opener's 1-based line, its info string, the lines between the fences and whether a fence
+ * line sits at `i`. A line with at most three spaces then three or more backticks or tildes opens one; the next line made of at
+ * least as many of the same character, with optional spaces, closes it; an unclosed fence runs to the end.
+ */
+function fencesOf(lines) {
+  const blocks = [];
+  const inFence = new Array(lines.length).fill(false);
+  for (let i = 0; i < lines.length; i++) {
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i]);
+    if (!open) continue;
+    const [, mark, info] = open;
+    const block = { line: i + 1, info: info.trim(), body: [] };
+    inFence[i] = true;
+    for (i++; i < lines.length; i++) {
+      inFence[i] = true;
+      const close = lines[i].trim();
+      if (close.length >= mark.length && close === mark[0].repeat(close.length)) break;
+      block.body.push(lines[i]);
+    }
+    blocks.push(block);
+  }
+  return { blocks, inFence };
+}
+
+/** The bodies of the mermaid blocks of `text`, each as its lines: the fences whose info string's first word is `mermaid`. */
+export function mermaidBodies(text) {
+  return fencesOf(linesOf(text)).blocks.filter((b) => b.info.split(/\s+/)[0] === 'mermaid').map((b) => b.body);
+}
+
+/** Each paragraph outside fences and tables as { line, text }: its first line (1-based) and its visible text. */
+function paragraphsOf(lines, inFence) {
+  const paragraphs = [];
+  let open = null;
+  lines.forEach((line, i) => {
+    if (inFence[i] || !line.trim() || /^ {0,3}\|/.test(line)) {
+      open = null;
+      return;
+    }
+    if (!open || /^\s*(?:#|>|[-*+] |\d+[.)] )/.test(line)) {
+      open = { line: i + 1, parts: [] };
+      paragraphs.push(open);
+    }
+    open.parts.push(line.trim());
+  });
+  return paragraphs.map(({ line, parts }) => ({ line, text: parts.join(' ').replace(/\]\([^\s)]*(?: "[^"]*")?\)/g, ']') }));
+}
+
+const HEADLINE = 'Planted problems detected';
+const HAND_COPIED_COUNT = /\b\d[\d,]*\s+(?:small\s+)?(?:fixtures|cases|stages|lessons|rules|reviewers|tickets|agents|checks|commits)\b/gi;
+
+/**
+ * What keeps README.md from being a front page that reads in two minutes, one string per problem, in a fixed order: too many
+ * lines (160) or words (1500), a paragraph over 400 visible characters, not exactly one mermaid block or one that is not a
+ * flowchart, a fence with no language, not exactly one benchmark headline equal to `headline` (the scorecard's), and a count
+ * copied by hand into the prose, which goes stale.
+ */
+export function frontPageProblems(text, headline) {
+  const lines = linesOf(text);
+  const { blocks, inFence } = fencesOf(lines);
+  const problems = [];
+  if (lines.length > 160) problems.push(`README.md has ${lines.length} lines; the limit is 160.`);
+  const words = (text.match(/\S+/g) ?? []).length;
+  if (words > 1500) problems.push(`README.md has ${words} words; the limit is 1500.`);
+  for (const p of paragraphsOf(lines, inFence)) {
+    if (p.text.length > 400) problems.push(`README.md line ${p.line}: a paragraph of ${p.text.length} characters; the limit is 400.`);
+  }
+  const mermaid = blocks.filter((b) => b.info.split(/\s+/)[0] === 'mermaid');
+  if (mermaid.length !== 1) {
+    problems.push(`README.md has ${mermaid.length} mermaid blocks; it needs exactly one.`);
+  } else {
+    const first = (mermaid[0].body.find((l) => l.trim()) ?? '').trim();
+    if (first !== 'flowchart LR' && first !== 'flowchart TD') {
+      problems.push(`README.md: the mermaid block starts with "${first}", not flowchart LR or flowchart TD.`);
+    }
+  }
+  for (const b of blocks.filter((b) => !b.info)) problems.push(`README.md line ${b.line}: a fence with no language; draw diagrams in mermaid.`);
+  const headlines = lines.flatMap((l, i) => (l.includes(HEADLINE) ? [i] : []));
+  if (headlines.length !== 1) {
+    problems.push(`README.md has the benchmark headline ${headlines.length} times; it needs exactly one.`);
+  } else if (lines[headlines[0]] !== headline) {
+    problems.push(`README.md line ${headlines[0] + 1} is not the scorecard headline: ${headline}`);
+  }
+  lines.forEach((line, i) => {
+    if (inFence[i] || headlines.includes(i)) return;
+    for (const [match] of line.matchAll(HAND_COPIED_COUNT)) problems.push(`README.md line ${i + 1}: "${match}" is a hand-copied count.`);
+  });
+  return problems;
+}

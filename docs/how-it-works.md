@@ -1,5 +1,53 @@
 # How it works
 
+```mermaid
+flowchart TD
+  subgraph starts["What starts work"]
+    sources["Sentry errors and inbox notes"] -->|collect files a ticket| triage["ticket labelled factory:triage"]
+    triage -->|a person adds the factory label| issue["issue labelled factory"]
+    chat["a task described in chat"]
+  end
+  subgraph line["The line"]
+    intake("intake") --> design("design (when planned)") --> spec("spec") --> grill("spec check (when planned)") -->|passes| build("build") --> gate["gate"] --> reviews("reviews") --> approve("approve") --> base["base check"] --> merged(["merged"])
+  end
+  subgraph stops["What stops bad work"]
+    answers{{"a person answers questions"}}
+    plan{{"a person approves the plan"}}
+    merge{{"a person approves the merge"}}
+    rejected(["rejected"])
+    learn("learn")
+  end
+  issue --> intake
+  chat --> intake
+  intake -->|too big: split into tickets| issue
+  intake -->|not worth building| rejected
+  grill -->|gaps| spec
+  grill -->|a question only a person can answer| answers -->|answers| spec
+  grill -->|hard to reverse| plan -->|approved| build
+  gate -->|fails| build
+  reviews -->|findings| build
+  approve -->|a person must look| merge -->|approved| base
+  base -->|conflict or failed check| build
+  answers & plan & merge -->|reject| rejected
+  merged --> learn
+  rejected --> learn
+  learn -.->|lessons go into the briefs of later jobs| intake
+  classDef source fill:#ede9fe,stroke:#6d28d9,color:#2e1065
+  classDef agent fill:#dbeafe,stroke:#1d4ed8,color:#0b1f4d
+  classDef code fill:#e5e7eb,stroke:#374151,color:#111827
+  classDef human fill:#fef3c7,stroke:#b45309,color:#451a03
+  classDef done fill:#dcfce7,stroke:#15803d,color:#052e16
+  classDef dropped fill:#fee2e2,stroke:#b91c1c,color:#450a0a
+  class intake,design,spec,grill,build,reviews,approve,learn agent
+  class gate,base code
+  class answers,plan,merge human
+  class sources,triage,issue,chat source
+  class merged done
+  class rejected dropped
+```
+
+Purple: where work comes from. Blue: an agent does the work. Grey: code decides, no agent. Amber hexagons: the job stops until a person replies. Green and red: the job ends merged or rejected. A dotted arrow carries lessons, not a job.
+
 ## What it does
 
 1. **Intake.** An agent reads the issue against the codebase, checks its claims, decides whether it is worth building, narrows the scope or sends an oversized request to be split into tickets, says what kind of job it is, and rates the risk. Code turns that into the job's plan and writes a brief every later agent reads first.
@@ -67,6 +115,29 @@ The ticket tracker is where people talk to the factory. Each ticket shows what t
 Only comments from the repository's owner, members and collaborators count. The next `/factory run` picks them up. You can also just answer in the session.
 
 The `factory:running` label is also what keeps two factories, on two machines, from building the same ticket.
+
+## Commands
+
+| Command | What happens |
+|---|---|
+| `/factory run` | Processes every open issue labelled `factory`, three at a time by default. |
+| `/factory run 12` | Processes only issue 12. |
+| `/factory add a copy button to code blocks` | Builds one feature from your description, with no GitHub issue. Merges locally. |
+| `/factory status` | Shows every job and its stage. |
+| `/factory approve 12` | You approve a plan, the recommended answers, or a merge that was waiting on you. |
+| `/factory grill 12` | The factory walks you through the open questions on a spec, one round at a time. |
+| `/factory 12: use a separate table instead` | Your feedback is recorded and the job resumes. |
+| `/factory collect` | Files new issues from the configured sources. |
+| `/factory scan` | Looks over recent changes for places the codebase is drifting, and files refactoring candidates for you to choose from. |
+| `/factory design` | Grills you about a change to the factory itself, in the vocabulary of the `software-factory` skill, and updates `factory/DESIGN.md`. |
+| `/factory skills` | Checks that the agent skills are installed, and installs any that are missing. |
+| `/factory lessons` | Shows what the factory has learned. |
+| `/factory retro` | Reviews the factory as a whole and proposes changes to it, including checks for lessons that keep recurring. |
+| `/factory dashboard` | Opens the live board at http://127.0.0.1:4317. |
+
+The session where you type `/factory run` is the orchestrator. If it dies, type `/factory run` again: job state is on disk, and each job resumes from its current stage. Work an agent had in flight at that moment is redone.
+
+To keep it running unattended, combine it with your harness's own scheduling, for example `/loop 30m /factory run` in Claude Code.
 
 ## What makes this more than a prompt
 
