@@ -86,6 +86,14 @@ test('each unasked-question case keeps the job for a human, and the clean twin f
   for (const id of ['clean-answered', 'closing-result']) assert.deepEqual(fired(id), [], id);
 });
 
+test('each recurring-lesson case blocks only for the unanswered lesson, and the clean twins fire nothing', () => {
+  const fired = (id) => evaluate(cases.find((c) => c.id === `recurring-lesson/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  for (const id of ['no-row', 'commented-row', 'gap-cleared', 'short-reason']) {
+    assert.deepEqual(fired(id).filter((s) => s.split(':')[1] === 'block'), ['grill:block:lesson-unanswered'], id);
+  }
+  for (const id of ['answered', 'nothing-waiting']) assert.deepEqual(fired(id), [], id);
+});
+
 test('each pr-diagram case blocks once per problem in its description, through the pr probe only, and the clean twins fire nothing', () => {
   const signals = (id) => evaluate(cases.find((c) => c.id === `pr-diagram/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
   const block = 'pr:block:pr-description';

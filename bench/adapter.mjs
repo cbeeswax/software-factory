@@ -28,6 +28,7 @@ import {
   mergeConfig,
   missingBoundaryProbes,
   missingIoTrace,
+  missingLessonRows,
   parseGrill,
   planJob,
   renderBrief,
@@ -90,8 +91,13 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     for (const p of evidence) signals.push({ probe: 'evidence', outcome: 'block', rule: p.rule });
     // A fixture without a gate record is about something else, so its gate counts as one that ran checks.
     const job = { id: 'bench', title: 'bench', ...fixture.job, lastGate: fixture.checkSwap ? swapGate(fixture.checkSwap, cfg) : fixture.gate ?? { none: false, checks: [] }, plan: { autoMerge: true } };
-    // The spec check's write-time refusal: every grill fixture is a REVISE file, so each format problem blocks it.
-    if (fixture.grill !== undefined) signals.push(...grillFormatProblems(parseGrill(fixture.grill)).map(() => ({ probe: 'grill', outcome: 'block', rule: 'grill-format' })));
+    // The spec check's write-time refusal: a grill fixture is a REVISE file unless it says clear, as `grill` reads no format for clear.
+    if (fixture.grill !== undefined && fixture.grillResult !== 'clear') signals.push(...grillFormatProblems(parseGrill(fixture.grill)).map(() => ({ probe: 'grill', outcome: 'block', rule: 'grill-format' })));
+    // Lessons waiting for a check: `grill` refuses the file, for every result, without a readable row for each.
+    if (Array.isArray(fixture.waiting) && typeof fixture.grill === 'string') {
+      const rows = missingLessonRows({ text: fixture.grill, file: 'grill-1.md', result: fixture.grillResult ?? 'revise', waiting: fixture.waiting });
+      signals.push(...rows.map(() => ({ probe: 'grill', outcome: 'block', rule: 'lesson-unanswered' })));
+    }
     // The spec check's auto-answer: each reason the factory would not accept the recommendations itself.
     if (fixture.grill !== undefined) for (const h of afterGrill(job, 'ask', cfg, parseGrill(fixture.grill), [], fixture.files ?? files).held ?? []) signals.push({ probe: 'grill', outcome: 'human', rule: 'auto-answer-held' });
     for (const r of decideApproval({ job, recommendation: 'merge', files: touched }, cfg).reasons) signals.push({ probe: 'approval', outcome: 'human', rule: approvalRule(r) });

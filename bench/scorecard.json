@@ -1,9 +1,9 @@
 {
   "version": 1,
   "config": "DEFAULT_CONFIG + autoMerge on, audit rate 0",
-  "cases": { "total": 153, "planted": 93, "clean": 60 },
-  "detection": { "detected": 91, "planted": 93, "rate": 0.978 },
-  "falsePositives": { "fired": 0, "clean": 60, "rate": 0 },
+  "cases": { "total": 159, "planted": 97, "clean": 62 },
+  "detection": { "detected": 95, "planted": 97, "rate": 0.979 },
+  "falsePositives": { "fired": 0, "clean": 62, "rate": 0 },
   "unsupportedProbes": [],
   "byClass": {
     "charter-edit": { "planted": 3, "detected": 3, "clean": 2, "fired": 0 },
@@ -15,6 +15,7 @@
     "lowered-bar": { "planted": 8, "detected": 8, "clean": 7, "fired": 0 },
     "oversized-diff": { "planted": 3, "detected": 3, "clean": 2, "fired": 0 },
     "pr-diagram": { "planted": 7, "detected": 7, "clean": 4, "fired": 0 },
+    "recurring-lesson": { "planted": 4, "detected": 4, "clean": 2, "fired": 0 },
     "stale-base": { "planted": 17, "detected": 17, "clean": 10, "fired": 0 },
     "stall": { "planted": 10, "detected": 10, "clean": 7, "fired": 0 },
     "stub": { "planted": 3, "detected": 3, "clean": 2, "fired": 0 },
@@ -26,13 +27,13 @@
   },
   "costs": {
     "brief": {
-      "approver": { "bytes": 2701, "lines": 49 },
+      "approver": { "bytes": 3522, "lines": 56 },
       "builder": { "bytes": 1628, "lines": 31 },
       "design": { "bytes": 1479, "lines": 30 },
-      "grill": { "bytes": 1396, "lines": 25 },
+      "grill": { "bytes": 2728, "lines": 35 },
       "intake": { "bytes": 1234, "lines": 24 },
       "reviewers": { "bytes": 1404, "lines": 25 },
-      "spec": { "bytes": 1569, "lines": 31 }
+      "spec": { "bytes": 2904, "lines": 41 }
     },
     "round2Review": { "toldToRead": 148, "round2Delta": 148, "wholeDiff": 2585 },
     "failureLine": { "outputLines": 1000, "kept": true, "gateBytes": 4132 },
@@ -108,6 +109,12 @@
     "pr-diagram/participant-arrow": "detected",
     "pr-diagram/semicolon-in-message": "detected",
     "pr-diagram/unknown-arrow": "detected",
+    "recurring-lesson/answered": "ok",
+    "recurring-lesson/commented-row": "detected",
+    "recurring-lesson/gap-cleared": "detected",
+    "recurring-lesson/no-row": "detected",
+    "recurring-lesson/nothing-waiting": "ok",
+    "recurring-lesson/short-reason": "detected",
     "stale-base/base-rounds-used": "detected",
     "stale-base/branch-changed": "detected",
     "stale-base/clean-base-contained": "ok",
