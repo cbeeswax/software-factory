@@ -9,6 +9,7 @@
     "credential": { "detected": 3 },
     "debris": { "detected": 2 },
     "gate-off": { "detected": 2 },
+    "host-pending": { "detected": 4 },
     "lowered-bar": { "detected": 8 },
     "pr-diagram": { "detected": 7 },
     "stale-base": { "detected": 7 },

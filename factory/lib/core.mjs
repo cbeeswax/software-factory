@@ -17,6 +17,7 @@ export const DEFAULT_CONFIG = {
   concurrency: 3,
   maxRounds: 3,
   maxBaseRounds: 3, // rounds opened by a base conflict at merge time, before the next such conflict goes to a human
+  hostWaitMinutes: 30, // how long an approved merge waits for the host's checks that are still running; 0 turns waiting off
   maxGateFailures: 5,
   worktreeDir: '.factory/worktrees',
   comments: true,
@@ -156,6 +157,8 @@ export const DEFAULT_CONFIG = {
       'roundsUsed',
       'maxBaseRounds',
       'decideHostMerge',
+      'hostWaitMinutes',
+      'waitingOnChecks',
       'jobRules',
       'combineRuleSets',
       'decideGateBase',
@@ -251,6 +254,7 @@ export const DEFAULT_CONFIG = {
       'doMerge',
       'openPr',
       'commands.verdict',
+      'commands.merge',
       'commands.queue',
       'commands.split',
       'commands.gate',
@@ -759,8 +763,36 @@ export const HOST_NEXT_STEP = {
   'host-behind': 'approve-human to retry (the base check merges the base), or update the branch on the host.',
   'host-unreadable': 'Check the pull request on the host, then approve-human to retry.', 'host-queued': "Wait for the host's merge queue, then approve-human to record it.",
   'host-refused': 'Check the pull request on the host, then approve-human to retry; or reject.',
+  'host-pending': 'Wait: `merge <id>` merges once the checks pass.',
+  'host-slow-checks': 'Find out why the checks have not finished; once they pass, approve-human to retry.',
 };
 const GREEN_CONCLUSIONS = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
+const RUNNING_STATUSES = ['QUEUED', 'IN_PROGRESS', 'WAITING', 'PENDING', 'REQUESTED'];
+/** The longest one `merge` run waits for the host's checks, and the least time between two reads of the host. */
+export const HOST_WATCH_SLICE_MS = 8 * 60_000;
+export const HOST_POLL_MS = 15_000;
+/** A merge.lock older than this is stale even when its process looks alive: the pid may have been reused. */
+export const MERGE_LOCK_MAX_MS = 60 * 60_000;
+
+const green = (c) => (hostEnum(c?.status) === 'COMPLETED' && GREEN_CONCLUSIONS.includes(hostEnum(c?.conclusion))) || hostEnum(c?.state) === 'SUCCESS';
+const checkName = (c) => String(c?.name ?? c?.context ?? 'an unnamed check').replace(LINE_BREAKERS, ' ').slice(0, 100);
+/** A rollup entry is green, running or red; an unknown status or state is red, so it fails toward a human. */
+function checkState(c) {
+  if (!isPlain(c)) return 'red';
+  if (green(c)) return 'green';
+  const status = hostEnum(c.status);
+  if (status) return RUNNING_STATUSES.includes(status) ? 'running' : 'red';
+  return ['PENDING', 'EXPECTED'].includes(hostEnum(c.state)) ? 'running' : 'red';
+}
+/** Date.parse of a string, or null: a number or an array that Date.parse would read is not a recorded time. */
+const readTime = (v) => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : null; };
+/** hostWaitMinutes in milliseconds, or null when waiting is off. */
+function waitMs(cfg) {
+  const v = isPlain(cfg) ? cfg.hostWaitMinutes : undefined;
+  return Number.isFinite(v) && v > 0 ? v * 60_000 : null;
+}
+/** now - Date.parse(at) when both are readable, else NaN, which fails every comparison. */
+const ageOf = (now, at) => (Number.isFinite(now) && readTime(at) !== null ? now - readTime(at) : NaN);
 
 /** What stops the host merging a BLOCKED pull request, as far as its view says. Never empty. */
 function hostBlockers(view) {
@@ -768,14 +800,73 @@ function hostBlockers(view) {
   const decision = hostEnum(view.reviewDecision);
   if (decision === 'REVIEW_REQUIRED') blockers.push('a required review');
   if (decision === 'CHANGES_REQUESTED') blockers.push('changes requested by a reviewer');
-  const green = (c) => (hostEnum(c?.status) === 'COMPLETED' && GREEN_CONCLUSIONS.includes(hostEnum(c?.conclusion))) || hostEnum(c?.state) === 'SUCCESS';
   const checks = Array.isArray(view.statusCheckRollup) ? view.statusCheckRollup : [];
-  for (const c of checks.filter((x) => !green(x)).slice(0, 10)) blockers.push(String(c?.name ?? c?.context ?? 'an unnamed check').replace(LINE_BREAKERS, ' ').slice(0, 100));
+  for (const c of checks.filter((x) => !green(x)).slice(0, 10)) blockers.push(checkName(c));
   return blockers.length ? blockers : ['a ruleset or another branch rule'];
 }
 
-/** Will the host merge the pinned head? view: `gh pr view`'s parsed JSON, or null. when: 'approve' or 'merge'. */
-export function decideHostMerge(view, pinned, when) {
+/**
+ * A BLOCKED pull request: does it wait for checks that are only still running (`pending`), or stop for a person?
+ * facts: `{ now, pushed, since }` from job.mjs; a head the factory pushed less than hostWaitMinutes ago with no check
+ * reported yet also waits, and a wait that began hostWaitMinutes ago (or whose start cannot be read) stops.
+ */
+function blockedByHost(view, pinned, facts, cfg) {
+  const blockers = hostBlockers(view);
+  const stop = (rule, reason, names = blockers) => ({ next: 'wait', rule, reason, nextStep: HOST_NEXT_STEP[rule], blockers: names });
+  const blocked = stop('host-blocked', `The host blocks the merge: ${blockers.join(', ')}.`);
+  const rollup = view.statusCheckRollup ?? [];
+  const states = Array.isArray(rollup) ? rollup.map(checkState) : ['red'];
+  const ms = waitMs(cfg);
+  if (ms === null || states.includes('red') || ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(hostEnum(view.reviewDecision))) return blocked;
+  const f = isPlain(facts) ? facts : {};
+  const pushedAge = isPlain(f.pushed) && readSha(f.pushed.head) === readSha(pinned) ? ageOf(f.now, f.pushed.at) : NaN;
+  const runningNames = rollup.filter((_, i) => states[i] === 'running').slice(0, 10).map(checkName);
+  if (!runningNames.length && !(pushedAge >= 0 && pushedAge < ms)) return blocked;
+  const names = runningNames.length ? runningNames : ['checks the host has not reported yet'];
+  const age = ageOf(f.now, f.since);
+  if (f.since === null || f.since === undefined || (age >= 0 && age < ms)) {
+    return { next: 'pending', rule: 'host-pending', reason: `The host's checks are still running: ${names.join(', ')}.`, nextStep: HOST_NEXT_STEP['host-pending'], blockers: names };
+  }
+  if (age >= ms) return stop('host-slow-checks', `The host's checks are still running after ${Math.floor(age / 60_000)} minutes: ${names.join(', ')}.`, names);
+  return stop('host-slow-checks', `The host's checks are still running, and when the factory began waiting for them cannot be read: ${names.join(', ')}.`, names);
+}
+
+/** How long one `merge` run waits now: at most HOST_WATCH_SLICE_MS, and never past the wait's deadline. arg: `{ now, since }`. */
+export function hostWaitSlice(arg, cfg = DEFAULT_CONFIG) {
+  const ms = waitMs(cfg);
+  const since = isPlain(arg) ? readTime(arg.since) : null;
+  if (ms === null || since === null || !Number.isFinite(arg.now) || arg.now < since) return 0;
+  return Math.min(HOST_WATCH_SLICE_MS, Math.max(0, since + ms - arg.now));
+}
+
+/** When a wait that began at `since` goes to a person (ISO), or null when waiting is off or that cannot be worked out. */
+export function hostWaitDeadline(since, cfg = DEFAULT_CONFIG) {
+  const [ms, t] = [waitMs(cfg), readTime(since)];
+  const end = ms === null || t === null ? NaN : t + ms;
+  return Number.isFinite(end) && Number.isFinite(new Date(end).getTime()) ? new Date(end).toISOString() : null;
+}
+
+/** Is this job's merge approved and waiting for the host's checks, so `merge` may run it without the approver deciding again? */
+export function waitingOnChecks(job) {
+  return isPlain(job) && job.stage === 'approve' && job.waitingFor === 'checks' && isPlain(job.checksWait) && ['factory', 'human'].includes(job.checksWait.by);
+}
+
+/** Does a live `merge` run hold this job's merge.lock? text: the lock file; alive(pid): is that process running. Never throws. */
+export function mergeLockHeld(text, now, alive) {
+  if (typeof text !== 'string' || typeof alive !== 'function') return false;
+  let lock;
+  try { lock = JSON.parse(text); } catch { return false; }
+  if (!isPlain(lock) || !Number.isInteger(lock.pid) || lock.pid <= 0) return false;
+  const age = ageOf(now, lock.at);
+  if (!(age >= 0 && age < MERGE_LOCK_MAX_MS)) return false;
+  try { return alive(lock.pid) === true; } catch { return false; }
+}
+
+/**
+ * Will the host merge the pinned head? view: `gh pr view`'s parsed JSON, or null. when: 'approve' or 'merge'.
+ * facts `{ now, pushed, since }` and cfg (hostWaitMinutes) decide whether a BLOCKED view only waits for running checks.
+ */
+export function decideHostMerge(view, pinned, when, facts, cfg = DEFAULT_CONFIG) {
   if (view === null || view === undefined) return { next: 'merge', note: 'the host could not be read' };
   const wait = (rule, reason, blockers = []) => ({ next: 'wait', rule, reason, nextStep: HOST_NEXT_STEP[rule], blockers });
   const plain = typeof view === 'object' && !Array.isArray(view);
@@ -790,8 +881,7 @@ export function decideHostMerge(view, pinned, when) {
   if (hostEnum(view.mergeable) === 'CONFLICTING' || status === 'DIRTY') return wait('host-conflict', 'The pull request conflicts with its base on the host.');
   if (status === 'BEHIND' && when === 'approve') return { next: 'merge', note: 'the base check will bring the branch up to date' };
   if (status === 'BEHIND') return wait('host-behind', 'The host requires the branch to be up to date with its base, and it is behind.');
-  const blockers = status === 'BLOCKED' ? hostBlockers(view) : null;
-  if (blockers) return wait('host-blocked', `The host blocks the merge: ${blockers.join(', ')}.`, blockers);
+  if (status === 'BLOCKED') return blockedByHost(view, pinned, facts, cfg);
   if (status === 'UNSTABLE') return { next: 'merge', note: 'checks that are not required are failing' };
   if (status === 'UNKNOWN') return { next: 'merge', note: 'the host has not worked out mergeability yet' };
   return { next: 'merge' };
