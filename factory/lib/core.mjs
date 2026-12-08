@@ -2307,6 +2307,84 @@ export function renderLoopStall(loop, current, last, rules, files) {
   return `${lead}${said.join('; ')}.${names.length ? ` See ${names.join(', ')}.` : ''}`;
 }
 
+// ---------------------------------------------------------------- sloppy work
+
+/*
+ * Sloppy work is work an agent handed on that breaks a contract the factory checks in code. Each kind is charged to
+ * the stage whose agent did the work, not the stage that noticed it. job.sloppyWork holds one entry per detection:
+ * { kind, stage (copied from this table), round, at, detail? (a code-made label) }. It is not job.mistakes.
+ */
+export const SLOPPY_WORK_KINDS = Object.freeze({
+  'spec-repeated': Object.freeze({ stage: 'spec', label: 'spec check raised the same item again' }),
+  'spec-unchanged': Object.freeze({ stage: 'spec', label: 'spec.md unchanged after a failed spec check' }),
+  'spec-same-failure': Object.freeze({ stage: 'spec', label: 'Boundary probes failed the same way again' }),
+  'spec-checks-refused': Object.freeze({ stage: 'spec', label: 'spec-done refused the Boundary probes or I/O trace' }),
+  'rework-repeated': Object.freeze({ stage: 'build', label: 'review finding marked not fixed' }),
+  'rework-unchanged': Object.freeze({ stage: 'build', label: 'review saw the same commit as the last failed round' }),
+  'gate-stall': Object.freeze({ stage: 'build', label: 'gate failed the same way twice' }),
+  'build-note-missing': Object.freeze({ stage: 'build', label: 'build note missing' }),
+  'criteria-section-missing': Object.freeze({ stage: 'build', label: 'build note has no acceptance criteria section' }),
+  'criterion-unaccounted': Object.freeze({ stage: 'build', label: 'criterion has no item in the build note' }),
+  'cited-file-missing': Object.freeze({ stage: 'build', label: 'build note cites a file that is not committed' }),
+  'no-evidence': Object.freeze({ stage: 'build', label: 'criterion has no evidence' }),
+  'unknown-criterion': Object.freeze({ stage: 'build', label: 'build note names a criterion the spec does not have' }),
+  'probes-beyond-missing': Object.freeze({ stage: 'build', label: 'build note has no new hostile probe' }),
+});
+
+// The kinds the build note may record: the seven checkBuildNote raises that the table owns. Kept by hand: a new
+// checkBuildNote rule that is sloppy work joins both. Any other rule (a later row such as 'gate-stall') is left out.
+export const BUILD_NOTE_SLOPPY_KINDS = Object.freeze([
+  'build-note-missing', 'criteria-section-missing', 'criterion-unaccounted', 'cited-file-missing',
+  'no-evidence', 'unknown-criterion', 'probes-beyond-missing',
+]);
+
+// A stored detail: one bounded class with no slash or backslash, so it cannot hold a path, a line break or prose.
+const SLOPPY_DETAIL = /^[A-Za-z0-9 ._,:-]{1,80}$/;
+
+/** One job.sloppyWork entry. Throws on a kind the table does not own; `opts` ({ round, at, detail }) is read only when plain. */
+export function sloppyEntry(kind, opts) {
+  if (!Object.hasOwn(SLOPPY_WORK_KINDS, kind)) throw new Error(`Unknown sloppy-work kind: ${String(kind)}`);
+  const o = isPlain(opts) ? opts : {};
+  const entry = {
+    kind,
+    stage: SLOPPY_WORK_KINDS[kind].stage,
+    round: Number.isSafeInteger(o.round) ? o.round : null,
+    at: typeof o.at === 'string' && o.at !== '' ? o.at : null,
+  };
+  if (typeof o.detail === 'string' && SLOPPY_DETAIL.test(o.detail)) entry.detail = o.detail;
+  return entry;
+}
+
+const SPEC_LOOP_KINDS = { repeated: 'spec-repeated', unchanged: 'spec-unchanged', 'same-failure': 'spec-same-failure' };
+const REVIEW_LOOP_KINDS = { repeated: 'rework-repeated', unchanged: 'rework-unchanged' };
+
+/**
+ * The sloppy work a detector saw, as [{ kind, detail? }] in input order, duplicates kept. `source` is 'spec-loop' or
+ * 'review-loop' (facts.rules from decideLoopStall), 'gate' (facts.rule from decideGateFailure) or 'build-note'
+ * (facts.problems from checkBuildNote). A rule that is not sloppy work is left out. Never throws.
+ */
+export function detectedSloppy(source, facts) {
+  try {
+    if (!['spec-loop', 'review-loop', 'gate', 'build-note'].includes(source) || !isPlain(facts)) return [];
+    if (source === 'gate') return facts.rule === 'stall' ? [{ kind: 'gate-stall' }] : [];
+    const list = source === 'build-note' ? facts.problems : facts.rules;
+    if (!Array.isArray(list)) return [];
+    const withDetail = (kind, detail) => (detail === undefined ? { kind } : { kind, detail });
+    if (source === 'build-note') {
+      return list.filter((p) => isPlain(p) && typeof p.rule === 'string' && BUILD_NOTE_SLOPPY_KINDS.includes(p.rule))
+        .map((p) => withDetail(p.rule, typeof p.criterion === 'string' ? p.criterion : undefined));
+    }
+    const kinds = source === 'spec-loop' ? SPEC_LOOP_KINDS : REVIEW_LOOP_KINDS;
+    let detail;
+    if (source === 'spec-loop' && Number.isSafeInteger(facts.specRound) && facts.specRound >= 1) detail = `spec round ${facts.specRound}`;
+    const failed = source === 'review-loop' && Array.isArray(facts.failed) ? facts.failed.filter((f) => typeof f === 'string') : [];
+    if (failed.length) detail = failed.join(', ');
+    return list.filter((r) => typeof r === 'string' && Object.hasOwn(kinds, r)).map((r) => withDetail(kinds[r], detail));
+  } catch {
+    return [];
+  }
+}
+
 /** Time spent in each stage, from the job's history of transitions. */
 export function stageDurations(job, now = Date.now()) {
   const out = {};
@@ -2570,7 +2648,33 @@ export function computeStats(jobs, pricing = {}) {
     for (const [stage, ms] of Object.entries(stageDurations(j))) { sums[stage] = (sums[stage] || 0) + ms; counts[stage] = (counts[stage] || 0) + 1; }
   }
   for (const s of Object.keys(sums)) stats.avgStageMs[s] = Math.round(sums[s] / counts[s]);
-  return { ...stats, ...usageStats(jobs, pricing) };
+  return { ...stats, ...usageStats(jobs, pricing), sloppyWork: sloppyRates(jobs) };
+}
+
+/**
+ * The sloppy-work rate of each stage in SLOPPY_WORK_KINDS, pooled across jobs: { byStage: { <stage>: { occurrences,
+ * visits, rate } }, byKind }. Visits are a job's history entries in the stage; occurrences its sloppyWork entries of a
+ * table kind charged to it. rate is 0 with no visits. Only kind and stage of an entry are read. Never throws.
+ */
+export function sloppyRates(jobs) {
+  const stages = [...new Set(Object.values(SLOPPY_WORK_KINDS).map((row) => row.stage))];
+  const empty = () => ({ byStage: Object.fromEntries(stages.map((s) => [s, { occurrences: 0, visits: 0, rate: 0 }])), byKind: {} });
+  const list = (v) => (Array.isArray(v) ? v.filter(isPlain) : []);
+  try {
+    const { byStage, byKind } = empty();
+    for (const job of list(jobs)) {
+      for (const h of list(job.history)) if (stages.includes(h.stage)) byStage[h.stage].visits += 1;
+      for (const e of list(job.sloppyWork)) {
+        if (!Object.hasOwn(SLOPPY_WORK_KINDS, e.kind) || !stages.includes(e.stage)) continue;
+        byStage[e.stage].occurrences += 1;
+        byKind[e.kind] = (byKind[e.kind] ?? 0) + 1;
+      }
+    }
+    for (const s of Object.values(byStage)) s.rate = s.visits > 0 ? s.occurrences / s.visits : 0;
+    return { byStage, byKind };
+  } catch {
+    return empty();
+  }
 }
 
 // ---------------------------------------------------------------- planning a job
@@ -3923,22 +4027,22 @@ export function checkBuildNote({ spec, note, files = [], round, diff = '' }, cfg
     const text = criteria.get(id);
     const mine = items.filter((i) => i.id === id);
     if (!mine.length) {
-      problems.push({ rule: 'criterion-unaccounted', message: `${id} has no item in the build note. The spec says: "${text.slice(0, 120)}" Give each criterion its own item; "AC7 to AC10" or "AC11, AC12" counts only for the first id.` });
+      problems.push({ rule: 'criterion-unaccounted', message: `${id} has no item in the build note. The spec says: "${text.slice(0, 120)}" Give each criterion its own item; "AC7 to AC10" or "AC11, AC12" counts only for the first id.`, criterion: id });
       return { id, text, status: 'missing', files: [], byHand: null };
     }
     const { cites, how, shortHow, notMet } = itemEvidence(mine);
     if (notMet) {
-      problems.push({ rule: 'criterion-not-met', message: `${id} is marked not met. Meet it and cite its evidence; the gate does not pass a criterion that is not met.` });
+      problems.push({ rule: 'criterion-not-met', message: `${id} is marked not met. Meet it and cite its evidence; the gate does not pass a criterion that is not met.`, criterion: id });
       return { id, text, status: 'not-met', files: cites, byHand: how };
     }
     const absent = cites.filter((p) => !exists(p));
-    for (const p of absent) problems.push({ rule: 'cited-file-missing', message: `${id} cites \`${p}\`, which is not a committed file. Commit it, or cite the right path.` });
+    for (const p of absent) problems.push({ rule: 'cited-file-missing', message: `${id} cites \`${p}\`, which is not a committed file. Commit it, or cite the right path.`, criterion: id });
     const none = !cites.length && !how;
-    if (none) problems.push({ rule: 'no-evidence', message: `${id} has no evidence${shortHow ? ': its "Verified by hand" how needs at least 20 letters' : ''}. ${CITE_HOW}` });
+    if (none) problems.push({ rule: 'no-evidence', message: `${id} has no evidence${shortHow ? ': its "Verified by hand" how needs at least 20 letters' : ''}. ${CITE_HOW}`, criterion: id });
     return { id, text, status: absent.length || none ? 'unproven' : cites.length ? 'proven' : 'by-hand', files: cites, byHand: how };
   });
   for (const id of new Set(items.map((i) => i.id))) {
-    if (!criteria.has(id)) problems.push({ rule: 'unknown-criterion', message: `${id} in the build note is not a criterion in the spec. The spec's criteria are ${ids.join(', ')}.` });
+    if (!criteria.has(id)) problems.push({ rule: 'unknown-criterion', message: `${id} in the build note is not a criterion in the spec. The spec's criteria are ${ids.join(', ')}.`, criterion: id });
   }
   return { problems: [...problems, ...beyond], rows, ...probes };
 }
