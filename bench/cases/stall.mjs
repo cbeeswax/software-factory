@@ -24,6 +24,23 @@ const lint = (root, shift, errors = 3) => ({
   ].join('\n'), 'npx eslint .'),
 });
 
+// The spec-check and review loops (#151): two rounds of one job, run through the real readers and decisions. Each planted
+// case trips exactly one rule of decideLoopStall; everything else differs between its rounds.
+const SPEC_A = '# Spec\n\n## Goal\nReturn the first row.\n\n## Acceptance criteria\n- [ ] AC1: an empty list gives null.\n';
+const SPEC_B = SPEC_A.replace('null.', 'null.\n- [ ] AC2: a list of one gives its row.');
+const gap = (text, repeats) => `- **Gap:** ${text}\n  **Answer:** decide it in the spec.\n  **Repeats:** ${repeats}\n  **Needs a human:** no\n`;
+const grillFile = ({ result = 'REVISE', questions = 'None.\n', gaps = 'None.\n' }) =>
+  `# Spec check, round 1: ${result}\n\n## Verdict\nv.\n\n## Questions for a human\n${questions}\n## Gaps the spec writer should close\n${gaps}\n## Claims checked\nc.\n`;
+const revise = (spec, repeats, text = 'what an empty list returns.') => ({ spec, result: 'revise', grill: grillFile({ gaps: gap(text, repeats) }) });
+const question = (repeats) => `1. **Which row comes first?**\n   - Recommended: the oldest.\n   - Repeats: ${repeats}\n   - Needs a human: no\n`;
+const asked = (spec, repeats) => ({ spec, result: 'ask', grill: grillFile({ result: 'ASK', questions: question(repeats) }) });
+const PROBE = [{ message: 'The Boundary probes table has no row for `n=0`.' }];
+const probed = (spec) => ({ spec, result: 'clear', grill: grillFile({ result: 'CLEAR' }), probes: PROBE });
+const reviewFile = (verdict, ...markers) => `# Review, round 1: ${verdict.toUpperCase()}\n\n## Findings\n${markers.map((m, i) => `### [major] finding ${i + 1}\n- **Repeats:** ${m}\n`).join('')}\n## What I checked\nThe diff.\n`;
+const reviewed = (commit, ...reviews) => ({ commit: commit.repeat(40), reviews: reviews.map(([name, verdict, ...markers]) => ({ name, verdict, text: reviewFile(verdict, ...markers) })) });
+const specRuns = (...rounds) => f({ specRuns: rounds });
+const reviewRuns = (...rounds) => f({ reviewRuns: rounds });
+
 const finding = (line) => ({ findings: [{ set: 'main', rule: 'debug-statement', file: 'src/x.js', line, blocking: true }] });
 const conflict = (base) => ({ conflict: { base: base.repeat(40), files: ['src/x.js'] } });
 
@@ -44,4 +61,22 @@ export default [
     runs(check('3 problems', 'npx tsc'), check('2 problems', 'npx tsc'))),
   c('stall/clean-new-base', 'clean', 'The same file conflicts again, but with a new base tip',
     runs(conflict('a'), conflict('b'))),
+  c('stall/spec-gap-repeated', 'human', 'The spec check raises the same gap again, marked Repeats: yes, on a revised spec (issue #151)',
+    specRuns(revise(SPEC_A, 'no'), revise(SPEC_B, 'yes, the spec still does not say'))),
+  c('stall/spec-unchanged', 'human', 'A second spec check on the same spec, with only line endings and trailing spaces changed',
+    specRuns(revise(SPEC_A, 'no'), revise(SPEC_A.replace(/\n/g, '  \r\n'), 'no'))),
+  c('stall/spec-same-probe-failure', 'human', 'The same Boundary-probe failure twice, though the spec\'s Goal was reworded',
+    specRuns(probed(SPEC_A), probed(SPEC_A.replace('Return the first row.', 'Return the first row of a list.')))),
+  c('stall/spec-ask-repeated', 'human', 'An ask round whose question needs no human but repeats is not answered by the factory',
+    specRuns(asked(SPEC_A, 'no'), asked(SPEC_B, 'yes'))),
+  c('stall/review-finding-repeated', 'human', 'A reviewer marks its finding as not fixed on a new commit',
+    reviewRuns(reviewed('a', ['code', 'fail', 'no']), reviewed('b', ['code', 'fail', 'yes, still unquoted']))),
+  c('stall/review-same-commit', 'human', 'The reviewers see the same commit again and fail it on a new finding',
+    reviewRuns(reviewed('a', ['code', 'fail', 'no']), reviewed('a', ['code', 'fail', 'no']))),
+  c('stall/spec-new-gap', 'clean', 'Round 2 raises a different gap, marked no, on a revised spec',
+    specRuns(revise(SPEC_A, 'no'), revise(SPEC_B, 'no', 'what a list of one returns.'))),
+  c('stall/review-other-reviewer', 'clean', 'Another reviewer fails round 2 on a new commit, its finding marked no',
+    reviewRuns(reviewed('a', ['code', 'fail', 'no'], ['security', 'pass']), reviewed('b', ['code', 'pass'], ['security', 'fail', 'no']))),
+  c('stall/review-two-reasons', 'clean', 'One reviewer fails twice for different reasons, all marked no, on new commits',
+    reviewRuns(reviewed('a', ['code', 'fail', 'no']), reviewed('b', ['code', 'fail', 'no', 'no']))),
 ];
