@@ -1205,7 +1205,7 @@ test('stall: the signature reads the full check output, not the tail in the gate
   } finally { r.cleanup(); }
 });
 
-// exitCode, not process.exit(): on Linux and macOS stdout to a pipe is asynchronous, and exit() drops what is still queued.
+// exitCode, not process.exit(), so the process ends only after stdout drains. A guess at one Linux CI failure, not a confirmed cause.
 const PRINT_300 = 'for (let i = 1; i <= 300; i++) console.log(`line ${i}`);\nprocess.exitCode = 1;\n';
 
 test('gate: a failed check shows its head and tail with a count, and its full output is in a log the gate file names', () => {
@@ -1217,8 +1217,11 @@ test('gate: a failed check shows its head and tail with a count, and its full ou
     assert.match(r.job('gate', id).out, /Gate FAILED/);
     const gate = jobText(r, id, 'gate-1.md');
     const lines = gate.split(/\r?\n/);
-    for (const kept of ['line 1', 'line 40', '… 180 lines left out …', 'line 221', 'line 300']) assert.ok(lines.includes(kept), kept);
-    for (const cut of ['line 41', 'line 220']) assert.ok(!lines.includes(cut), cut);
+    // On failure, show what the gate wrote: its left-out line, how many output lines it kept, and the whole file.
+    const shown = (problem) => `${problem}; left out: ${lines.find((l) => l.includes('left out')) ?? 'none'}; `
+      + `output lines kept: ${lines.filter((l) => /^line \d+$/.test(l)).length}; gate-1.md:\n${gate}`;
+    for (const kept of ['line 1', 'line 40', '… 180 lines left out …', 'line 221', 'line 300']) assert.ok(lines.includes(kept), shown(`missing ${kept}`));
+    for (const cut of ['line 41', 'line 220']) assert.ok(!lines.includes(cut), shown(`not cut ${cut}`));
     const log = join(r.root, 'factory', 'jobs', id, 'gate-1-main-check.log');
     assert.ok(gate.includes(`Full output, 300 lines: \`${log}\``));
     assert.deepEqual(readFileSync(log, 'utf8').trimEnd().split(/\r?\n/), Array.from({ length: 300 }, (_, i) => `line ${i + 1}`));
