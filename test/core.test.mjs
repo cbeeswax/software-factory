@@ -9,6 +9,7 @@ import {
   BENCH_MARKERS,
   BENCH_OUTPUTS,
   BRIEF_ROLES,
+  BUILD_NOTE_SLOPPY_KINDS,
   BUILTIN_RULES,
   CHECK_KINDS,
   CHECK_OUTPUT_LINES,
@@ -16,16 +17,19 @@ import {
   HOST_NEXT_STEP,
   HOST_WATCH_SLICE_MS,
   LESSON_AGENTS,
+  LINE_BREAKERS,
   MAX_SLOP_RULES,
   MECHANICAL_KINDS,
   MERGE_LOCK_MAX_MS,
   PR_SECTIONS,
   SCAN_PATTERNS,
+  SLOPPY_WORK_KINDS,
   STAGES,
   STALL_FACTOR,
   STALL_FLOOR_MS,
   STALL_MIN_VISITS,
   STALL_STAGES,
+  TERMINAL,
   addLesson,
   addedDependencies,
   afterGrill,
@@ -60,6 +64,7 @@ import {
   decideReplacement,
   decideReroute,
   decideReviewRanges,
+  detectedSloppy,
   diffCeiling,
   editLesson,
   failureSignature,
@@ -135,6 +140,8 @@ import {
   skippedCheckRows,
   sliceAfterMark,
   slopFinding,
+  sloppyEntry,
+  sloppyRates,
   slugify,
   stageDurations,
   stalledJobs,
@@ -7841,4 +7848,242 @@ test('grill format: each table heading keeps its own first-table count, and only
   assert.deepEqual(grillFormatProblems(parseGrill(secondTable)), unread);
   assert.deepEqual(missingLessonRows({ text: secondTable, result: 'revise', waiting: L7_WAITING }), []);
   assert.deepEqual(grillFormatProblems(parseGrill(lessonGrill(`${PROBES_SECTION}\n\n${PROBES_SECTION.split('\n').slice(2).join('\n')}`))), [], 'a second probes table is read as today');
+});
+
+// ---------------------------------------------------------------- sloppy work (#240)
+
+const SLOPPY_TABLE = [
+  ['spec-repeated', 'spec', 'spec check raised the same item again'],
+  ['spec-unchanged', 'spec', 'spec.md unchanged after a failed spec check'],
+  ['spec-same-failure', 'spec', 'Boundary probes failed the same way again'],
+  ['spec-checks-refused', 'spec', 'spec-done refused the Boundary probes or I/O trace'],
+  ['rework-repeated', 'build', 'review finding marked not fixed'],
+  ['rework-unchanged', 'build', 'review saw the same commit as the last failed round'],
+  ['gate-stall', 'build', 'gate failed the same way twice'],
+  ['build-note-missing', 'build', 'build note missing'],
+  ['criteria-section-missing', 'build', 'build note has no acceptance criteria section'],
+  ['criterion-unaccounted', 'build', 'criterion has no item in the build note'],
+  ['cited-file-missing', 'build', 'build note cites a file that is not committed'],
+  ['no-evidence', 'build', 'criterion has no evidence'],
+  ['unknown-criterion', 'build', 'build note names a criterion the spec does not have'],
+  ['probes-beyond-missing', 'build', 'build note has no new hostile probe'],
+];
+const NOTE_KINDS = ['build-note-missing', 'criteria-section-missing', 'criterion-unaccounted', 'cited-file-missing', 'no-evidence', 'unknown-criterion', 'probes-beyond-missing'];
+
+test('SLOPPY_WORK_KINDS: fourteen frozen kinds, each charged to a stage a transition can write (AC1)', () => {
+  assert.deepEqual(Object.entries(SLOPPY_WORK_KINDS).map(([kind, row]) => [kind, row.stage, row.label]), SLOPPY_TABLE);
+  assert.ok(Object.isFrozen(SLOPPY_WORK_KINDS));
+  const breaker = new RegExp(LINE_BREAKERS.source);
+  for (const [kind, row] of Object.entries(SLOPPY_WORK_KINDS)) {
+    assert.ok(Object.isFrozen(row), kind);
+    assert.deepEqual(Object.keys(row), ['stage', 'label'], kind);
+    assert.ok(STAGES.includes(row.stage) && !TERMINAL.includes(row.stage) && !['needs-human', 'intake'].includes(row.stage), kind);
+    assert.ok(typeof row.label === 'string' && row.label.length >= 1 && row.label.length <= 60, kind);
+    assert.ok(!breaker.test(row.label) && !row.label.includes(String.fromCharCode(92)), kind);
+  }
+  assert.deepEqual(BUILD_NOTE_SLOPPY_KINDS, NOTE_KINDS);
+  assert.ok(Object.isFrozen(BUILD_NOTE_SLOPPY_KINDS));
+  for (const kind of BUILD_NOTE_SLOPPY_KINDS) assert.equal(Object.hasOwn(SLOPPY_WORK_KINDS, kind) && SLOPPY_WORK_KINDS[kind].stage, 'build', kind);
+});
+
+const BARE_STALL = { kind: 'gate-stall', stage: 'build', round: null, at: null };
+
+test('sloppyEntry: copies the stage, keeps a safe round, a non-empty at and a pattern-safe detail, and refuses unknown kinds (AC2)', () => {
+  for (const opts of [null, [null], undefined, 'x', 7, []]) assert.deepEqual(sloppyEntry('gate-stall', opts), BARE_STALL, JSON.stringify(opts));
+  assert.deepEqual(sloppyEntry('gate-stall'), BARE_STALL);
+  assert.deepEqual(sloppyEntry('spec-unchanged', { round: 2, at: 'T', detail: 'spec round 2' }), { kind: 'spec-unchanged', stage: 'spec', round: 2, at: 'T', detail: 'spec round 2' });
+  for (const round of [1.5, '2', NaN, 2 ** 53, null]) assert.equal(sloppyEntry('gate-stall', { round }).round, null, String(round));
+  assert.equal(sloppyEntry('gate-stall', { round: 0 }).round, 0);
+  for (const at of ['', 7, null, ['T']]) assert.equal(sloppyEntry('gate-stall', { at }).at, null, JSON.stringify(at));
+  for (const kind of ['constructor', '__proto__', 'toString', '', 'criterion-not-met', undefined, null, 7]) {
+    assert.throws(() => sloppyEntry(kind, { round: 1 }), (e) => e instanceof Error && e.message === `Unknown sloppy-work kind: ${String(kind)}`, String(kind));
+  }
+});
+
+test('detectedSloppy: maps each loop rule, gate stall and build-note problem to a kind, in order, duplicates kept (AC3)', () => {
+  const spec = detectedSloppy('spec-loop', { rules: ['repeated', 'unchanged', 'same-failure'], specRound: 2 });
+  assert.deepEqual(spec, ['spec-repeated', 'spec-unchanged', 'spec-same-failure'].map((kind) => ({ kind, detail: 'spec round 2' })));
+  for (const specRound of [undefined, null, 0, -1, 1.5, '2']) assert.deepEqual(detectedSloppy('spec-loop', { rules: ['repeated'], specRound }), [{ kind: 'spec-repeated' }], String(specRound));
+  assert.deepEqual(detectedSloppy('spec-loop', { rules: ['other', 7, null, 'repeated'], specRound: 1 }), [{ kind: 'spec-repeated', detail: 'spec round 1' }]);
+  assert.deepEqual(detectedSloppy('review-loop', { rules: ['repeated'], failed: ['code', 'qa'] }), [{ kind: 'rework-repeated', detail: 'code, qa' }]);
+  assert.deepEqual(detectedSloppy('review-loop', { rules: ['unchanged'], failed: 'code' }), [{ kind: 'rework-unchanged' }]);
+  for (const failed of [undefined, [], [7]]) assert.deepEqual(detectedSloppy('review-loop', { rules: ['unchanged'], failed }), [{ kind: 'rework-unchanged' }], JSON.stringify(failed));
+  assert.deepEqual(detectedSloppy('review-loop', { rules: ['repeated'], failed: ['code', 7] }), [{ kind: 'rework-repeated', detail: 'code' }]);
+  assert.deepEqual(detectedSloppy('review-loop', { rules: ['same-failure'], failed: ['code'] }), []);
+  assert.deepEqual(detectedSloppy('gate', { rule: 'stall' }), [{ kind: 'gate-stall' }]);
+  for (const rule of ['cap', 'retry', undefined, 'constructor']) assert.deepEqual(detectedSloppy('gate', { rule }), [], String(rule));
+  assert.deepEqual(detectedSloppy('build-note', { problems: [
+    { rule: 'cited-file-missing', message: 'x', criterion: 'AC1' }, { rule: 'criterion-not-met', message: 'y', criterion: 'AC2' }, null,
+    { rule: 'cited-file-missing', message: 'z', criterion: 'AC1' }, { rule: 'no-evidence', message: 'w', criterion: 7 },
+  ] }), [{ kind: 'cited-file-missing', detail: 'AC1' }, { kind: 'cited-file-missing', detail: 'AC1' }, { kind: 'no-evidence' }]);
+  assert.deepEqual(detectedSloppy('build-note', { problems: [{ rule: 'gate-stall', message: 'x' }, { rule: 'spec-repeated', message: 'y' }] }), []);
+  assert.deepEqual(detectedSloppy('build-note', { problems: [
+    { rule: 'spec-missing' }, { rule: 'no-criteria' }, { rule: 'rework-unchanged' }, { rule: 'constructor' }, { rule: 7 }, ['no-evidence'], 'no-evidence',
+  ] }), []);
+  assert.deepEqual(detectedSloppy('build-note', { problems: NOTE_KINDS.map((rule) => ({ rule, message: 'm' })) }), NOTE_KINDS.map((kind) => ({ kind })));
+  for (const [source, facts] of [
+    ['grill', { rules: ['repeated'] }], ['', { rules: ['repeated'] }], [null, { rules: ['repeated'] }], ['constructor', { rules: ['repeated'] }],
+    ['spec-loop', null], ['spec-loop', undefined], ['spec-loop', [null]], ['spec-loop', 'x'], ['spec-loop', { rules: 'repeated', specRound: 2 }],
+    ['review-loop', { failed: ['code'] }], ['build-note', { problems: {} }], ['gate', null],
+  ]) assert.deepEqual(detectedSloppy(source, facts), [], `${source} ${JSON.stringify(facts)}`);
+  const hostile = { get rules() { throw new Error('boom'); } };
+  assert.deepEqual(detectedSloppy('spec-loop', hostile), []);
+});
+
+test('checkBuildNote: problems about one criterion name it; rule, message and everything else stay as they were (AC4)', () => {
+  const r = evidenceOf(SPEC, note('- AC1: met. Proven by `src/missing.js`.', '- AC9: met. Proven by `./README.md`.'));
+  assert.deepEqual(r.problems, [
+    { rule: 'cited-file-missing', message: 'AC1 cites `src/missing.js`, which is not a committed file. Commit it, or cite the right path.', criterion: 'AC1' },
+    { rule: 'criterion-unaccounted', message: 'AC2 has no item in the build note. The spec says: "Quotes fields." Give each criterion its own item; "AC7 to AC10" or "AC11, AC12" counts only for the first id.', criterion: 'AC2' },
+    { rule: 'unknown-criterion', message: "AC9 in the build note is not a criterion in the spec. The spec's criteria are AC1, AC2.", criterion: 'AC9' },
+  ]);
+  const other = evidenceOf(SPEC, note('- AC1: not met.', '- AC2: met.'));
+  assert.deepEqual(other.problems.map((p) => [p.rule, p.criterion]), [['criterion-not-met', 'AC1'], ['no-evidence', 'AC2']]);
+  assert.match(other.problems[1].message, /^AC2 has no evidence\. Cite a committed file/);
+  const diff = gd(CORE, ['+  decideApproval();']);
+  const uncited = [
+    evidenceOf(SPEC, null), evidenceOf(SPEC, '# Build\n'), evidenceOf(null, null), evidenceOf('# Spec\n', null),
+    checkBuildNote({ spec: '# Spec\n\n## Acceptance criteria\n- AC1: x\n', note: '# Build\n\n## Acceptance criteria\n- AC1: met. Verified by hand: read the whole file back line by line.\n', round: 2, diff }),
+  ].flatMap((x) => x.problems);
+  assert.deepEqual(uncited.map((p) => p.rule), ['build-note-missing', 'criteria-section-missing', 'spec-missing', 'no-criteria', 'probes-beyond-missing']);
+  for (const p of uncited) assert.ok(!Object.hasOwn(p, 'criterion'), p.rule);
+  const bare = { ...r, problems: r.problems.map(({ rule, message }) => ({ rule, message })) };
+  assert.deepEqual(failureSignature({ evidence: r.problems }), failureSignature({ evidence: bare.problems }));
+  assert.equal(renderEvidence(r, 1), renderEvidence(bare, 1));
+});
+
+// The three numbers of each stage sloppyRates reports, and its byKind.
+const counts = (o = 0, v = 0, rate = 0) => ({ occurrences: o, visits: v, rate });
+const rated = (jobs) => {
+  const r = sloppyRates(jobs);
+  for (const s of Object.values(r.byStage)) for (const n of Object.values(s)) assert.ok(Number.isFinite(n), JSON.stringify(r));
+  return r;
+};
+const rates = (spec, build, byKind = {}) => ({ byStage: { spec, build }, byKind });
+const stall = (more = {}) => ({ kind: 'gate-stall', stage: 'build', round: 1, at: 'T', ...more });
+const visits = (...stages) => stages.map((stage) => ({ stage, at: 'T' }));
+
+test('sloppyRates: occurrences over visits per stage, pooled across jobs, never throwing (AC5, AC20)', () => {
+  const none = rates(counts(), counts());
+  for (const jobs of [null, undefined, [null], 'x', [], [7, 'x', []], {}]) assert.deepEqual(rated(jobs), none, JSON.stringify(jobs));
+  assert.deepEqual(Object.keys(rated([]).byStage), ['spec', 'build']);
+  for (const sloppyWork of [undefined, null, {}, 'x']) {
+    assert.deepEqual(rated([{ history: visits('build'), sloppyWork }]), rates(counts(), counts(0, 1, 0)), JSON.stringify(sloppyWork));
+  }
+  assert.deepEqual(rated([{ sloppyWork: undefined }]), none);
+  assert.deepEqual(rated([{ sloppyWork: [stall()] }]), rates(counts(), counts(1, 0, 0), { 'gate-stall': 1 }));
+  const a = { history: [{ stage: 'build' }], sloppyWork: [sloppyEntry('gate-stall', { round: 1, at: 'T' })] };
+  const b = { history: [{ stage: 'build' }, { stage: 'build' }, { stage: 'build' }], sloppyWork: [] };
+  assert.deepEqual(rated([a, b]).byStage.build, { occurrences: 1, visits: 4, rate: 0.25 });
+  const hostile = [{ get history() { throw new Error('boom'); } }];
+  assert.deepEqual(rated(hostile), none);
+});
+
+test('sloppyRates: every kind round-trips through sloppyEntry to one occurrence of its stage (AC6)', () => {
+  for (const kind of Object.keys(SLOPPY_WORK_KINDS)) {
+    const { stage } = SLOPPY_WORK_KINDS[kind];
+    for (const entry of [sloppyEntry(kind, { round: 1, at: 'T', detail: 'AC1' }), sloppyEntry(kind)]) {
+      const r = rated([{ history: [{ stage, at: 'T' }], sloppyWork: [entry] }]);
+      assert.deepEqual(r.byStage[stage], { occurrences: 1, visits: 1, rate: 1 }, kind);
+      assert.deepEqual(r.byKind, { [kind]: 1 }, kind);
+    }
+  }
+});
+
+test('sloppyRates: one missing citation at two gates and a stall counts three times (AC19)', () => {
+  const p = { rule: 'cited-file-missing', message: 'm', criterion: 'AC1' };
+  const found = [...detectedSloppy('build-note', { problems: [p] }), ...detectedSloppy('build-note', { problems: [p] }), ...detectedSloppy('gate', { rule: 'stall' })];
+  const entries = found.map((f) => sloppyEntry(f.kind, { round: 1, at: 'T', detail: f.detail }));
+  assert.deepEqual(entries.map((e) => e.kind), ['cited-file-missing', 'cited-file-missing', 'gate-stall']);
+  const r = rated([{ history: visits('build', 'build'), sloppyWork: entries }]);
+  assert.deepEqual(r.byStage.build, { occurrences: 3, visits: 2, rate: 1.5 });
+  assert.deepEqual(r.byKind, { 'cited-file-missing': 2, 'gate-stall': 1 });
+});
+
+// The Boundary probes table of job 240: what sloppyRates counts (S1, S3) and what sloppyEntry keeps as detail (S2).
+const RATE_PROBES = [
+  ['S1 missing: no sloppyWork key', [{ history: visits('build') }], rates(counts(), counts(0, 1, 0))],
+  ['S1 missing: sloppyWork undefined', [{ history: visits('build'), sloppyWork: undefined }], rates(counts(), counts(0, 1, 0))],
+  ['S1 twice', [{ history: visits('build', 'build'), sloppyWork: [stall(), stall()] }], rates(counts(), counts(2, 2, 1), { 'gate-stall': 2 })],
+  ['S1 stray: an object', [{ history: visits('build'), sloppyWork: {} }], rates(counts(), counts(0, 1, 0))],
+  ['S1 stray: null', [{ history: visits('build'), sloppyWork: null }], rates(counts(), counts(0, 1, 0))],
+  ['S1 stray: not entries', [{ history: visits('build'), sloppyWork: [null, 7, 'gate-stall', ['gate-stall']] }], rates(counts(), counts(0, 1, 0))],
+  ['S1 stray: extra key, no round or at', [{ history: visits('build'), sloppyWork: [{ kind: 'gate-stall', stage: 'build', note: 'x' }] }], rates(counts(), counts(1, 1, 1), { 'gate-stall': 1 })],
+  ['kind any: criterion-not-met', [{ history: visits('build'), sloppyWork: [stall({ kind: 'criterion-not-met' })] }], rates(counts(), counts(0, 1, 0))],
+  ['kind any: constructor', [{ history: visits('build'), sloppyWork: [stall({ kind: 'constructor' })] }], rates(counts(), counts(0, 1, 0))],
+  ['kind any: toString (beyond the spec)', [{ history: visits('build'), sloppyWork: [stall({ kind: 'toString' })] }], rates(counts(), counts(0, 1, 0))],
+  ['kind any: __proto__',[{ history: visits('build'), sloppyWork: [stall({ kind: '__proto__' })] }], rates(counts(), counts(0, 1, 0))],
+  ['stage any: recharged to spec', [{ history: visits('build'), sloppyWork: [stall({ stage: 'spec' })] }], rates(counts(1, 0, 0), counts(0, 1, 0), { 'gate-stall': 1 })],
+  ['stage any: gate', [{ history: visits('build'), sloppyWork: [stall({ stage: 'gate' })] }], rates(counts(), counts(0, 1, 0))],
+  ['stage any: constructor', [{ history: visits('build'), sloppyWork: [stall({ stage: 'constructor' })] }], rates(counts(), counts(0, 1, 0))],
+  ['round=0', [{ history: visits('build'), sloppyWork: [stall({ round: 0 })] }], rates(counts(), counts(1, 1, 1), { 'gate-stall': 1 })],
+  ['round=max', [{ history: visits('build'), sloppyWork: [stall({ round: Number.MAX_SAFE_INTEGER })] }], rates(counts(), counts(1, 1, 1), { 'gate-stall': 1 })],
+  ['at any', [{ history: visits('build'), sloppyWork: [stall({ at: 'not a date' })] }], rates(counts(), counts(1, 1, 1), { 'gate-stall': 1 })],
+  ['S3 missing: no history', [{ sloppyWork: [stall()] }], rates(counts(), counts(1, 0, 0), { 'gate-stall': 1 })],
+  ['S3 twice', [{ history: visits('spec', 'spec'), sloppyWork: [] }], rates(counts(0, 2, 0), counts())],
+  ['S3 stray: not visits', [{ history: [null, 'spec', { stage: 7 }] }], rates(counts(), counts())],
+  ['S3 stray: an object', [{ history: {} }], rates(counts(), counts())],
+  ['visited any: grill', [{ history: visits('grill') }], rates(counts(), counts())],
+  ['visited any: build', [{ history: visits('build') }], rates(counts(), counts(0, 1, 0))],
+  ['when any', [{ history: [{ stage: 'build', at: 'garbage' }] }], rates(counts(), counts(0, 1, 0))],
+  ['rate edge: 1 in 1', [{ history: visits('build'), sloppyWork: [stall()] }], rates(counts(), counts(1, 1, 1), { 'gate-stall': 1 })],
+  ['rate edge: 0 in 0', [{}], rates(counts(), counts())],
+  ['rate past: 2 in 1', [{ history: visits('build'), sloppyWork: [stall(), stall()] }], rates(counts(), counts(2, 1, 2), { 'gate-stall': 2 })],
+  ['rate past: 3 in 0', [{ sloppyWork: [stall(), stall(), stall()] }], rates(counts(), counts(3, 0, 0), { 'gate-stall': 3 })],
+  ['stage any: pooled across jobs', [
+    { history: visits('build'), sloppyWork: [stall()] }, { history: visits('build', 'build', 'build'), sloppyWork: [] },
+  ], rates(counts(), counts(1, 4, 0.25), { 'gate-stall': 1 })],
+];
+
+test('sloppyRates: every S1 and S3 row of the Boundary probes', () => {
+  for (const [probe, jobs, want] of RATE_PROBES) assert.deepEqual(rated(jobs), want, probe);
+  for (const [kind, { stage }] of Object.entries(SLOPPY_WORK_KINDS)) {
+    const r = rated([{ sloppyWork: [{ kind, stage, round: 1, at: 'T' }] }]);
+    assert.deepEqual([r.byStage[stage].occurrences, r.byKind], [1, { [kind]: 1 }], `kind any: ${kind}`);
+  }
+});
+
+test('sloppyEntry: every S2 row of the Boundary probes', () => {
+  const backslash = String.fromCharCode(92);
+  const entry = (detail) => sloppyEntry('gate-stall', { round: 1, at: 'T', detail });
+  const kept = (detail) => ({ kind: 'gate-stall', stage: 'build', round: 1, at: 'T', detail });
+  const dropped = { kind: 'gate-stall', stage: 'build', round: 1, at: 'T' };
+  assert.deepEqual(sloppyEntry('gate-stall', { round: 1, at: 'T' }), dropped, 'S2 missing');
+  for (const detail of [`AC1 at C:${backslash}x.js`, 'see /home/u/x.js', 'AC1\nAC2', 'AC1\rAC2', '', 7, 'a'.repeat(81), 'AC1 `x`', null]) {
+    assert.deepEqual(entry(detail), dropped, JSON.stringify(detail));
+  }
+  for (const detail of ['a'.repeat(80), 'spec round 2', 'code, security', 'L10, L14', 'AC1']) assert.deepEqual(entry(detail), kept(detail), detail);
+  const p = { rule: 'cited-file-missing', message: 'm', criterion: 'AC1' };
+  const twice = detectedSloppy('build-note', { problems: [p, { ...p, message: 'n' }] }).map((f) => sloppyEntry(f.kind, { round: 1, at: 'T', detail: f.detail }));
+  assert.deepEqual(twice, [{ ...kept('AC1'), kind: 'cited-file-missing' }, { ...kept('AC1'), kind: 'cited-file-missing' }], 'S2 twice');
+});
+
+test('computeStats adds sloppyWork, the per-stage sloppy-work rate, beside its other keys (AC7)', () => {
+  const jobs = [{ stage: 'build', history: visits('spec', 'build'), sloppyWork: [stall(), sloppyEntry('spec-unchanged', { round: 1, at: 'T' })] }];
+  assert.deepEqual(computeStats(jobs).sloppyWork, sloppyRates(jobs));
+  assert.deepEqual(computeStats([]).sloppyWork, rates(counts(), counts()));
+});
+
+test('job.mjs touches sloppyWork only in create, recordSloppy and refuseSloppy, so nothing from it is posted (AC16)', () => {
+  const lines = readFileSync(new URL('../factory/bin/job.mjs', import.meta.url), 'utf8').split(/\r?\n/);
+  const body = (name) => {
+    const start = lines.findIndex((l) => l.startsWith(`function ${name}(`));
+    assert.ok(start >= 0, name);
+    return [start, start + lines.slice(start).findIndex((l) => l === '}')];
+  };
+  const inside = [body('recordSloppy'), body('refuseSloppy')];
+  const holding = lines.map((l, i) => [l, i]).filter(([l]) => l.includes('sloppyWork'));
+  const create = holding.filter(([l]) => l.includes('reviewSignatures: [], sloppyWork: [], usage: []'));
+  assert.equal(create.length, 1);
+  for (const [line, i] of holding) {
+    assert.ok(create[0][1] === i || inside.some(([a, b]) => i > a && i < b), `line ${i + 1}: ${line.trim()}`);
+  }
+});
+
+test('the dashboard shows the sloppy-work rate after the rework rounds, through text nodes only (AC17)', () => {
+  const html = readFileSync(new URL('../factory/dashboard/index.html', import.meta.url), 'utf8');
+  assert.match(html, /<span class="stat" id="s-rework"><\/span>\r?\n\s*<span class="stat" id="s-sloppy"><\/span>/);
+  assert.match(html, /s\.stats\.sloppyWork/);
+  assert.match(html, /setOrClear\('s-sloppy', 'Sloppy work', /);
+  assert.doesNotMatch(html, /innerHTML/);
 });

@@ -1514,6 +1514,7 @@ test('stall: the same gate failure twice in a row goes to a human, and a resume 
     specDone(r, id);
     r.commit(id, 'BROKEN', 'x\n');
     assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.deepEqual(r.state(id).sloppyWork, [], 'a first failure with a valid build note is not sloppy work');
     r.commit(id, 'c.txt', 'unrelated\n');
     assert.match(r.job('gate', id).out, /Gate FAILED the same way twice: not converging\./);
     let s = r.state(id);
@@ -1522,6 +1523,9 @@ test('stall: the same gate failure twice in a row goes to a human, and a resume 
     assert.equal(s.gateSignatures[0], s.gateSignatures[1]);
     assert.deepEqual([s.mistakes.at(-1).stage, s.mistakes.at(-1).kind], ['build', 'gate-failure']);
     assert.equal(s.blockedReason, 'The gate failed the same way twice in a row, so the build is not converging: check main `node check.js` exit 1, same output. See gate-1.md.');
+    assert.deepEqual(s.sloppyWork.map((e) => [e.kind, e.stage, e.round, Object.hasOwn(e, 'detail')]), [['gate-stall', 'build', 1, false]]);
+    const sloppy = JSON.parse(r.job('stats').out).sloppyWork;
+    assert.deepEqual([sloppy.byStage.build.occurrences, sloppy.byStage.spec.occurrences, sloppy.byKind], [1, 0, { 'gate-stall': 1 }]);
 
     assert.equal(r.job('feedback', id, 'try again').code, 0);
     s = r.state(id);
@@ -1633,11 +1637,13 @@ test('stall: the same base conflict twice stops the job, and a new base tip does
     r.commit(id, 'a.txt', 'job\n');
     const tip = onMain(r, 'a.txt', 'main\n');
     assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.deepEqual(r.state(id).sloppyWork, []);
     r.job('gate', id);
     const s = r.state(id);
     assert.equal(s.stage, 'needs-human');
     assert.ok(s.blockedReason.includes(`conflict ${tip}: a.txt`), s.blockedReason);
     assert.ok(s.blockedReason.endsWith('See gate-1.md.'), s.blockedReason);
+    assert.deepEqual(s.sloppyWork.map((e) => e.kind), ['gate-stall']);
   } finally { r.cleanup(); }
   const r2 = makeRepo();
   try {
@@ -1865,6 +1871,7 @@ test('no spec, or a spec with no criteria, stops the gate for a human and spec-d
       assert.deepEqual([s.stage, s.waitingFor, s.gateFailures, s.mistakes.at(-1).stage, s.mistakes.at(-1).kind], ['needs-human', null, 0, 'spec', 'gate-spec']);
       assert.deepEqual(s.gateSignatures, [], 'a spec problem is not a gate failure');
       assert.ok(s.blockedReason.endsWith(`Send it back: feedback ${id} "<guidance>" --to spec.`), s.blockedReason);
+      assert.deepEqual(s.sloppyWork, [], "a spec problem is not the builder's sloppy work");
       assert.equal(r.job('feedback', id, 'write the spec', '--to', to).code, 0);
     }
     const refused = r.job('spec-done', id);
@@ -1885,17 +1892,22 @@ test('the gate fails a build note that does not prove every criterion with a com
     assert.match(gateFile(), /The build note \(build-1\.md in .+\) does not prove every acceptance criterion\. Fix what is listed under "Acceptance criteria evidence"\./);
     assert.match(gateFile(), /build-1\.md is missing, so no criterion is accounted for/);
     assert.doesNotMatch(gateFile(), /## Checks/, 'the checks do not run');
+    const sloppy = () => r.state(id).sloppyWork.map((e) => [e.kind, e.detail]);
+    assert.deepEqual(sloppy(), [['build-note-missing', undefined]]);
+    assert.equal(r.state(id).mistakes.at(-1).kind, 'gate-failure');
 
     r.jobFile(id, 'spec.md', '# Spec\n\n## Acceptance criteria\n- AC1: a.txt exists.\n');
     r.jobFile(id, 'build-1.md', '## Acceptance criteria\n- AC1: met. Proven by `./b.txt`.\n');
     writeFileSync(join(r.state(id).worktree, 'b.txt'), 'untracked\n');
     assert.match(r.job('gate', id).out, /Gate FAILED/);
     assert.match(gateFile(), /AC1 cites `b\.txt`, which is not a committed file/, 'an untracked file is not evidence');
+    assert.deepEqual(sloppy(), [['build-note-missing', undefined], ['cited-file-missing', 'AC1']]);
 
     rmSync(join(r.state(id).worktree, 'b.txt'));
     r.jobFile(id, 'build-1.md', '## Acceptance criteria\n- AC1: met. Proven by `./a.txt`.\n');
     assert.match(r.job('gate', id).out, /Gate PASSED/);
     assert.match(gateFile(), /\| AC1 \| proven \| `a\.txt` \|/);
+    assert.deepEqual(sloppy(), [['build-note-missing', undefined], ['cited-file-missing', 'AC1']], 'a passing gate adds nothing');
   } finally { r.cleanup(); }
 });
 
@@ -2084,6 +2096,16 @@ const PROBED_SPEC = '# Spec\n\n## Plan\nChange `afterGrill`.\n\n## Boundary prob
   + '| S1 missing | none | hold |\n| S1 twice | two | hold |\n| S1 stray | extra | hold |\n| n=0 | 0 rows | hold |\n| n=max | 9999 rows | pass |\n' + CRITERIA;
 const PROBES_BEYOND = '## Probes beyond the spec\n\n| Probe | Input | Expected |\n|---|---|---|\n| n=-1 | -1 rows | hold |\n';
 
+// A spec-done refusal changes job.json only by its sloppy-work record (AC13): job.json, from a job folder or its text,
+// without the two fields the record touches; and the recorded refusals as [kind, detail].
+const unrecorded = (dirOrText) => {
+  const job = JSON.parse(dirOrText.startsWith('{') ? dirOrText : readFileSync(join(dirOrText, 'job.json'), 'utf8'));
+  delete job.sloppyWork;
+  delete job.updatedAt;
+  return job;
+};
+const refusals = (dir) => JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8')).sloppyWork.map((e) => [e.kind, e.detail]);
+
 test('Boundary probes: spec-done refuses until the probes pass, grill needs a new probe, and a clear spec that broke goes back', () => {
   const r = makeRepo();
   try {
@@ -2092,7 +2114,8 @@ test('Boundary probes: spec-done refuses until the probes pass, grill needs a ne
     const before = readFileSync(join(dir, 'job.json'), 'utf8');
     r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nChange \`afterGrill\`.\n${CRITERIA}`);
     const refused = r.job('spec-done', id);
-    assert.deepEqual([refused.code, readFileSync(join(dir, 'job.json'), 'utf8')], [1, before], 'refused, no state change');
+    assert.deepEqual([refused.code, unrecorded(dir)], [1, unrecorded(before)], 'refused, no state change but the record');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L10']]);
     assert.match(refused.out, /Lesson L10: the spec names afterGrill.*"## Boundary probes"/);
     assert.match(readFileSync(join(dir, 'probes-1.md'), 'utf8'), /Anchors that fired: afterGrill\.\n\n## Problems\n\n- Lesson L10[^\n]*\n\nThe format is under "Boundary probes" in `\.claude\/agents\/factory-spec\.md`/);
     r.jobFile(id, 'spec.md', PROBED_SPEC);
@@ -2176,21 +2199,41 @@ test('I/O trace: spec-done refuses a spec naming tryMerge without a trace, then 
     const TRACE = '\n## I/O trace\n\n1. `tryMerge` pushes the branch.\n';
     r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`tryMerge\`.\n${CRITERIA}`);
     const traceOnly = r.job('spec-done', id);
-    assert.deepEqual([traceOnly.code, readFileSync(join(dir, 'job.json'), 'utf8')], [1, before], 'refused, no state change');
+    assert.deepEqual([traceOnly.code, unrecorded(dir)], [1, unrecorded(before)], 'refused, no state change but the record');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L14']]);
     assert.match(traceOnly.out, /spec\.md does not pass the I\/O trace check \(lesson L14\)\. Fix these, listed in probes-1\.md:\n- Lesson L14: the spec names tryMerge[^\n]*"## I\/O trace" section[^\n]*\n- No numbered step [^\n]*`tryMerge`/);
     assert.match(readFileSync(join(dir, 'probes-1.md'), 'utf8'), /^# I\/O trace, spec round 1: FAIL\n\nAnchors that fired: tryMerge\.\n\n## Problems\n\n- Lesson L14[^\n]*\n- No numbered step[^\n]*\n\nThe format is under "I\/O trace" in `\.claude\/agents\/factory-spec\.md`\.\n$/);
     r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`tryMerge\` and \`afterGrill\`.\n${CRITERIA}`);
     const both = r.job('spec-done', id);
-    assert.deepEqual([both.code, readFileSync(join(dir, 'job.json'), 'utf8')], [1, before]);
+    assert.deepEqual([both.code, unrecorded(dir)], [1, unrecorded(before)]);
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L14'], ['spec-checks-refused', 'L10, L14']]);
     assert.match(both.out, /does not pass the Boundary probes check \(lesson L10\) and the I\/O trace check \(lesson L14\)\. Fix these, listed in probes-1\.md:\n- Lesson L10[^\n]*\n- Lesson L14[^\n]*\n- No numbered step/);
     assert.match(readFileSync(join(dir, 'probes-1.md'), 'utf8'), /^# Boundary probes, spec round 1: FAIL\n[\s\S]*\n\n# I\/O trace, spec round 1: FAIL\n\nAnchors that fired: tryMerge\./);
     r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`tryMerge\` and \`afterGrill\`.\n${TRACE}${CRITERIA}`);
     const probesOnly = r.job('spec-done', id);
     assert.match(probesOnly.out, /spec\.md does not pass the Boundary probes check \(lesson L10\)\. Fix these/);
     assert.doesNotMatch(probesOnly.out + readFileSync(join(dir, 'probes-1.md'), 'utf8'), /I\/O trace|L14/);
+    const three = [['spec-checks-refused', 'L14'], ['spec-checks-refused', 'L10, L14'], ['spec-checks-refused', 'L10']];
+    assert.deepEqual(refusals(dir), three);
     r.jobFile(id, 'spec.md', PROBED_SPEC.replace('Change `afterGrill`.', `Change \`afterGrill\` and \`tryMerge\`.\n${TRACE}`));
     assert.equal(r.job('spec-done', id).code, 0);
     assert.equal(r.state(id).stage, 'grill', 'moves on as today');
+    assert.deepEqual(refusals(dir), three, 'a passing spec-done records nothing');
+  } finally { r.cleanup(); }
+});
+
+test('spec-done still refuses when its sloppy-work record cannot be saved, and leaves job.json as it was', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Unsaved record', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const before = readFileSync(join(dir, 'job.json'), 'utf8');
+    mkdirSync(join(dir, 'job.json.tmp'));
+    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nChange \`afterGrill\`.\n${CRITERIA}`);
+    const refused = r.job('spec-done', id);
+    assert.equal(refused.code, 1);
+    assert.match(refused.out, /spec\.md does not pass the Boundary probes check \(lesson L10\)\. Fix these, listed in probes-1\.md:\n- Lesson L10[^\n]*\nThe sloppy-work record could not be saved \([A-Za-z]+\)\./);
+    assert.equal(readFileSync(join(dir, 'job.json'), 'utf8'), before);
   } finally { r.cleanup(); }
 });
 
@@ -3195,7 +3238,10 @@ test('loop brake: a spec check that marks a gap as raised before goes to a human
   try {
     const id = toBuild(r, 'Repeated gap', undefined, 'feature');
     assert.deepEqual([r.state(id).specSignatures, r.state(id).reviewSignatures, r.state(id).gateSignatures], [[], [], []], 'AC18: a new job');
+    const keys = Object.keys(r.state(id));
+    assert.deepEqual([r.state(id).sloppyWork, keys.indexOf('sloppyWork') - keys.indexOf('reviewSignatures'), keys.indexOf('usage') - keys.indexOf('sloppyWork')], [[], 1, 1]);
     specRound1(r, id);
+    assert.deepEqual(r.state(id).sloppyWork, [], 'a spec check that does not stall records nothing');
     const out = specRound2(r, id, repeatGrill('yes, same as before at C:\\work\\x.js'));
     assert.equal(out.code, 0);
     assert.match(out.out, /Spec check found the same problems again: not converging\. See grill-2\.md\./);
@@ -3203,6 +3249,7 @@ test('loop brake: a spec check that marks a gap as raised before goes to a human
     assert.deepEqual([s.stage, s.waitingFor, s.prevStage, s.specSignatures.length], ['needs-human', 'answers', 'grill', 2]);
     assert.equal(s.blockedReason, `The spec check in round 2 found the same problems as round 1, so the spec is not converging: gap 1 is marked as raised before. See grill-2.md.${STALL_TAIL}`);
     assert.doesNotMatch(s.blockedReason, /same as before|C:|x\.js/, 'AC19: no marker note or path');
+    assert.deepEqual(s.sloppyWork.map((e) => [e.kind, e.stage, e.round, e.detail]), [['spec-repeated', 'spec', 1, 'spec round 2']]);
     // AC12: a human accepting the answers starts the brake over, so round 3 marked yes does not stall.
     assert.equal(r.job('approve-human', id).code, 0);
     assert.deepEqual([r.state(id).stage, r.state(id).specRound, r.state(id).specSignatures], ['spec', 3, []]);
@@ -3259,6 +3306,7 @@ test('loop brake: the same broken Boundary probes on an unchanged spec go to a h
     r.jobFile(id, 'spec.md', broken);
     r.jobFile(id, 'grill-1.md', `# Spec check\n\n${PROBES_BEYOND}`);
     assert.match(r.job('grill', id, '--result', 'clear').out, /must address probes-1\.md/);
+    assert.deepEqual(r.state(id).sloppyWork, [], 'a spec check that does not stall records nothing');
     r.jobFile(id, 'spec.md', PROBED_SPEC);
     assert.equal(r.job('spec-done', id).code, 0);
     r.jobFile(id, 'spec.md', broken);
@@ -3268,6 +3316,7 @@ test('loop brake: the same broken Boundary probes on an unchanged spec go to a h
     const s = r.state(id);
     assert.deepEqual([s.stage, s.waitingFor], ['needs-human', 'answers']);
     assert.equal(s.blockedReason, 'The spec check in round 2 found the same problems as round 1, so the spec is not converging: spec.md did not change since round 1; the Boundary probes fail the same way as in round 1. See grill-2.md. Fix spec.md as probes-2.md lists, then approve or give feedback.');
+    assert.deepEqual(s.sloppyWork.map((e) => [e.kind, e.stage, e.round, e.detail]), [['spec-unchanged', 'spec', 1, 'spec round 2'], ['spec-same-failure', 'spec', 1, 'spec round 2']]);
   } finally { r.cleanup(); }
 });
 
@@ -3294,6 +3343,9 @@ test('loop brake: a review finding marked as not fixed goes to a human instead o
     const v1 = r.state(id).verdicts[1];
     assert.deepEqual([v1.code.repeated, Object.hasOwn(v1.qa, 'repeated')], [[], false], 'AC13');
     assert.deepEqual(Object.keys(v1.code).sort(), ['at', 'commit', 'repeated', 'summary', 'verdict']);
+    assert.deepEqual(r.state(id).sloppyWork, [], 'a failed round that does not stall records nothing');
+    // A job file from before sloppyWork existed: the stall starts the list.
+    editJob(r, id, (s) => { delete s.sloppyWork; });
     r.commit(id, 'a.txt', 'v2\n');
     r.job('gate', id);
     const out = reviewRound(r, id, 'yes, still unquoted', 'no');
@@ -3303,6 +3355,7 @@ test('loop brake: a review finding marked as not fixed goes to a human instead o
     assert.deepEqual([s.stage, s.prevStage, s.waitingFor, s.reviewSignatures.length], ['needs-human', 'review', null, 2]);
     assert.equal(s.blockedReason, 'Review round 2 failed the same way as round 1, so the rework is not converging: code finding 1 is marked as not fixed. See review-2-code.md.');
     assert.doesNotMatch(s.blockedReason, /still unquoted|C:|x\.js/, 'AC19: no marker note or finding title');
+    assert.deepEqual(s.sloppyWork.map((e) => [e.kind, e.stage, e.round, e.detail]), [['rework-repeated', 'build', 2, 'code']]);
     // AC12: a human resume starts the review brake over too.
     assert.equal(r.job('feedback', id, 'quote it this time').code, 0);
     assert.deepEqual([r.state(id).stage, r.state(id).round, r.state(id).reviewSignatures], ['build', 3, []]);

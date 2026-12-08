@@ -52,6 +52,7 @@ import {
   decideReplacement,
   decideReroute,
   decideReviewRanges,
+  detectedSloppy,
   editLesson,
   failureSignature,
   findMark,
@@ -104,6 +105,7 @@ import {
   scanDiff,
   skippedCheckRows,
   sliceAfterMark,
+  sloppyEntry,
   slugify,
   stageDurations,
   stalledJobs,
@@ -199,6 +201,28 @@ function transition(job, stage, note) {
 function recordMistake(job, stage, kind, detail) {
   job.mistakes = job.mistakes || [];
   job.mistakes.push({ stage, kind, detail: String(detail || '').slice(0, 500), round: job.round, at: new Date().toISOString() });
+}
+
+/** Sloppy work a code check caught (detectedSloppy's items), kept for the per-stage rate in stats. Never posted; no save. */
+function recordSloppy(job, found) {
+  const at = new Date().toISOString();
+  const entries = found.map(({ kind, detail }) => sloppyEntry(kind, { round: job.round, at, detail }));
+  job.sloppyWork = [...(Array.isArray(job.sloppyWork) ? job.sloppyWork : []), ...entries];
+}
+
+/**
+ * Refuses the command with `message` after recording `found` on the job as it is on disk, so nothing else the refused
+ * command changed is saved. A record that cannot be saved is named after the message; the refusal stands either way.
+ */
+function refuseSloppy(job, found, message) {
+  try {
+    const fresh = loadJob(job.id);
+    recordSloppy(fresh, found);
+    saveJob(fresh);
+  } catch (e) {
+    fail(`${message}\nThe sloppy-work record could not be saved (${e.code || 'error'}).`);
+  }
+  fail(message);
 }
 
 /** Why a command that needs one of `stages` cannot run on this job, or null. */
@@ -543,7 +567,7 @@ function startJob({ issue, url, title, issueText, setup, extra = {} }) {
   const job = {
     id, issue, url, title, source: issue ? 'issue' : 'local', branch, base, baseRef, worktree,
     stage: 'intake', prevStage: null, waitingFor: null, round: 1, baseRounds: 0, specRound: 1, risk: null, pain: null, surfaces: [], reviewers: [],
-    type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], specSignatures: [], reviewSignatures: [], usage: [], pr: null, createdAt: now, updatedAt: now,
+    type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], specSignatures: [], reviewSignatures: [], sloppyWork: [], usage: [], pr: null, createdAt: now, updatedAt: now,
     history: [{ stage: 'intake', at: now }], ...extra,
   };
   writeJobFile(job, 'issue.md', issueText);
@@ -653,7 +677,8 @@ commands['spec-done'] = ({ _ }) => {
   if (failed.length) {
     const file = writeProbes(job, failed);
     const checks = failed.map((c) => `the ${c.title} check (lesson ${c.lesson})`).join(' and ');
-    fail(`spec.md does not pass ${checks}. Fix these, listed in ${file}:\n${failed.flatMap((c) => c.problems).map((p) => `- ${p.message}`).join('\n')}`);
+    const detail = failed.map((c) => c.lesson).join(', ');
+    refuseSloppy(job, [{ kind: 'spec-checks-refused', detail }], `spec.md does not pass ${checks}. Fix these, listed in ${file}:\n${failed.flatMap((c) => c.problems).map((p) => `- ${p.message}`).join('\n')}`);
   }
   if (job.plan ? job.plan.specCheck : cfg.specReview) {
     transition(job, 'grill');
@@ -713,6 +738,7 @@ commands.grill = ({ _, flags }) => {
   const probeFile = flags.result === 'clear' && probes.problems.length ? writeProbes(job, [{ title: 'Boundary probes', ...probes }]) : null;
   if (flags.result !== 'clear') recordMistake(job, 'spec', flags.result === 'ask' ? 'spec-open-question' : 'spec-gap', flags.summary === true ? file : flags.summary || file);
   if (next.stall) {
+    recordSloppy(job, detectedSloppy('spec-loop', { rules: next.stall.rules, specRound: job.specRound }));
     const tail = probeFile ? ` Fix spec.md as ${probeFile} lists, then approve or give feedback.` : ` Answer the questions in ${file}, approve to accept its recommended answers, or give feedback.`;
     blockJob(job, next.stall.reason + tail, 'answers');
     return report(job, `Spec check found the same problems again: not converging. See ${probeFile || file}.`);
@@ -905,6 +931,7 @@ function gateFailed(job, file, note = '', facts = {}) {
   const d = decideGateFailure({ failures: job.gateFailures, previous, signature }, cfg);
   job.gateSignatures = [...previous, signature];
   if (d.rule === 'stall') {
+    recordSloppy(job, detectedSloppy('gate', d));
     blockJob(job, renderStall(parts, file));
     return report(job, 'Gate FAILED the same way twice: not converging.');
   }
@@ -1210,6 +1237,7 @@ commands.gate = ({ _ }) => {
     return report(job, `Gate stopped: ${specProblem.rule}.`);
   }
   recordMistake(job, 'build', 'gate-failure', problems.map((p) => p.split('\n')[0]).join(' | '));
+  recordSloppy(job, detectedSloppy('build-note', { problems: failure.evidence }));
   gateFailed(job, file, '', failure);
 };
 
@@ -1310,6 +1338,7 @@ commands.verdict = ({ _, flags }) => {
     return report(job, 'All reviewers passed.');
   }
   if (result.stall) {
+    recordSloppy(job, detectedSloppy('review-loop', { rules: result.stall.rules, failed: result.failed }));
     blockJob(job, result.reason);
     return report(job, 'Review FAILED the same way twice: not converging.');
   }

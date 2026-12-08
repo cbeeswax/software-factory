@@ -57,6 +57,7 @@
   <span class="stat" id="s-running"></span>
   <span class="stat" id="s-merged"></span>
   <span class="stat" id="s-rework"></span>
+  <span class="stat" id="s-sloppy"></span>
   <span class="stat" id="s-cost"></span>
   <span class="stat" id="s-updated"></span>
   <span class="stat" id="s-by-stage"></span>
@@ -160,6 +161,10 @@ async function refresh() {
     setOrClear('s-cost', 'Cost', usage.total.cost === null ? '' : money(usage.total, true) + ' at standard rates' + perLine);
     setOrClear('s-by-stage', 'By stage', spent(usage.byStage));
     setOrClear('s-by-model', 'By model', spent(usage.byModel));
+    // Sloppy work per stage: shown once any stage has an occurrence.
+    const sloppy = s.stats.sloppyWork ? Object.entries(s.stats.sloppyWork.byStage) : [];
+    const sloppyStage = ([name, x]) => (name === 'grill' ? 'spec check' : name) + ' ' + x.occurrences + ' in ' + x.visits + ' visits (' + Math.round(x.rate * 100) + '%)';
+    setOrClear('s-sloppy', 'Sloppy work', sloppy.some(([, x]) => x.occurrences > 0) ? sloppy.map(sloppyStage).join(' · ') : '');
   } catch (e) {
     document.getElementById('s-updated').textContent = 'Dashboard server is not responding';
   }
