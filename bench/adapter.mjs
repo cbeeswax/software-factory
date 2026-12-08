@@ -7,6 +7,7 @@ import {
   DEFAULT_CONFIG,
   LESSON_AGENTS,
   afterGrill,
+  afterReviews,
   changedPaths,
   checkBuildNote,
   checkReview,
@@ -32,6 +33,7 @@ import {
   renderBrief,
   renderCheck,
   renderCheckOutput,
+  reviewFindings,
   route,
   scanDiff,
   scanSecrets,
@@ -131,6 +133,28 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
           break;
         }
         previous.push(signature);
+      }
+    }
+    if (Array.isArray(fixture.specRuns)) {
+      // Spec-check rounds of one job, each through parseGrill and afterGrill as `grill` runs them: the first stall goes to a human.
+      let specSignatures = [];
+      for (const [i, { spec, grill, result, probes }] of fixture.specRuns.entries()) {
+        const next = afterGrill({ ...job, specRound: i + 1, specSignatures, history: [] }, result, cfg, parseGrill(grill), probes ?? [], files, spec);
+        if (next.stall) { signals.push({ probe: 'stall', outcome: 'human', rule: 'spec-stall' }); break; }
+        if (next.record) specSignatures = [...specSignatures, next.record];
+      }
+    }
+    if (Array.isArray(fixture.reviewRuns)) {
+      // Review rounds of one job, each verdict stored as `verdict` stores it, then afterReviews: the first stall goes to a human.
+      let reviewSignatures = [];
+      for (const [i, { commit, reviews }] of fixture.reviewRuns.entries()) {
+        const round = i + 1;
+        const entry = ({ verdict, text }) => ({ verdict, commit, ...(verdict === 'fail' ? { repeated: reviewFindings(text).filter((f) => f.repeats === true).map((f) => f.n) } : {}) });
+        const verdicts = { [round]: Object.fromEntries(reviews.map((r) => [r.name, entry(r)])) };
+        const result = afterReviews({ ...job, round, baseRounds: 0, reviewers: reviews.map(({ name }) => ({ name })), verdicts, reviewSignatures }, cfg);
+        if (result.stall) { signals.push({ probe: 'stall', outcome: 'human', rule: 'review-stall' }); break; }
+        if (result.record) reviewSignatures = [...reviewSignatures, result.record];
+        if (result.stage === 'approve') reviewSignatures = [];
       }
     }
   } catch (err) {

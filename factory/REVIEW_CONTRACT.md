@@ -66,6 +66,7 @@ One or two sentences.
 - **Where:** path/to/file.ext:line
 - **Evidence:** the code, command output, or input that shows the problem
 - **Fix:** what would resolve it
+- **Repeats:** no | yes, <optional note>
 
 ## Minor (does not affect the verdict)
 - ...
@@ -74,10 +75,12 @@ One or two sentences.
 The commands you ran and what you read, so a human can judge how deep this review went.
 ```
 
+Every finding has a `Repeats:` line. Write `yes` when it is the same problem as a finding in your own most recent earlier review of this job, not fixed or fixed wrongly, however you word it now; write `no` otherwise, and always in round 1. A finding marked `yes` stops the job for a human instead of buying another round, so the marker decides whether the factory pays for more of the same.
+
 Then finish with exactly one line:
 
 ```
 RESULT: verdict=<pass|fail> summary="<one line>"
 ```
 
-Code checks the file before your verdict is recorded: the first `# ` heading must end in PASS or FAIL and agree with your verdict, and "What I checked" must not be empty. Otherwise the verdict is refused and you are run again.
+Code checks the file before your verdict is recorded: the first `# ` heading must end in PASS or FAIL and agree with your verdict, and "What I checked" must not be empty. For a FAIL, `## Findings` must hold at least one `### ` finding, and each finding a `Repeats:` line reading `no`, `no.`, `yes` or `yes, <note>`. Otherwise the verdict is refused and you are run again.

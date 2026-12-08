@@ -92,6 +92,7 @@ import {
   renderReroute,
   renderResolvedConflicts,
   renderStall,
+  reviewFindings,
   reviewRange,
   roundReviewers,
   sampled,
@@ -522,7 +523,7 @@ function startJob({ issue, url, title, issueText, setup, extra = {} }) {
   const job = {
     id, issue, url, title, source: issue ? 'issue' : 'local', branch, base, baseRef, worktree,
     stage: 'intake', prevStage: null, waitingFor: null, round: 1, baseRounds: 0, specRound: 1, risk: null, pain: null, surfaces: [], reviewers: [],
-    type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], usage: [], pr: null, createdAt: now, updatedAt: now,
+    type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], specSignatures: [], reviewSignatures: [], usage: [], pr: null, createdAt: now, updatedAt: now,
     history: [{ stage: 'intake', at: now }], ...extra,
   };
   writeJobFile(job, 'issue.md', issueText);
@@ -681,9 +682,15 @@ commands.grill = ({ _, flags }) => {
   const probes = missingBoundaryProbes(spec, cfg);
   // Committed paths, so a recommendation naming a protected file without its folder still holds.
   const files = job.worktree && existsSync(job.worktree) ? git(['ls-files', '-z'], job.worktree).split('\0').filter(Boolean) : null;
-  const next = afterGrill(job, flags.result, cfg, grill, probes.problems, files);
+  const next = afterGrill(job, flags.result, cfg, grill, probes.problems, files, spec);
+  if (next.record) job.specSignatures = [...(Array.isArray(job.specSignatures) ? job.specSignatures : []), next.record];
   const probeFile = flags.result === 'clear' && probes.problems.length ? writeProbes(job, [{ title: 'Boundary probes', ...probes }]) : null;
   if (flags.result !== 'clear') recordMistake(job, 'spec', flags.result === 'ask' ? 'spec-open-question' : 'spec-gap', flags.summary === true ? file : flags.summary || file);
+  if (next.stall) {
+    const tail = probeFile ? ` Fix spec.md as ${probeFile} lists, then approve or give feedback.` : ` Answer the questions in ${file}, approve to accept its recommended answers, or give feedback.`;
+    blockJob(job, next.stall.reason + tail, 'answers');
+    return report(job, `Spec check found the same problems again: not converging. See ${probeFile || file}.`);
+  }
   if (next.autoAnswered) {
     const n = acceptRecommendations(job, 'factory', next.waived);
     const note = waivedNote(next.waived, file, 'feedback-' + n + '.md');
@@ -1237,15 +1244,19 @@ commands.verdict = ({ _, flags }) => {
   if (!['pass', 'fail'].includes(verdict)) fail('Verdict must be pass or fail');
   const file = `review-${job.round}-${name}.md`;
   if (!existsSync(join(jobDir(job.id), file))) fail(`${file} is missing from ${jobDir(job.id)}. The reviewer must write its findings there first.`);
-  const refused = checkReview(readFileSync(join(jobDir(job.id), file), 'utf8'), verdict);
+  const text = readFileSync(join(jobDir(job.id), file), 'utf8');
+  const refused = checkReview(text, verdict);
   if (refused.length) fail(`${file} cannot be recorded as ${verdict}:\n${refused.map((p) => `- ${p.message}`).join('\n')}\nRe-run the ${name} reviewer, or record the verdict its file states.`);
-  job.verdicts[job.round] = { ...(job.verdicts[job.round] || {}), [name]: { verdict, at: new Date().toISOString(), summary: flags.summary === true ? '' : flags.summary || '', commit: job.lastGate?.head ?? null } };
+  job.verdicts[job.round] = { ...(job.verdicts[job.round] || {}), [name]: { verdict, at: new Date().toISOString(), summary: flags.summary === true ? '' : flags.summary || '', commit: job.lastGate?.head ?? null, ...(verdict === 'fail' ? { repeated: reviewFindings(text).filter((f) => f.repeats === true).map((f) => f.n) } : {}) } };
 
   if (verdict === 'fail') recordMistake(job, 'build', `review-fail:${name}`, flags.summary === true ? file : flags.summary || file);
   const result = afterReviews(job, cfg);
+  if (result.record) job.reviewSignatures = [...(Array.isArray(job.reviewSignatures) ? job.reviewSignatures : []), result.record];
   if (!result.done) return report(job, `Recorded ${name}: ${verdict}. Waiting on: ${result.pending.join(', ')}.`);
   const summary = Object.entries(job.verdicts[job.round]).map(([n, v]) => `${n} ${v.verdict}`).join(', ');
   if (result.stage === 'approve') {
+    // A passing round ends the problem, as a passing gate does: a later failed round compares with nothing.
+    job.reviewSignatures = [];
     try { openPr(job); } catch (e) {
       // A push the remote refused may mean the branch moved during review: decide it like a moved head.
       const remote = e.push && job.pr ? remoteHead(job) : null;
@@ -1271,6 +1282,10 @@ commands.verdict = ({ _, flags }) => {
     transition(job, 'approve');
     comment(job, `round ${job.round} reviews all passed (${summary}).${job.pr ? ` Pull request: ${job.pr.url}` : ''}${host}`);
     return report(job, 'All reviewers passed.');
+  }
+  if (result.stall) {
+    blockJob(job, result.reason);
+    return report(job, 'Review FAILED the same way twice: not converging.');
   }
   if (result.stage === 'needs-human') {
     blockJob(job, result.reason);
@@ -1605,6 +1620,8 @@ function acceptRecommendations(job, by, waived) {
     : '# Factory feedback ' + n + '\n\nThe factory accepted every recommended answer in ' + grill + ', because no item needed a human. Write them into the spec as decisions.'
       + waivedNote(waived, grill, 'feedback-' + n + '.md').feedback);
   job.specRound += 1;
+  // A person who accepts the answers has seen the loop, so the stall brake starts over; the factory's own answer never clears it.
+  if (by === 'human') job.specSignatures = [];
   job.blockedReason = null;
   job.waitingFor = null;
   transition(job, 'spec', by === 'human' ? 'human accepted the recommended answers' : AUTO_ANSWER_NOTE);
@@ -1646,6 +1663,8 @@ commands.feedback = ({ _, flags }) => {
   if (to === 'build' && (prev === 'approve' || prev === 'review')) job.round += 1;
   if (to === 'build') job.gateFailures = 0;
   job.gateSignatures = [];
+  job.specSignatures = [];
+  job.reviewSignatures = [];
   if (to === 'spec' && existsSync(join(jobDir(job.id), 'grill-' + job.specRound + '.md'))) job.specRound += 1;
   job.blockedReason = null;
   job.waitingFor = null;

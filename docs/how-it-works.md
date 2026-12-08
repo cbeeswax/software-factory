@@ -65,7 +65,7 @@ Purple: where work comes from. Blue: an agent does the work. Grey: code decides,
 3. **Spec.** An agent writes acceptance criteria and a task plan. If the work fixes something hard to change later (a schema, a public API), a human approves the plan before any code is written.
 4. **Spec check.** A second agent grills the spec for gaps before any code is written: decisions it left open, criteria nobody could test, claims about the codebase that are not true. Gaps the code or the issue can settle go back to the spec writer. Questions only a person can answer stop the job and are put to you, each with a recommended answer.
 
-   When the gaps persist but the spec check marks no item as needing a person, the factory accepts its recommended answers itself (at most `maxAutoAnswers` times per job) instead of stopping.
+   When the gaps persist but the spec check marks no item as needing a person, the factory accepts its recommended answers itself (at most `maxAutoAnswers` times per job) instead of stopping, unless the round repeats the one before it (an item marked `Repeats: yes`, an unchanged spec, or the same Boundary-probe failure), which goes to a person as not converging.
 5. **Build.** An agent implements the spec test-first in its own git worktree, so several jobs run in parallel without touching each other or your checkout.
 6. **Gate.** No agent involved. A script runs your real checks (lint, types, tests, build) and scans the diff for committed credentials, suppressed lint rules, skipped or deleted tests, oversized files and runaway diffs, and flags a diff over its target size for the reviewers. A failing build goes straight back to the builder and never reaches a reviewer.
 
@@ -83,7 +83,7 @@ Purple: where work comes from. Blue: an agent does the work. Grey: code decides,
    | performance | intake flagged a hot path or cost that grows with data | regressions at realistic scale, measured where possible |
    | doubt | high risk | takes every claim the builder made and tries to prove it false |
 
-   Any failure sends the job back to the builder for another round, up to a limit.
+   Any failure sends the job back to the builder for another round, up to a limit, or to you sooner when a round fails the same way as the one before it (a finding its reviewer marks as not fixed, or the same commit reviewed again).
 
    From round 2 on, every reviewer still runs, but a reviewer that gave a verdict in an earlier round is told to read only the change since the commit it last reviewed: it checks its earlier findings were fixed, reads that change in full, and opens the whole diff wherever the change touches code it passed.
 

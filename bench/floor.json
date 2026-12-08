@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 70,
+  "detected": 76,
   "falsePositivesMax": 0,
   "replayFindingsMax": 1,
   "byClass": {
@@ -14,7 +14,7 @@
     "oversized-diff": { "detected": 3 },
     "pr-diagram": { "detected": 7 },
     "stale-base": { "detected": 7 },
-    "stall": { "detected": 4 },
+    "stall": { "detected": 10 },
     "stub": { "detected": 3 },
     "unforeseen-surface": { "detected": 4 },
     "unasked-question": { "detected": 5 },

@@ -240,6 +240,9 @@ export const DEFAULT_CONFIG = {
       'completeRegeneration',
       'needsRegeneration',
       'benchPresent',
+      'decideLoopStall',
+      'reviewFindings',
+      'repeatsValue',
       'specCriteria',
       'noteItems',
       'itemEvidence',
@@ -598,17 +601,37 @@ export function waivedNote(waived, grillFile, feedbackFile) {
  * ahead, an auto-answer lists in `waived` (only when non-empty) the protected-path reasons it did not hold for.
  * `probes` (missingBoundaryProbes' problems) turns a `clear` into a gap: the spec's Boundary probes do not pass.
  */
-export function afterGrill(job, result, cfg = DEFAULT_CONFIG, grill = null, probes = [], files = null) {
+export function afterGrill(job, result, cfg = DEFAULT_CONFIG, grill = null, probes = [], files = null, spec = null) {
   const probed = result === 'clear' && probes?.length > 0;
   if (result === 'clear' && !probed) return planReviewAhead(job, cfg) ? { stage: 'needs-human', waitingFor: 'plan' } : { stage: 'build' };
+  const round = job.specRound || 1;
+  const items = result !== 'clear' && Array.isArray(grill?.items) ? grill.items : [];
+  const record = { round, checked: specHash(spec), failure: probeHash(probes), repeated: items.filter((it) => it?.repeats === true).map((it) => `${it.section} ${it.n}`) };
+  // The stall brake comes before every other stop, so a round that repeats the last one is never auto-answered.
+  const { stall, rules } = decideLoopStall(job.specSignatures, record);
+  if (stall) return { stage: 'needs-human', waitingFor: 'answers', stall: { rules, reason: renderLoopStall('spec', record, job.specSignatures.at(-1), rules, [`grill-${round}.md`]) }, record };
   const exhausted = result !== 'ask';
-  if (exhausted && (job.specRound || 1) < cfg.maxSpecRounds) return { stage: 'spec', specRound: (job.specRound || 1) + 1 };
-  if (probed) return { stage: 'needs-human', waitingFor: 'answers', exhausted: true, held: probes.map((p) => p.message) };
-  const stop = { stage: 'needs-human', waitingFor: 'answers', ...(exhausted ? { exhausted: true } : {}) };
+  if (exhausted && round < cfg.maxSpecRounds) return { stage: 'spec', specRound: round + 1, record };
+  if (probed) return { stage: 'needs-human', waitingFor: 'answers', exhausted: true, held: probes.map((p) => p.message), record };
+  const stop = { stage: 'needs-human', waitingFor: 'answers', ...(exhausted ? { exhausted: true } : {}), record };
   if (!grill) return stop;
   const { held, waived } = autoAnswerHeld(job, cfg, grill, files);
   if (held.length) return { ...stop, held };
-  return { stage: 'spec', specRound: (job.specRound || 1) + 1, autoAnswered: true, ...(waived.length ? { waived } : {}) };
+  return { stage: 'spec', specRound: round + 1, autoAnswered: true, ...(waived.length ? { waived } : {}), record };
+}
+
+/** 16 hex of spec.md with what an editor may change unseen removed: a leading BOM, CR line ends, trailing spaces and blank lines. null without a spec. */
+function specHash(spec) {
+  if (typeof spec !== 'string') return null;
+  const lines = spec.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n').map((l) => l.trimEnd());
+  while (lines.length && lines.at(-1) === '') lines.pop();
+  return sha256(lines.join('\n')).slice(0, 16);
+}
+
+/** 16 hex of the sorted string messages of the plain-object probe problems; '' when there are none. */
+function probeHash(probes) {
+  const messages = (Array.isArray(probes) ? probes : []).filter((p) => isPlain(p) && typeof p.message === 'string').map((p) => p.message);
+  return messages.length ? sha256(messages.sort().join('\n')).slice(0, 16) : '';
 }
 
 /** Which configured skills are not installed, grouped by the source that provides them. */
@@ -657,12 +680,22 @@ export function afterReviews(job, cfg = DEFAULT_CONFIG) {
   if (pending.length) return { done: false, pending };
   const failed = names.filter((n) => verdicts[n].verdict === 'fail');
   if (!failed.length) return { done: true, stage: 'approve', failed };
+  const commits = Object.values(verdicts).map((v) => v?.commit);
+  const checked = filled(commits[0]) && commits.every((c) => c === commits[0]) ? commits[0] : null;
+  const marked = (n) => (Array.isArray(verdicts[n].repeated) ? verdicts[n].repeated : []).filter((k) => Number.isSafeInteger(k) && k >= 1);
+  const record = { round, checked, failure: '', repeated: failed.flatMap((n) => marked(n).map((k) => `${n} finding ${k}`)), failed };
+  // The stall brake comes before the round cap: a round that repeats the last failed one goes to a human now.
+  const { stall, rules } = decideLoopStall(job.reviewSignatures, record);
+  if (stall) {
+    const reason = renderLoopStall('review', record, job.reviewSignatures.at(-1), rules, failed.map((n) => `review-${round}-${n}.md`));
+    return { done: true, stage: 'needs-human', failed, reason, stall: { rules }, record };
+  }
   const { review } = roundsUsed(job);
-  if (under(review, cfg.maxRounds)) return { done: true, stage: 'build', failed, round: round + 1 };
+  if (under(review, cfg.maxRounds)) return { done: true, stage: 'build', failed, round: round + 1, record };
   const reason = readable(review, cfg.maxRounds)
     ? `Still failing review after ${review} review rounds (round ${round}): ${failed.join(', ')}`
     : `Still failing review at round ${round}, and the review round cap (maxRounds) or the job's count of base-conflict rounds cannot be read: ${failed.join(', ')}`;
-  return { done: true, stage: 'needs-human', failed, reason };
+  return { done: true, stage: 'needs-human', failed, reason, record };
 }
 
 /** A stable yes/no for "is this one in the sample", so the same job always gets the same answer. */
@@ -2220,6 +2253,57 @@ export function renderStall(parts, file) {
   return `The gate failed the same way twice in a row, so the build is not converging: ${list.slice(0, 3).map(shape).join('; ')}${more}. See ${file}.`;
 }
 
+/*
+ * The stall brake for the spec-check and review loops. A LoopRecord is one failed round, with no prose in it:
+ * { round, checked (16-hex spec hash or reviewed commit; null = unknown), failure (16-hex probe hash; '' = none),
+ *   repeated (code-made labels of items or findings an agent marked `Repeats: yes`), failed? (review loop: reviewers) }.
+ */
+const filled = (v) => typeof v === 'string' && v !== '';
+
+/**
+ * Does `current` repeat the last record in `previous`? `repeated`: an agent marked something as raised before;
+ * `unchanged`: the same spec or commit was checked again; `same-failure`: the same exact probe failure.
+ * No last record never stalls. Pure; never throws.
+ */
+export function decideLoopStall(previous, current) {
+  const last = Array.isArray(previous) ? previous.at(-1) : undefined;
+  if (!isPlain(last) || !isPlain(current)) return { stall: false, rules: [] };
+  const rules = [];
+  if (Array.isArray(current.repeated) && current.repeated.some(filled)) rules.push('repeated');
+  if (filled(current.checked) && current.checked === last.checked) rules.push('unchanged');
+  if (filled(current.failure) && current.failure === last.failure) rules.push('same-failure');
+  return { stall: rules.length > 0, rules };
+}
+
+/** `a`, `a and b`, `a, b and c`; past five, the first five and `and <k> more`. */
+function labelList(labels) {
+  if (labels.length > 5) return `${labels.slice(0, 5).join(', ')} and ${labels.length - 5} more`;
+  return labels.length > 1 ? `${labels.slice(0, -1).join(', ')} and ${labels.at(-1)}` : labels.join('');
+}
+
+/**
+ * The block reason for a spec (`loop` 'spec') or review stall. It is posted on the public issue, so it holds only round
+ * numbers, rule clauses, code-made labels, a short commit and plain file names; never agent text or a path. Never throws.
+ */
+export function renderLoopStall(loop, current, last, rules, files) {
+  const review = loop === 'review';
+  const round = (r) => (Number.isSafeInteger(r?.round) ? r.round : '?');
+  const [c, l] = [round(current), round(last)];
+  const labels = (Array.isArray(current?.repeated) ? current.repeated : []).filter(filled).map((s) => s.replace(LINE_BREAKERS, ' '));
+  const commit = typeof current?.checked === 'string' && /^[0-9a-f]{7,64}$/i.test(current.checked) ? current.checked.slice(0, 7) : 'unknown';
+  const clauses = {
+    repeated: labels.length ? `${labelList(labels)} ${labels.length > 1 ? 'are' : 'is'} marked as ${review ? 'not fixed' : 'raised before'}` : '',
+    unchanged: review ? `the reviewers saw the same commit (${commit}) as in round ${l}` : `spec.md did not change since round ${l}`,
+    'same-failure': `the Boundary probes fail the same way as in round ${l}`,
+  };
+  const said = (Array.isArray(rules) ? rules : []).filter((r) => Object.hasOwn(clauses, r)).map((r) => clauses[r]).filter(Boolean);
+  const names = (Array.isArray(files) ? files : []).filter((f) => typeof f === 'string' && /^[A-Za-z0-9._-]+$/.test(f));
+  const lead = review
+    ? `Review round ${c} failed the same way as round ${l}, so the rework is not converging: `
+    : `The spec check in round ${c} found the same problems as round ${l}, so the spec is not converging: `;
+  return `${lead}${said.join('; ')}.${names.length ? ` See ${names.join(', ')}.` : ''}`;
+}
+
 /** Time spent in each stage, from the job's history of transitions. */
 export function stageDurations(job, now = Date.now()) {
   const out = {};
@@ -3604,7 +3688,31 @@ export function checkReview(text, verdict) {
   if (!checked || !checked.some((l) => !l.line.startsWith('RESULT:') && /[A-Za-z]/.test(l.line))) {
     problems.push({ rule: 'nothing-checked', message: 'The review has no "## What I checked" section with anything in it. Say what was read and run.' });
   }
+  if (verdict !== 'fail') return problems;
+  const findings = reviewFindings(text);
+  if (!findings.length) problems.push({ rule: 'fail-without-findings', message: 'A FAIL review needs at least one finding under "## Findings": a "### " heading with a "Repeats:" line.' });
+  for (const f of findings) {
+    if (f.repeats === null) problems.push({ rule: 'finding-without-repeats', message: `Finding ${f.n} under "## Findings" has no readable "Repeats:" marker (yes or no).` });
+  }
   return problems;
+}
+
+// A finding's marker line (REVIEW_CONTRACT.md): `- **Repeats:** no`, `**Repeats**: yes, <note>` or `Repeats: no`.
+const REPEATS_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*Repeats:\*\*|\*\*Repeats\*\*:|Repeats:)(.*)$/i;
+
+/**
+ * The findings of a review file: each column-0 `### ` line outside a fence in its first `## Findings` section, numbered
+ * from 1, with what its `Repeats:` marker lines say (repeatsValue). Pure; never throws.
+ */
+export function reviewFindings(text) {
+  const findings = [];
+  for (const { line, inFence } of sectionLines(fenced(text), 'Findings') || []) {
+    if (inFence) continue;
+    if (line.startsWith('### ')) findings.push({ n: findings.length + 1, values: [] });
+    const m = findings.length ? REPEATS_LINE.exec(line) : null;
+    if (m) findings.at(-1).values.push(markerValue(m[1]));
+  }
+  return findings.map(({ n, values }) => ({ n, repeats: repeatsValue(values) }));
 }
 
 // ---------------------------------------------------------------- the spec check's recommended answers
@@ -3613,7 +3721,7 @@ export function checkReview(text, verdict) {
 export const AUTO_ANSWER_NOTE = 'factory accepted the recommended answers';
 
 const GRILL_SECTIONS = [['question', 'Questions for a human'], ['gap', 'Gaps the spec writer should close']];
-const GRILL_LABEL = '(Gap|Answer|Recommended|Evidence|Needs a human|Why it matters|Options)';
+const GRILL_LABEL = '(Gap|Answer|Recommended|Evidence|Needs a human|Repeats|Why it matters|Options)';
 const PAREN = '(?: \\([^)]*\\))?';
 // `**Label:**`, `**Label (x):**`, `**Label**:` or `**Label** (x):` anywhere; `Label:` only at the start of a line or list item.
 const BOLD_LABEL = new RegExp(`\\*\\*${GRILL_LABEL}(?:${PAREN}:\\*\\*|\\*\\*${PAREN}:)`, 'gi');
@@ -3663,23 +3771,37 @@ const MARKS = /[`*_~]/g;
 // A drive letter (`C:\`, `C:/`) or a UNC start (`\\server`).
 const ABSOLUTE_PATH = /(?<![A-Za-z0-9])[A-Za-z]:[\\/]|(?<!\\)\\\\[A-Za-z0-9]/;
 
+/**
+ * What an item's or a finding's `Repeats:` marker says, from all its values (each with its leading `*` run removed
+ * and trimmed): true when any says yes, false when there is one and every one says no, otherwise null (unreadable).
+ */
+function repeatsValue(values) {
+  if (values.some((v) => /^yes\b/i.test(v))) return true;
+  return values.length && values.every((v) => /^no\.?$/i.test(v)) ? false : null;
+}
+const markerValue = (v) => v.replace(/^\*+/, '').trim();
+
 function grillItem(section, n, lines) {
   const text = lines.map((l) => l.line).join('\n');
   const marks = [];
   let offset = 0;
   for (const l of lines) {
-    if (!l.inFence) for (const f of grillLabels(l.line)) marks.push({ ...f, at: offset + f.at, from: offset + f.from });
+    const eol = offset + l.line.length;
+    if (!l.inFence) for (const f of grillLabels(l.line)) marks.push({ ...f, at: offset + f.at, from: offset + f.from, eol });
     offset += l.line.length + 1;
   }
-  const fields = marks.map((m, i) => ({ name: m.name, value: text.slice(m.from, marks[i + 1]?.at ?? text.length).trim() }));
+  // A value runs to the next label; a Repeats value also stops at the end of its own line, so it never spans lines.
+  const end = (m, next) => Math.min(next?.at ?? text.length, m.name === 'repeats' ? m.eol : text.length);
+  const fields = marks.map((m, i) => ({ name: m.name, value: text.slice(m.from, end(m, marks[i + 1])).trim() }));
   const values = (...names) => fields.filter((f) => names.includes(f.name)).map((f) => f.value);
   const recommendation = values('answer', 'recommended').filter(Boolean).join('\n') || null;
   const markers = values('needs a human').map((v) => v.replace(/^\*+/, ''));
   const yes = markers.find((v) => /^yes\b/i.test(v));
   const needsHuman = yes !== undefined ? true : markers.length && markers.every((v) => /^no\.?$/i.test(v)) ? false : null;
   const reason = yes === undefined ? '' : yes.slice(3).replace(/^[\s,:;.\-–—]+/, '');
+  const repeats = repeatsValue(values('repeats').map(markerValue));
   const { paths, text: named, absolute } = grillPaths([recommendation || '', ...values('options')].join('\n'));
-  return { section, n, recommendation, needsHuman, reason, paths, text: named, absolute };
+  return { section, n, recommendation, needsHuman, reason, repeats, paths, text: named, absolute };
 }
 
 // The one thing a section may hold besides its items: a line saying it has none.
@@ -3787,6 +3909,9 @@ export function grillFormatProblems(grill) {
   if (grill?.unclaimed > 0) problems.push(`the spec check file has ${grill.unclaimed} line(s) in its questions or gaps that are not part of an item or a bare "None."`);
   if (grill?.stray > 0) problems.push(`the spec check file has ${grill.stray} "Needs a human:" marker(s) outside the questions and gaps it can read`);
   if (grill?.unclosedFence === true) problems.push('the spec check file has a code fence that never closes');
+  for (const it of Array.isArray(grill?.items) ? grill.items : []) {
+    if (it?.repeats !== true && it?.repeats !== false) problems.push(`${it?.section} ${it?.n} has no readable "Repeats:" marker`);
+  }
   return problems;
 }
 

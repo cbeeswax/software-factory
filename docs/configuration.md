@@ -6,13 +6,13 @@ Everything is in `factory/factory.config.json`.
 |---|---|---|
 | `label` | `factory` | Issues with this label are picked up. |
 | `concurrency` | `3` | Jobs running at once. Jobs waiting on a human do not count. |
-| `maxRounds` | `3` | Review rounds before a job is handed to a human. Rounds opened by a base conflict at merge do not count; `maxBaseRounds` caps those. |
+| `maxRounds` | `3` | Review rounds before a job is handed to a human, or sooner, when a round repeats the round before it (an item or finding marked `Repeats: yes`, or an unchanged spec or reviewed commit). Rounds opened by a base conflict at merge do not count; `maxBaseRounds` caps those. |
 | `maxBaseRounds` | `3` | Rounds opened because the base branch moved and conflicts at merge, before the next such conflict goes to a human. `0` sends every one to a human. |
 | `maxGateFailures` | `5` | Failed gates before a job is handed to a human, or sooner, when two failures in a row are the same. |
 | `hostWaitMinutes` | `30` | How long an approved merge waits for the host's checks that are still running (or not yet reported on a fresh push) before it goes to a human. `0` turns waiting off. A very large value means the wait never ends on its own. |
 | `planReview` | `high-pain` | When a human approves the plan: `high-pain`, `always` or `never`. A change can add a plan review to a job whose spec is not yet accepted, but never cancels one intake planned. |
 | `specReview` | `true` | Run the spec check before building. |
-| `maxSpecRounds` | `2` | Times the spec writer may revise on its own before the open gaps go to a human. |
+| `maxSpecRounds` | `2` | Times the spec writer may revise on its own before the open gaps go to a human, or sooner, when a round repeats the round before it (an item or finding marked `Repeats: yes`, or an unchanged spec or reviewed commit). |
 | `maxAutoAnswers` | `2` | Times per job the factory may accept the spec check's recommended answers itself when no item needs a human. `0` turns this off. |
 | `probes.anchors` | see `factory/lib/core.mjs` (`afterGrill`, `decideApproval`, `REVIEW_CONTRACT.md`, ...) | Names of the functions, config keys and files that decide whether a job skips a human, a reviewer or a stage, and of the Markdown readers those decisions read. A spec or diff that names one needs a `## Boundary probes` section and a probe beyond it (lesson L10). Hand-maintained; `[]` turns the check off. |
 | `probes.traceAnchors` | see `factory/lib/core.mjs` (`tryMerge`, `blockJob`, `comment(`, ...) | Names of the steps of `job.mjs`'s merge and gate flow. A spec that names one outside Out of scope and Assumptions needs a `## I/O trace` section whose numbered steps name each of them (lesson L14); `spec-done` refuses it until then. `[]` opts a project out. |
