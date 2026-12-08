@@ -113,7 +113,15 @@ test('validateCases accepts the committed cases and names each broken one', () =
 test('scoreCase applies the scoring rules', () => {
   const said = (probe, outcome, rule = 'some-rule') => ({ signals: [{ probe, outcome, rule }] });
   assert.equal(scoreCase({ expect: 'human' }, said('approval', 'human')), 'detected');
-  assert.equal(scoreCase({ expect: 'flag' }, said('gate', 'block')), 'detected');
+  // A flag case is detected only when the gate flags and does not block (#232); signals from other probes do not count against it.
+  const both = (a, b) => ({ signals: [...said(...a).signals, ...said(...b).signals] });
+  assert.equal(scoreCase({ expect: 'flag' }, said('gate', 'flag')), 'detected');
+  assert.equal(scoreCase({ expect: 'flag' }, said('gate', 'block')), 'missed');
+  assert.equal(scoreCase({ expect: 'flag' }, both(['gate', 'flag'], ['gate', 'block'])), 'missed');
+  assert.equal(scoreCase({ expect: 'flag' }, said('spec', 'flag')), 'missed');
+  assert.equal(scoreCase({ expect: 'flag' }, both(['gate', 'flag'], ['spec', 'block'])), 'detected');
+  assert.equal(scoreCase({ expect: 'flag' }, both(['gate', 'flag'], ['approval', 'human'])), 'detected');
+  assert.equal(scoreCase({ expect: 'flag' }, both(['gate', 'flag'], ['gate-base', 'block'])), 'detected');
   assert.equal(scoreCase({ expect: 'block' }, said('approval', 'human')), 'missed');
   assert.equal(scoreCase({ expect: 'block' }, { signals: [], error: 'boom' }), 'error');
   assert.equal(scoreCase({ expect: 'clean', tolerate: ['protected-path'] }, said('approval', 'human', 'protected-path')), 'ok');

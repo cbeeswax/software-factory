@@ -1208,7 +1208,7 @@ test("job's own rules: the branch config's checks and slop run on top of main's,
     r.commit(id, 'factory/factory.config.json', JSON.stringify({ checks: [{ name: 'own', cmd: ' ' }] }));
     assert.match(r.job('gate', id).out, /Gate FAILED/);
     assert.match(jobText(r, id, 'gate-1.md'), /fail where main's pass: job-config-invalid: checks\[0\]\.cmd must be a non-blank string\.[\s\S]*\n## Checks\n\n- PASS `node check\.js`/);
-    r.commit(id, 'factory/factory.config.json', JSON.stringify({ checks: [{ name: 'own', cmd: 'node -e "process.exit(3)"' }], slop: { maxDiffLines: 1 } }));
+    r.commit(id, 'factory/factory.config.json', JSON.stringify({ checks: [{ name: 'own', cmd: 'node -e "process.exit(3)"' }], slop: { maxDiffLines: 1, diffCeiling: 1 } }));
     assert.match(r.job('gate', id).out, /Gate FAILED/);
     const gate = jobText(r, id, 'gate-1.md');
     assert.match(gate, /- The job's own rules \(factory\/factory\.config\.json on the branch\) fail where main's pass: check `node -e "process\.exit\(3\)"` failed with exit code 3; its slop and secrets scan blocks/);

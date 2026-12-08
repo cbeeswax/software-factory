@@ -121,6 +121,8 @@ export const DEFAULT_CONFIG = {
   slop: {
     mode: 'fail',
     maxDiffLines: 800,
+    // The hard limit on the diff (diffCeiling below); null means twice maxDiffLines, which is only a target.
+    diffCeiling: null,
     maxNewFileLines: 500,
     ignorePaths: [],
     generated: ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', '**/*.lock', '**/*.snap', '**/dist/**', '**/*.min.*'],
@@ -364,6 +366,7 @@ const isPlain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 function slopValue(key, v) {
   if (key === 'mode') return v === 'fail' || v === 'warn';
   if (key === 'maxDiffLines' || key === 'maxNewFileLines') return Number.isSafeInteger(v) && v >= 0;
+  if (key === 'diffCeiling') return v === null || (Number.isSafeInteger(v) && v >= 0);
   // Each entry is checked by compileSlopRules in the branch's own scan, so a bad one is a blocking finding there.
   if (key === 'rules') return Array.isArray(v);
   return Array.isArray(v) && v.every((x) => typeof x === 'string');
@@ -1847,6 +1850,18 @@ function unlockedDependencies(kept, files, nameStatus, tracked, s) {
 }
 
 /**
+ * The changed-line count over which `diff-too-large` blocks instead of flagging: slop.diffCeiling when it is a safe
+ * integer from 0, else twice slop.maxDiffLines, else Infinity. A malformed ceiling in main's config (which nothing
+ * validates) falls back to the derived one, so a typo never turns the limit off. Never throws on JSON-shaped input.
+ */
+export function diffCeiling(slop) {
+  if (!isPlain(slop)) return Infinity;
+  if (Number.isSafeInteger(slop.diffCeiling) && slop.diffCeiling >= 0) return slop.diffCeiling;
+  const target = Number(slop.maxDiffLines);
+  return Number.isFinite(target) ? 2 * target : Infinity;
+}
+
+/**
  * The deterministic slop and secrets gate. `nameStatus` is `git diff --name-status` output.
  * Every finding has `severity` 'block' or 'flag'. Secrets are always blocks that block; slop is
  * built by slopFinding. `blocking` is true when the gate must fail, so a scan of flags only is never blocking.
@@ -1914,8 +1929,14 @@ export function scanDiff(diff, nameStatus = '', cfg = DEFAULT_CONFIG, opts = {})
     }
   }
   findings.push(...orphanSnapshots(files, nameStatus, s), ...unlockedDependencies(kept, files, nameStatus, ownValue(opts, 'tracked'), s));
-  if (added + removed > s.maxDiffLines) {
-    findings.push(slopFinding({ rule: 'diff-too-large', detail: `${added + removed} changed lines (limit ${s.maxDiffLines}). Split the work or cut scope.` }, s.mode));
+  // slop.maxDiffLines is a target: over it the diff is a flag for the reviewers; over the ceiling it blocks.
+  const n = added + removed;
+  const target = Number(s.maxDiffLines);
+  const ceiling = diffCeiling(s);
+  if (n > ceiling) {
+    findings.push(slopFinding({ rule: 'diff-too-large', detail: `${n} changed lines, over the ceiling of ${ceiling} (target ${target}). Split the work or cut scope.` }, s.mode));
+  } else if (n > target) {
+    findings.push(slopFinding({ rule: 'diff-too-large', detail: `${n} changed lines, over the target of ${target} (blocks over ${ceiling}). Check that the diff holds only what the spec asks for.`, severity: 'flag' }, s.mode));
   }
   return { findings, blocking: findings.some(isBlocking), stats: { files: files.length, added, removed } };
 }
