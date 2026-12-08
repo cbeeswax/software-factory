@@ -1151,6 +1151,29 @@ test('host: a merge run whose job changed, or that finds another run, merges not
   });
 });
 
+test('host: a refused merge whose checks are still running waits, and reject ends the wait (#211)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  try {
+    const id = toApprove(r, 7, 'a.txt', 'a\n');
+    // tryMerge's one read is clean, so the merge is tried; the host refuses it, and doMerge's read shows a running check.
+    h.host({ view: RUNNING, views: [{}], merge: { code: 1, stderr: 'Required status check "ci/test" is in progress' } });
+    const before = h.log().length;
+    const out = r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out;
+    assert.match(out, /Waiting for the host's checks \(ci\/test\)\./);
+    const calls = h.log().slice(before).split('\n').filter((l) => l.startsWith('pr '));
+    assert.deepEqual(calls.map((l) => l.split(' ').slice(0, 2).join(' ')), ['pr view', 'pr merge', 'pr view'], 'the merge was tried, refused, and read again');
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage, s.blockedReason, s.checksWait.by], ['approve', 'checks', 'review', null, 'factory']);
+    assert.deepEqual([s.hostCheck.when, s.hostCheck.next, s.hostCheck.rule], ['merge', 'pending', 'host-pending']);
+    assert.equal(h.log().match(/the merge is approved \(by the factory\); waiting for the host's checks/g)?.length, 1, 'one entry comment');
+    assert.equal(r.job('reject', id, '--reason', 'not wanted').code, 0);
+    const rejected = r.state(id);
+    assert.deepEqual([rejected.stage, rejected.waitingFor, 'checksWait' in rejected], ['rejected', null, false]);
+    assert.match(refuses(r, id, 'merge', id), new RegExp(`Job ${id} is in "rejected", but this command needs: approve\\.`));
+  } finally { r.cleanup(); }
+});
+
 test('host: a partly present waiting state is an ordinary approve job (#211)', () => {
   const r = makeRepo();
   const h = makeHost(r);
