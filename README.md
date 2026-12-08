@@ -10,39 +10,7 @@ An agentic software factory: GitHub issues go in, and reviewed pull requests com
 
 ## How it works
 
-```mermaid
-%%{init: {"flowchart": {"rankSpacing": 28, "nodeSpacing": 18, "padding": 8}}}%%
-flowchart LR
-    src["GitHub issues<br>Sentry errors<br>Inbox notes<br>Any command"] --> intake
-    intake["intake"] --> spec["spec"] --> build["build"] --> gate{{"GATE"}} --> reviews["reviews"] --> approve["approve"] --> merge(["merge"])
-    intake -.- reject["reject or<br>ask a human"]
-    spec <-- gaps --> check["spec check"]
-    check -.- plan["human answers,<br>approves the plan"]
-    gate -- fails --> build
-    reviews -- fails --> build
-    approve -.- human["human approves<br>when risky"]
-
-    classDef source fill:#f3f4f6,stroke:#6b7280,color:#111827
-    classDef intake fill:#ede9fe,stroke:#7c3aed,color:#2e1065
-    classDef spec fill:#dbeafe,stroke:#2563eb,color:#172554
-    classDef check fill:#cffafe,stroke:#0891b2,color:#083344
-    classDef build fill:#dcfce7,stroke:#16a34a,color:#052e16
-    classDef gate fill:#fee2e2,stroke:#dc2626,color:#450a0a
-    classDef reviews fill:#ffedd5,stroke:#ea580c,color:#431407
-    classDef approve fill:#fef9c3,stroke:#ca8a04,color:#422006
-    classDef merge fill:#16a34a,stroke:#166534,color:#ffffff
-    classDef note fill:#ffffff,stroke:#9ca3af,color:#374151,stroke-dasharray:3 3
-    class src source
-    class intake intake
-    class spec spec
-    class check check
-    class build build
-    class gate gate
-    class reviews reviews
-    class approve approve
-    class merge merge
-    class reject,plan,human note
-```
+![Work from GitHub issues, Sentry errors, inbox notes or any command goes through intake, spec, build, GATE, reviews, approve and ship. The spec check sends gaps back to spec; fails from GATE and reviews go back to the builder. A human can reject at intake, answers questions and approves the plan at the spec check, and approves at approve when risk, protected paths or a spot-check say so.](docs/images/factory-line.png)
 
 Design and the spec check run only when a job's plan needs them. The full flowchart, with every stop for a person, is in [How it works](docs/how-it-works.md).
 

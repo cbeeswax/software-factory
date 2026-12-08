@@ -103,16 +103,14 @@ export function mermaidBodies(text) {
 
 const NODE = /([A-Za-z_][\w-]*)(\(\[|\{\{|\[|\(|\{)"([^"]*)"(?:\]\)|\}\}|\]|\)|\})/g;
 const EDGE_LABEL = /(?:-->|-\.->)\|([^|]*)\||--\s+(.+?)\s+-->|-\.\s+(.+?)\s+\.->/g;
-const ARROW = /-->|\.->|-\.-/;
-const LINK = /-->|-\.->|-\.-|[&<]/;
+const ARROW = /-->|\.->/;
 const NOT_A_STATEMENT = /^(?:subgraph|end|classDef|class|style|linkStyle)(?:\s|$)/;
 
 /**
- * The labels of a flowchart body given as its lines: `nodes` maps each node id to the first quoted label it is given
- * (`id["…"]`, `id("…")`, `id{"…"}`, `id{{"…"}}`, `id(["…"])`), or to null for a bare id never given one on an edge line (ids
- * joined by `&`, and ends of `<-->` and `-.-` links, included); `edgeLabels` lists the text of each `-- text -->` (also
- * `<-- text -->`), `-. text .->`, `-->|text|` and `-.->|text|`, in order. Subgraph, end and styling lines are skipped, so a
- * subgraph title is not a node.
+ * The labels of a flowchart body given as its lines: `nodes` maps each node id to the quoted label of its first declaration
+ * (`id["…"]`, `id("…")`, `id{"…"}`, `id{{"…"}}`, `id(["…"])`), or to null for a bare id used only on an edge line (ids joined
+ * by `&` included); `edgeLabels` lists the text of each `-- text -->`, `-. text .->`, `-->|text|` and `-.->|text|`, in order.
+ * Subgraph, end and styling lines are skipped, so a subgraph title is not a node.
  */
 export function flowchartLabels(body) {
   const nodes = new Map();
@@ -121,7 +119,7 @@ export function flowchartLabels(body) {
     const line = raw.trim();
     if (NOT_A_STATEMENT.test(line)) continue;
     const ids = line.replace(NODE, (_, id, shape, label) => {
-      if (!nodes.has(id) || nodes.get(id) === null) nodes.set(id, label);
+      if (!nodes.has(id)) nodes.set(id, label);
       return id;
     });
     if (!ARROW.test(ids)) continue;
@@ -129,7 +127,7 @@ export function flowchartLabels(body) {
       edgeLabels.push(piped ?? spaced ?? dotted);
       return ' --> ';
     });
-    for (const part of bare.replace(/:::[\w-]+/g, '').split(LINK)) {
+    for (const part of bare.replace(/:::[\w-]+/g, '').split(/-->|-\.->|&/)) {
       const id = part.trim();
       if (/^[A-Za-z_][\w-]*$/.test(id) && !nodes.has(id)) nodes.set(id, null);
     }
@@ -160,8 +158,8 @@ const HAND_COPIED_COUNT = /\b\d[\d,]*\s+(?:small\s+)?(?:fixtures|cases|stages|le
 
 /**
  * What keeps README.md from being a front page that reads in two minutes, one string per problem, in a fixed order: too many
- * lines (160) or words (1500), a paragraph over 400 visible characters, not exactly one mermaid block or one that is not a
- * flowchart (its first line that is not a `%%` comment or directive), a fence with no language, not exactly one benchmark headline equal to `headline` (the scorecard's), and a count
+ * lines (160) or words (1500), a paragraph over 400 visible characters, more than one mermaid block or one that is not a
+ * flowchart, a fence with no language, not exactly one benchmark headline equal to `headline` (the scorecard's), and a count
  * copied by hand into the prose, which goes stale.
  */
 export function frontPageProblems(text, headline) {
@@ -175,10 +173,10 @@ export function frontPageProblems(text, headline) {
     if (p.text.length > 400) problems.push(`README.md line ${p.line}: a paragraph of ${p.text.length} characters; the limit is 400.`);
   }
   const mermaid = blocks.filter((b) => b.info.split(/\s+/)[0] === 'mermaid');
-  if (mermaid.length !== 1) {
-    problems.push(`README.md has ${mermaid.length} mermaid blocks; it needs exactly one.`);
-  } else {
-    const first = (mermaid[0].body.find((l) => l.trim() && !l.trim().startsWith('%%')) ?? '').trim();
+  if (mermaid.length > 1) {
+    problems.push(`README.md has ${mermaid.length} mermaid blocks; it may have one.`);
+  } else if (mermaid.length === 1) {
+    const first = (mermaid[0].body.find((l) => l.trim()) ?? '').trim();
     if (first !== 'flowchart LR' && first !== 'flowchart TD') {
       problems.push(`README.md: the mermaid block starts with "${first}", not flowchart LR or flowchart TD.`);
     }
