@@ -17,7 +17,7 @@
   },
   {
     "id": "L3",
-    "text": "A spec's line budget must total at most slop.maxDiffLines (800) by the gate's own arithmetic in scanDiff (core.mjs): added plus removed, excluding slop.generated paths; factory/jobs/ is gitignored. Count generated files from their fixed formats line by line, and aim about 40 lines under the ceiling.",
+    "text": "Budget a spec at slop.maxDiffLines (800), the target, counted as scanDiff does: added plus removed, minus slop.generated paths. Count generated files line by line and aim about 40 under the target. Going over is only a reviewer flag; slop.diffCeiling (default 2x) blocks, so never cut needed scope or tests to fit.",
     "agents": [
       "spec"
     ],
@@ -32,7 +32,7 @@
     ],
     "seen": 2,
     "createdAt": "2026-12-03T05:22:29.125Z",
-    "updatedAt": "2026-12-04T15:46:39.183Z"
+    "updatedAt": "2026-12-08T16:40:06.343Z"
   },
   {
     "id": "L4",
@@ -98,11 +98,12 @@
     "types": [],
     "surfaces": [],
     "jobs": [
-      "7-accept-stage-results-on-evidence-not-on"
+      "7-accept-stage-results-on-evidence-not-on",
+      "226-run-a-job-s-check-once-when-the-job-chan"
     ],
-    "seen": 1,
+    "seen": 2,
     "createdAt": "2026-12-03T15:06:21.444Z",
-    "updatedAt": "2026-12-03T15:06:21.444Z"
+    "updatedAt": "2026-12-08T12:52:06.117Z"
   },
   {
     "id": "L11",
@@ -142,27 +143,8 @@
     "updatedAt": "2026-12-03T19:21:17.689Z"
   },
   {
-    "id": "L13",
-    "text": "When a spec defines a reader whose output decides pass or hold (spec-done, grill, gate), write each readable line as one exact regex in the first draft and treat any other line as unreadable, which holds. Do not accept loose forms and then ban bad shapes.",
-    "agents": [
-      "spec",
-      "grill"
-    ],
-    "types": [],
-    "surfaces": [
-      "logic"
-    ],
-    "jobs": [
-      "48-enforce-lesson-l10-in-code-require-a-bou",
-      "51-harden-the-boundary-probes-brake-config"
-    ],
-    "seen": 2,
-    "createdAt": "2026-12-03T23:10:36.789Z",
-    "updatedAt": "2026-12-07T16:40:14.459Z"
-  },
-  {
     "id": "L14",
-    "text": "When a spec names a step of the job.mjs merge and gate flow (probes.traceAnchors in factory/lib/core.mjs), spec-done refuses it until a \"## I/O trace\" section has a numbered step naming each. Trace the current code in order, one step per call: when it runs relative to each push, fetch and cleanup, what its failure throws, who catches it, and the waitingFor/prevStage it leaves.",
+    "text": "spec-done requires a ## I/O trace for every probes.traceAnchors name (format in factory-spec.md). Every other sentence about when a gate or merge step runs (Assumptions, Decisions, risk notes) cites the trace step that shows it and must agree with it: job 193's Assumption said the checks run 'moments later' than the bench, but runGate skips them on a scan problem (step 9).",
     "agents": [
       "spec",
       "grill"
@@ -176,11 +158,13 @@
       "30-merge-exactly-the-commit-that-was-review",
       "11-give-each-agent-a-brief-with-only-its-ow",
       "12-keep-head-and-tail-of-failed-check-outpu",
-      "34-let-local-jobs-be-split-into-smaller-job"
+      "34-let-local-jobs-be-split-into-smaller-job",
+      "193-let-the-gate-resolve-conflicts-in-genera",
+      "211-e9-1-wait-for-ci-that-is-still-running-i"
     ],
-    "seen": 4,
+    "seen": 6,
     "createdAt": "2026-12-04T15:46:37.563Z",
-    "updatedAt": "2026-12-07T16:40:14.547Z"
+    "updatedAt": "2026-12-08T16:01:44.652Z"
   },
   {
     "id": "L15",
@@ -386,11 +370,12 @@
     ],
     "jobs": [
       "14-stop-a-job-whose-gate-fails-the-same-way",
-      "12-keep-head-and-tail-of-failed-check-outpu"
+      "12-keep-head-and-tail-of-failed-check-outpu",
+      "87-skip-protected-path-holds-on-automatic-a"
     ],
-    "seen": 2,
+    "seen": 3,
     "createdAt": "2026-12-05T06:14:50.092Z",
-    "updatedAt": "2026-12-07T13:42:11.030Z"
+    "updatedAt": "2026-12-07T15:49:12.918Z"
   },
   {
     "id": "L27",
@@ -441,11 +426,13 @@
       "logic"
     ],
     "jobs": [
-      "18-block-more-suppression-pragmas-debugger"
+      "18-block-more-suppression-pragmas-debugger",
+      "90-count-rule-anchors-only-on-changed-diff",
+      "191-let-the-gate-resolve-base-conflicts-that"
     ],
-    "seen": 1,
+    "seen": 3,
     "createdAt": "2026-12-05T22:00:16.620Z",
-    "updatedAt": "2026-12-05T22:00:16.620Z"
+    "updatedAt": "2026-12-08T02:26:21.789Z"
   },
   {
     "id": "L31",
@@ -503,46 +490,6 @@
     "updatedAt": "2026-12-06T03:20:15.355Z"
   },
   {
-    "id": "L34",
-    "text": "scanDiff reads untrusted paths, and test/core.test.mjs requires a 'a/'.repeat(50_000) path to scan in under 500 ms. Never build a string per parent directory or prefix of a diff path (quadratic); filter the tracked list once and compare directories with startsWith(ldir + '/'). Put that deep-path case in the spec's timing criterion (job 20).",
-    "agents": [
-      "spec",
-      "grill",
-      "builder"
-    ],
-    "types": [],
-    "surfaces": [
-      "logic",
-      "perf"
-    ],
-    "jobs": [
-      "20-block-a-dependency-added-without-a-lockf"
-    ],
-    "seen": 1,
-    "createdAt": "2026-12-06T03:20:16.112Z",
-    "updatedAt": "2026-12-06T03:20:16.112Z"
-  },
-  {
-    "id": "L35",
-    "text": "Size a cap from timings against a test budget (the 500 ms elapsed checks in test/core.test.mjs) the way the test runs: every worst shape in one process after a warm pass (V8's steady state ran 2-3x slower than fresh processes) and 4 copies at once (node --test runs files in parallel). Pick the cap that keeps 3x headroom there (job 22: 96 steps left 1.2x).",
-    "agents": [
-      "design",
-      "spec",
-      "grill"
-    ],
-    "types": [],
-    "surfaces": [
-      "perf",
-      "logic"
-    ],
-    "jobs": [
-      "22-let-a-project-add-its-own-slop-rules-in"
-    ],
-    "seen": 1,
-    "createdAt": "2026-12-06T14:29:26.455Z",
-    "updatedAt": "2026-12-06T14:29:26.455Z"
-  },
-  {
     "id": "L36",
     "text": "When a spec bounds work on input a branch supplies (a pattern, glob or config entry), size every phase, compile included, by arithmetic on the input before doing the work; a counter that moves only on output stalls when a part emits nothing, e.g. nested (?:){999}. Bound any per-character cache by the alphabet: one line can hold 65,000 distinct code units (job 22).",
     "agents": [
@@ -575,11 +522,12 @@
       "logic"
     ],
     "jobs": [
-      "22-let-a-project-add-its-own-slop-rules-in"
+      "22-let-a-project-add-its-own-slop-rules-in",
+      "87-skip-protected-path-holds-on-automatic-a"
     ],
-    "seen": 1,
+    "seen": 2,
     "createdAt": "2026-12-06T14:29:35.901Z",
-    "updatedAt": "2026-12-06T14:29:35.901Z"
+    "updatedAt": "2026-12-07T15:49:13.097Z"
   },
   {
     "id": "L38",
@@ -610,11 +558,22 @@
     "types": [],
     "surfaces": [],
     "jobs": [
-      "34-let-local-jobs-be-split-into-smaller-job"
+      "34-let-local-jobs-be-split-into-smaller-job",
+      "91-keep-builders-waiting-on-their-checks-an",
+      "87-skip-protected-path-holds-on-automatic-a",
+      "92-blank-local-roots-in-every-issue-comment",
+      "93-refuse-a-revise-or-ask-grill-file-the-fa",
+      "180-make-the-linear-time-scan-test-measure-g",
+      "192-hold-back-a-pending-job-whose-files-over",
+      "190-do-not-count-base-conflict-rounds-agains",
+      "191-let-the-gate-resolve-base-conflicts-that",
+      "193-let-the-gate-resolve-conflicts-in-genera",
+      "211-e9-1-wait-for-ci-that-is-still-running-i",
+      "151-e8-4-loop-breaker-for-every-stage-not-on"
     ],
-    "seen": 1,
+    "seen": 12,
     "createdAt": "2026-12-06T23:40:09.792Z",
-    "updatedAt": "2026-12-06T23:40:09.792Z"
+    "updatedAt": "2026-12-08T18:35:40.155Z"
   },
   {
     "id": "L40",
@@ -647,11 +606,16 @@
       "infra"
     ],
     "jobs": [
-      "99-make-npm-test-pass-on-node-20-22-and-cur"
+      "99-make-npm-test-pass-on-node-20-22-and-cur",
+      "92-blank-local-roots-in-every-issue-comment",
+      "190-do-not-count-base-conflict-rounds-agains",
+      "184-check-mermaid-diagrams-and-relative-link",
+      "191-let-the-gate-resolve-base-conflicts-that",
+      "193-let-the-gate-resolve-conflicts-in-genera"
     ],
-    "seen": 1,
+    "seen": 6,
     "createdAt": "2026-12-07T03:21:07.842Z",
-    "updatedAt": "2026-12-07T03:21:07.842Z"
+    "updatedAt": "2026-12-08T04:48:11.796Z"
   },
   {
     "id": "L42",
@@ -682,11 +646,12 @@
     "surfaces": [],
     "jobs": [
       "101-package-the-factory-as-a-claude-code-plu",
-      "148-e8-1-measure-spend-properly-token-kinds"
+      "148-e8-1-measure-spend-properly-token-kinds",
+      "192-hold-back-a-pending-job-whose-files-over"
     ],
-    "seen": 2,
+    "seen": 3,
     "createdAt": "2026-12-07T06:05:49.858Z",
-    "updatedAt": "2026-12-07T06:40:38.713Z"
+    "updatedAt": "2026-12-07T20:23:10.418Z"
   },
   {
     "id": "L44",
@@ -739,11 +704,12 @@
       "pii"
     ],
     "jobs": [
-      "148-e8-1-measure-spend-properly-token-kinds"
+      "148-e8-1-measure-spend-properly-token-kinds",
+      "211-e9-1-wait-for-ci-that-is-still-running-i"
     ],
-    "seen": 1,
+    "seen": 2,
     "createdAt": "2026-12-07T06:40:39.011Z",
-    "updatedAt": "2026-12-07T06:40:39.011Z"
+    "updatedAt": "2026-12-08T16:01:45.087Z"
   },
   {
     "id": "L47",
@@ -757,10 +723,857 @@
       "logic"
     ],
     "jobs": [
-      "166-check-pr-diagrams-for-mermaid-parse-erro"
+      "166-check-pr-diagrams-for-mermaid-parse-erro",
+      "182-diagram-check-misses-a-semicolon-in-sequ"
+    ],
+    "seen": 2,
+    "createdAt": "2026-12-07T07:42:23.903Z",
+    "updatedAt": "2026-12-07T20:04:58.976Z"
+  },
+  {
+    "id": "L48",
+    "text": "Never mark a sentence of the ticket 'not delivered' or out of scope because it reads as a guarantee. A line after 'So' or 'for example' usually states why the rule exists: check whether your chosen rule makes it true in that sense, write a test that pins the reading (one that fails under the rival reading), and say so in the Decisions table (job 88).",
+    "agents": [
+      "spec"
+    ],
+    "types": [],
+    "surfaces": [],
+    "jobs": [
+      "88-rank-lessons-by-matched-surfaces-and-rai"
     ],
     "seen": 1,
-    "createdAt": "2026-12-07T07:42:23.903Z",
-    "updatedAt": "2026-12-07T07:42:23.903Z"
+    "createdAt": "2026-12-07T12:47:06.997Z",
+    "updatedAt": "2026-12-07T12:47:06.997Z"
+  },
+  {
+    "id": "L49",
+    "text": "When a spec adds a bench measure, the scorecard row in renderMarkdown (bench/bench.mjs) interpolates every number from the measure's fields, as fl.outputLines does; config values such as a cap come from BENCH_CONFIG via bench/adapter.mjs. Name where the red run is recorded: build-N.md under that criterion, which gives the PR's measured 'before' value (job 88).",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "88-rank-lessons-by-matched-surfaces-and-rai"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T12:47:07.179Z",
+    "updatedAt": "2026-12-07T12:47:07.179Z"
+  },
+  {
+    "id": "L50",
+    "text": "A spec reading items under a heading in factory Markdown reuses core.mjs: fenced(text, true) (any-indent fences) plus commentedLines, and grillItems' continuation rule copied, not changed (parseGrill uses it). End the section outside a fence on /^ {0,3}#{1,2}(?:[ \\t]|$)/ or a setext line /^ {0,3}(?:=+|-+)[ \\t]*$/, comment or not; a step starting with a fence is not an item (job 89).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "89-require-an-i-o-trace-in-specs-that-touch"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T13:10:26.530Z",
+    "updatedAt": "2026-12-07T13:10:26.530Z"
+  },
+  {
+    "id": "L51",
+    "text": "When a spec changes what a job.mjs command refuses or writes (spec-done, grill, gate, a gate-N.md section, a probes-N.md file), grep .claude/skills/factory/SKILL.md (step 4's refusal list), .claude/agents/factory-*.md Inputs lines, factory/REVIEW_CONTRACT.md, README.md config table and factory/DESIGN.md for it, and give each line's new text in one criterion (jobs 89, 191).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [
+      "feature",
+      "refactor"
+    ],
+    "surfaces": [],
+    "jobs": [
+      "89-require-an-i-o-trace-in-specs-that-touch",
+      "87-skip-protected-path-holds-on-automatic-a",
+      "94-make-the-remaining-markdown-readers-rule",
+      "93-refuse-a-revise-or-ask-grill-file-the-fa",
+      "192-hold-back-a-pending-job-whose-files-over",
+      "190-do-not-count-base-conflict-rounds-agains",
+      "191-let-the-gate-resolve-base-conflicts-that",
+      "226-run-a-job-s-check-once-when-the-job-chan",
+      "211-e9-1-wait-for-ci-that-is-still-running-i",
+      "151-e8-4-loop-breaker-for-every-stage-not-on"
+    ],
+    "seen": 10,
+    "createdAt": "2026-12-07T13:10:26.668Z",
+    "updatedAt": "2026-12-08T18:35:39.908Z"
+  },
+  {
+    "id": "L52",
+    "text": "When a spec picks one method over an existing near alternative (per-visit times vs stageDurations' per-job total in core.mjs), give at least one criterion a fixture where the two methods disagree, and state both values in it (e.g. not marked; stageDurations(job, now).build is 61 min). A test both methods pass pins nothing (job 91, AC12).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "91-keep-builders-waiting-on-their-checks-an"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T14:30:16.008Z",
+    "updatedAt": "2026-12-07T14:30:16.008Z"
+  },
+  {
+    "id": "L53",
+    "text": "A test/job.test.mjs test that asserts a formatted duration drives every job first (toBuild, specDone), then replaces job.json's whole history array with explicit entries timed from one Date.now(), and runs the asserted command right after. formatDuration rounds to minutes, so backdating leaves about 30 s of margin before slow git steps flip it (job 91, AC18).",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "91-keep-builders-waiting-on-their-checks-an"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T14:30:16.177Z",
+    "updatedAt": "2026-12-07T14:30:16.177Z"
+  },
+  {
+    "id": "L54",
+    "text": "Text a spec writes into .claude/agents/*.md or SKILL.md gives a reason that holds in every harness: state the consequence (if you hand back before the check ends, nobody acts on its result) rather than a claim about what the harness reports; Claude Code does notify when a background command exits (job 91, AC1).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "docs",
+      "logic"
+    ],
+    "jobs": [
+      "91-keep-builders-waiting-on-their-checks-an"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T14:30:16.339Z",
+    "updatedAt": "2026-12-07T14:30:16.339Z"
+  },
+  {
+    "id": "L55",
+    "text": "When a spec makes a safety stop (plan review, a hold, an extra reviewer) read live factory.config.json instead of the value intake stored on job.json, let config only add the stop: stop on (job.<stored> || live(job, cfg)). Config changed to 'never' after intake must not cancel a planned stop; a waiver resting on that stop uses the same predicate (job 87, D2).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "87-skip-protected-path-holds-on-automatic-a"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T15:49:13.636Z",
+    "updatedAt": "2026-12-07T15:49:13.636Z"
+  },
+  {
+    "id": "L56",
+    "text": "When a spec waives a hold because a later human stage will see it (plan review), route the waived reasons into what that human is shown: the plan reviewer reads only spec.md's 'Decisions that are hard to reverse', so write them to feedback-<m>.md asking the spec writer to list them there. Console report() output is stored nowhere (job 87).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "87-skip-protected-path-holds-on-automatic-a"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T15:49:13.812Z",
+    "updatedAt": "2026-12-07T15:49:13.812Z"
+  },
+  {
+    "id": "L57",
+    "text": "When a spec adds an edit or patch command (a pure function plus CLI flags that each change one field), settle per field in the first draft what a missing key, undefined, null, '' and [] mean, what a flag with no value does and its message, and what an empty change set gives; put each in a criterion (job 92 took 2 rounds on these).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "92-blank-local-roots-in-every-issue-comment"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T16:35:38.409Z",
+    "updatedAt": "2026-12-07T16:35:38.409Z"
+  },
+  {
+    "id": "L58",
+    "text": "In test/job.test.mjs, makeRepo, makeHost and the job worktree all sit under os.tmpdir(), so a test cannot tell redaction of ROOT, job.worktree and tmpdir() apart. Give a distinct root through the child env (HOME and USERPROFILE set to a Windows- or POSIX-style path built from pieces), and make the exact root list a review-only check (job 92).",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "pii",
+      "logic"
+    ],
+    "jobs": [
+      "92-blank-local-roots-in-every-issue-comment"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T16:35:38.563Z",
+    "updatedAt": "2026-12-07T16:35:38.563Z"
+  },
+  {
+    "id": "L59",
+    "text": "GitHub drops unknown HTML tags in Markdown, so a placeholder written as a word between angle brackets (root, id) vanishes from issue comments, PR bodies and factory/LESSONS.md unless it sits in a code span. Put such placeholders in backticks, or word the text so it reads without them (job 92).",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "docs",
+      "pii"
+    ],
+    "jobs": [
+      "92-blank-local-roots-in-every-issue-comment"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T16:35:44.095Z",
+    "updatedAt": "2026-12-07T16:35:44.095Z"
+  },
+  {
+    "id": "L60",
+    "text": "A ticket's list of names to add (probes.anchors, slop rules, readers) is a snapshot from when it was filed. Rebuild it from origin/main: run git log --since=<issue date> -- factory/lib/core.mjs and grep core.mjs for every function of the same kind (e.g. readers of spec/build/review Markdown). Add each one missing or name it in Out of scope (job 94 missed missingIoTrace from job 89).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [
+      "feature",
+      "refactor"
+    ],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "94-make-the-remaining-markdown-readers-rule"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T16:59:38.764Z",
+    "updatedAt": "2026-12-07T16:59:38.764Z"
+  },
+  {
+    "id": "L61",
+    "text": "When a spec writes agent text describing what a reader refuses or holds (factory-grill.md on parseGrill), list the full set from the code constant, e.g. all seven GRILL_LABEL words CLAIM_HELD matches in any case anywhere on the line, never a few examples; an agent avoids only what it is told and writes the rest (job 93, gap 2).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "docs"
+    ],
+    "jobs": [
+      "93-refuse-a-revise-or-ask-grill-file-the-fa"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T17:44:54.019Z",
+    "updatedAt": "2026-12-07T17:44:54.019Z"
+  },
+  {
+    "id": "L62",
+    "text": "Every option a grill question offers and every spec decision must be work an agent may do under its agent file: the builder works only in its worktree and never pushes, opens a PR or starts a CI run (.claude/agents/factory-builder.md); the factory's one push is openPr in factory/bin/job.mjs after review. Evidence that needs a pushed run comes from the PR's own CI or a named person (job 180).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [],
+    "jobs": [
+      "180-make-the-linear-time-scan-test-measure-g",
+      "226-run-a-job-s-check-once-when-the-job-chan"
+    ],
+    "seen": 2,
+    "createdAt": "2026-12-07T19:14:03.170Z",
+    "updatedAt": "2026-12-08T12:52:06.443Z"
+  },
+  {
+    "id": "L63",
+    "text": "scanDiff reads untrusted paths, and test/core.test.mjs checks that a 'a/'.repeat(50_000) path scans in linear time with assertLinear from test/hostile-inputs.mjs. Never build a string per parent directory or prefix of a diff path (quadratic); filter the tracked list once and compare directories with startsWith(ldir + '/'). Put that deep-path case in the spec's growth criterion (job 20).",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "perf"
+    ],
+    "jobs": [
+      "180-make-the-linear-time-scan-test-measure-g",
+      "192-hold-back-a-pending-job-whose-files-over"
+    ],
+    "seen": 2,
+    "createdAt": "2026-12-07T19:14:03.758Z",
+    "updatedAt": "2026-12-07T20:23:10.280Z"
+  },
+  {
+    "id": "L64",
+    "text": "Size a cap or a timed fixture from timings taken the way the tests run: every worst shape in one process after a warm pass (V8's steady state ran 2-3x slower than fresh processes), with node --test running files in parallel. Count every run on a failing input: linearGrowth in test/hostile-inputs.mjs makes up to 3 attempts of 3 large runs (jobs 22, 180).",
+    "agents": [
+      "design",
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "perf",
+      "logic"
+    ],
+    "jobs": [
+      "180-make-the-linear-time-scan-test-measure-g"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T19:14:03.905Z",
+    "updatedAt": "2026-12-07T19:14:03.905Z"
+  },
+  {
+    "id": "L65",
+    "text": "To run validatePrDescription's diagram rules over past PR bodies (gh pr list --state merged --json number,body), copy each mermaid block into PR_OK's frame from test/core.test.mjs: sequenceDiagram blocks into the sequence slot, others into the component slot. On raw bodies it returns heading problems first (12 of 41 older PRs) and reads no diagram (job 182).",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "182-diagram-check-misses-a-semicolon-in-sequ"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T20:04:59.124Z",
+    "updatedAt": "2026-12-07T20:04:59.124Z"
+  },
+  {
+    "id": "L66",
+    "text": "Regexes validatePrDescription in factory/lib/core.mjs runs read PR text, so keep them linear as L30 asks of scanDiff: no unanchored leading run before a literal (\\.+-> is quadratic on a long run of dots; \\.-> matches the same lines). Time a 50,000-character worst line with assertLinear from test/hostile-inputs.mjs in a criterion (job 182).",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "182-diagram-check-misses-a-semicolon-in-sequ"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T20:04:59.274Z",
+    "updatedAt": "2026-12-07T20:04:59.274Z"
+  },
+  {
+    "id": "L67",
+    "text": "When a spec adds a job.json field that core.mjs reads with a default for older jobs (e.g. baseRounds), define absent as job.<field> === undefined (JSON.stringify drops undefined, so a present-but-undefined key reads as absent), say what null and non-integers do, and give {key: undefined} and null rows in a criterion (job 190).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "data",
+      "logic"
+    ],
+    "jobs": [
+      "190-do-not-count-base-conflict-rounds-agains",
+      "211-e9-1-wait-for-ci-that-is-still-running-i"
+    ],
+    "seen": 2,
+    "createdAt": "2026-12-07T20:36:08.268Z",
+    "updatedAt": "2026-12-08T16:01:44.945Z"
+  },
+  {
+    "id": "L68",
+    "text": "Before a rule claims another tool accepts or rejects an input (mermaid, YAML, a CLI), run the real tool, not a reading of its grammar: e.g. npm install mermaid@11 jsdom in a scratch dir outside the repo, mermaid.parse each probe, cite the result. If you cannot run it, put every such probe in one grill question for a human. Job 184 misread ~~~ and edge text: 4 human rounds.",
+    "agents": [
+      "design",
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "docs"
+    ],
+    "jobs": [
+      "184-check-mermaid-diagrams-and-relative-link"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T21:44:19.359Z",
+    "updatedAt": "2026-12-07T21:44:19.359Z"
+  },
+  {
+    "id": "L69",
+    "text": "A change to a helper whose caller is in probes.anchors (citedPath -> itemEvidence) changes what that anchor decides: name the anchor in the spec body and write ## Boundary probes. specAnchors skips Out of scope and Assumptions, so parking it there dodges the brake. Check membership with `grep -n \"'itemEvidence'\" factory/lib/core.mjs`; the list runs past line 200 (job 199).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "199-gate-reads-a-backticked-in-a-build-note",
+      "226-run-a-job-s-check-once-when-the-job-chan"
+    ],
+    "seen": 2,
+    "createdAt": "2026-12-07T23:50:34.251Z",
+    "updatedAt": "2026-12-08T12:52:06.724Z"
+  },
+  {
+    "id": "L70",
+    "text": "In a spec's ## Boundary probes, state what each row's test asserts: the exact rule list (rules(r) in test/core.test.mjs), plus status, files and byHand where the row gives them, not just pass or hold. Then run every row on the unfixed code with those assertions and mark each row that fails 'changes', listing the red set in Plan step 1 (job 199).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "199-gate-reads-a-backticked-in-a-build-note"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T23:50:34.415Z",
+    "updatedAt": "2026-12-07T23:50:34.415Z"
+  },
+  {
+    "id": "L71",
+    "text": "When a spec asks for a red npm run bench (a new case before the fix), say it overwrites bench/SCORECARD.md and bench/scorecard.json, then exits 1 on bench/floor.json, and the green run rewrites both. Record the exit and message in build-N.md, and write before/after numbers in the job folder's pr.md, which prBody posts as the PR description (job 199).",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [],
+    "jobs": [
+      "199-gate-reads-a-backticked-in-a-build-note"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-07T23:50:34.577Z",
+    "updatedAt": "2026-12-07T23:50:34.577Z"
+  },
+  {
+    "id": "L72",
+    "text": "When docs list when the factory stops for a human or merges (docs/production.md, README.md), build the list from the code: every reasons.push in decideApproval and each plan with autoMerge: false in factory/lib/core.mjs, not from other docs. Reviewers check each item against the code, not the spec. Never call such a list complete unless it covers all of them (job 187 missed spikes).",
+    "agents": [
+      "spec",
+      "grill",
+      "reviewers"
+    ],
+    "types": [],
+    "surfaces": [
+      "docs"
+    ],
+    "jobs": [
+      "187-move-the-copilot-agent-skills-design-sou"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T00:06:08.359Z",
+    "updatedAt": "2026-12-08T00:06:08.359Z"
+  },
+  {
+    "id": "L73",
+    "text": "When code passes paths from git output or a branch to a git command (git add, checkout, rm -- paths), run git --literal-pathspecs: after -- git still expands *, ?, [ and :( magic, so one path can stage or skip others. Name the flag in the spec's plan (job 191).",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "infra"
+    ],
+    "jobs": [
+      "191-let-the-gate-resolve-base-conflicts-that"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T02:26:21.936Z",
+    "updatedAt": "2026-12-08T02:26:21.936Z"
+  },
+  {
+    "id": "L74",
+    "text": "Before readFileSync on a path a branch put in the worktree (conflicted or changed files), check lstatSync(p).isFile(): a symlink side stays a link, and following it to a FIFO or /dev/zero hangs the gate. If the bytes are written back, decode with new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }); the default drops a byte-order mark (job 191).",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "infra"
+    ],
+    "jobs": [
+      "191-let-the-gate-resolve-base-conflicts-that"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T02:26:22.081Z",
+    "updatedAt": "2026-12-08T02:26:22.081Z"
+  },
+  {
+    "id": "L75",
+    "text": "Write each regex the builder must copy as a JavaScript literal in a code span outside any Markdown table: inside a table cell \\| is an escaped column separator, so a reader cannot tell a literal pipe from regex alternation (job 191).",
+    "agents": [
+      "spec"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "191-let-the-gate-resolve-base-conflicts-that"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T02:26:22.226Z",
+    "updatedAt": "2026-12-08T02:26:22.226Z"
+  },
+  {
+    "id": "L76",
+    "text": "A test/job.test.mjs test that depends on a git setting pins it in the test repository, as makeRepo does for core.autocrlf and commit.gpgsign: a test that writes a hook also runs `git config core.hooksPath` on its own hooks directory, or a global core.hooksPath sends git elsewhere (job 191).",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "infra"
+    ],
+    "jobs": [
+      "191-let-the-gate-resolve-base-conflicts-that"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T02:26:22.372Z",
+    "updatedAt": "2026-12-08T02:26:22.372Z"
+  },
+  {
+    "id": "L77",
+    "text": "When code summarises a failed Node child process (bench, checks), do not take the last stderr line: an uncaught throw ends with 'Node.js vX.Y.Z' after stack frames (' at ...') holding absolute local paths. Take the last line matching /^[A-Za-z]*Error\\b[^:\\n]*: /, skip banner and frame lines, and cover ETIMEDOUT, signal-only and ENOBUFS in criteria (job 193).",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "infra"
+    ],
+    "jobs": [
+      "193-let-the-gate-resolve-conflicts-in-genera"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T04:48:05.826Z",
+    "updatedAt": "2026-12-08T04:48:05.826Z"
+  },
+  {
+    "id": "L78",
+    "text": "A core.mjs function the spec says never throws must not destructure its argument in the signature: f(x, { bench } = {}) throws a TypeError on null, since defaults apply only to undefined. Take the argument whole and read fields only when isPlain(arg) in factory/lib/core.mjs; give null and [null] calls in a criterion (job 193).",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "193-let-the-gate-resolve-conflicts-in-genera",
+      "226-run-a-job-s-check-once-when-the-job-chan",
+      "232-make-the-diff-size-limit-a-warning-not-a"
+    ],
+    "seen": 3,
+    "createdAt": "2026-12-08T04:48:06.101Z",
+    "updatedAt": "2026-12-08T16:40:33.653Z"
+  },
+  {
+    "id": "L79",
+    "text": "When a test swaps a real script for a fake (bench/run.mjs in test/job.test.mjs), the fake must first do what the real one does that a plan step guards against: the real bench parses bench/scorecard.json (readCommitted in bench/bench.mjs) before anything else. Otherwise skipping that step passes every test; list each guarded step among Plan step 1's red tests (job 193).",
+    "agents": [
+      "spec",
+      "grill",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "193-let-the-gate-resolve-conflicts-in-genera"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T04:48:06.387Z",
+    "updatedAt": "2026-12-08T04:48:06.387Z"
+  },
+  {
+    "id": "L80",
+    "text": "When an issue both names a reference ('the old ASCII diagram was the right level of detail', a past commit) and gives a draft, open the reference (git show <sha>:README.md) and list each element the draft drops (sources, spec check, human stops). Keep them, or record each drop in 'Decisions that are hard to reverse' so the approver sees it (job 207).",
+    "agents": [
+      "spec"
+    ],
+    "types": [
+      "docs"
+    ],
+    "surfaces": [
+      "docs"
+    ],
+    "jobs": [
+      "207-make-the-readme-flowchart-simple-and-fix"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T06:54:00.727Z",
+    "updatedAt": "2026-12-08T06:54:00.727Z"
+  },
+  {
+    "id": "L81",
+    "text": "A test that copies a git repository (cpSync of a template, a fixture repo) must run git config maintenance.auto false and gc.auto 0 in it before its first commit: each commit starts a detached git maintenance that writes .git/objects/maintenance.lock after execFileSync returns, so the copy fails with ENOENT on macOS CI. Name both settings in the spec's plan (job 227).",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [],
+    "jobs": [
+      "227-measure-the-slow-tests-and-make-the-loca"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T09:29:36.746Z",
+    "updatedAt": "2026-12-08T09:29:36.746Z"
+  },
+  {
+    "id": "L82",
+    "text": "When CI fails on an OS you cannot run (the builder runs on Windows), do not call a guessed cause the fix: check it against numbers (300 lines is about 3 KB, far below a 64 KB pipe buffer), write it as unconfirmed in build-N.md and pr.md, and make the failing assertion's message print the values it found so a recurrence shows the cause (job 227).",
+    "agents": [
+      "builder",
+      "reviewers"
+    ],
+    "types": [],
+    "surfaces": [],
+    "jobs": [
+      "227-measure-the-slow-tests-and-make-the-loca"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T09:29:36.890Z",
+    "updatedAt": "2026-12-08T09:29:36.890Z"
+  },
+  {
+    "id": "L83",
+    "text": "When agent text acts on whatever the spec, a gate-N.md file or a review 'names' (tests, commands, files), qualify it: every spec.md names the full-suite command and every gate-N.md lists each check by command, so an unqualified 'names' pulls in npm test. Say 'names for this task' or 'names as failing', and keep a design's qualifier word for word in the spec's exact line (job 228).",
+    "agents": [
+      "design",
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "docs",
+      "logic"
+    ],
+    "jobs": [
+      "228-have-the-builder-run-only-the-tests-its"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T09:53:03.527Z",
+    "updatedAt": "2026-12-08T09:53:03.527Z"
+  },
+  {
+    "id": "L84",
+    "text": "Checks in factory.config.json run in the order listed, and later ones may need earlier ones' output (build or codegen before test). A change to which checks runGate (factory/bin/job.mjs) runs keeps that order: a replacing or added check runs in the slot of the check it stands for, never moved to the front (job 226).",
+    "agents": [
+      "design",
+      "spec"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "infra"
+    ],
+    "jobs": [
+      "226-run-a-job-s-check-once-when-the-job-chan"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T12:52:06.867Z",
+    "updatedAt": "2026-12-08T12:52:06.867Z"
+  },
+  {
+    "id": "L85",
+    "text": "A new blockJob reason on the merge path must survive a failed push: tryMerge in factory/bin/job.mjs catches any throw from openPr and overwrites blockedReason with 'Merge failed: ...'. Call openPr in its own try/catch, block with your reason, append the push error, and test it with an origin whose pre-receive hook refuses (job 226).",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "226-run-a-job-s-check-once-when-the-job-chan"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T12:52:07.007Z",
+    "updatedAt": "2026-12-08T12:52:07.007Z"
+  },
+  {
+    "id": "L86",
+    "text": "A config or branch string (a check cmd, a path) printed into blockedReason, an issue comment, a PR body or a gate-N.md line has its LINE_BREAKERS (factory/lib/core.mjs) replaced with a space, as renderCheck does; a JSON string may hold \\n. Give one criterion with a newline in the value (job 226).",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "226-run-a-job-s-check-once-when-the-job-chan"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T12:52:07.150Z",
+    "updatedAt": "2026-12-08T12:52:07.150Z"
+  },
+  {
+    "id": "L87",
+    "text": "When a spec makes a job.mjs command wait or run in the background (merge waiting on CI), settle in the first draft: what a second run of the same command does (a lock file, and a stale lock whose pid is the reader's own), that the run reloads job.json before acting, what reject, block and feedback do meanwhile, and whether the waiting job holds a slot (job 211 took 4 rounds).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "infra"
+    ],
+    "jobs": [
+      "211-e9-1-wait-for-ci-that-is-still-running-i"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T16:01:44.236Z",
+    "updatedAt": "2026-12-08T16:01:44.236Z"
+  },
+  {
+    "id": "L88",
+    "text": "Map every I/O trace step the spec marks NEW to a test step that reaches it (e.g. doMerge's refused-then-pending branch needs a stub with merge: { code: 1 }). Builder: before handing off, delete each new branch in a scratch copy and confirm a test fails; a timed test must also prove its timeout ran (job 211).",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "211-e9-1-wait-for-ci-that-is-still-running-i"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T16:01:44.371Z",
+    "updatedAt": "2026-12-08T16:01:44.371Z"
+  },
+  {
+    "id": "L89",
+    "text": "When a spec makes a slop finding's detail print a config value (a limit, a target), say what the gate shows when a job's branch config changes that value: runGate keeps a branch-scan finding only if jobOnlyFindings finds no identical one (whole JSON) in main's scan, so reviewers get two near-duplicate findings. Pin the result through renderFindings in a criterion (job 232).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "232-make-the-diff-size-limit-a-warning-not-a"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T16:40:33.369Z",
+    "updatedAt": "2026-12-08T16:40:33.369Z"
+  },
+  {
+    "id": "L90",
+    "text": "When a spec documents a slop config key (docs/configuration.md row), state both readings: in main's factory.config.json an invalid value falls back via slopValue in factory/lib/core.mjs (check its exact range, e.g. safe integers only), while in a job's branch config jobRules fails the gate as job-config-invalid (job 232).",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic",
+      "docs"
+    ],
+    "jobs": [
+      "232-make-the-diff-size-limit-a-warning-not-a"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T16:40:33.512Z",
+    "updatedAt": "2026-12-08T16:40:33.512Z"
+  },
+  {
+    "id": "L91",
+    "text": "When a spec changes what a core.mjs function returns (a new key, a new rule in a list, a new required marker, a new list entry), grep test/ and bench/cases/ for every deepEqual on that function's output and every fixture its reader parses, and write the rule for the whole class plus each line with its new value in Plan. Job 151 took 3 spec rounds listing them piecemeal.",
+    "agents": [
+      "spec",
+      "grill"
+    ],
+    "types": [],
+    "surfaces": [
+      "logic"
+    ],
+    "jobs": [
+      "151-e8-4-loop-breaker-for-every-stage-not-on"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T18:35:40.305Z",
+    "updatedAt": "2026-12-08T18:35:40.305Z"
+  },
+  {
+    "id": "L92",
+    "text": "When a spec adds bench/cases detections, raise bench/floor.json detected (and byClass.<class>.detected) by the number of detections the job adds, keeping the margin below bench/scorecard.json that earlier jobs kept (git log -p -- bench/floor.json); never set it to the new scorecard total (job 151).",
+    "agents": [
+      "spec",
+      "builder"
+    ],
+    "types": [],
+    "surfaces": [],
+    "jobs": [
+      "151-e8-4-loop-breaker-for-every-stage-not-on"
+    ],
+    "seen": 1,
+    "createdAt": "2026-12-08T18:35:40.464Z",
+    "updatedAt": "2026-12-08T18:35:40.464Z"
   }
 ]
