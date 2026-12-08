@@ -2329,6 +2329,12 @@ export const SLOPPY_WORK_KINDS = Object.freeze({
   'no-evidence': Object.freeze({ stage: 'build', label: 'criterion has no evidence' }),
   'unknown-criterion': Object.freeze({ stage: 'build', label: 'build note names a criterion the spec does not have' }),
   'probes-beyond-missing': Object.freeze({ stage: 'build', label: 'build note has no new hostile probe' }),
+  'spec-missing': Object.freeze({ stage: 'spec', label: 'spec-done found no spec.md' }),
+  'spec-no-criteria': Object.freeze({ stage: 'spec', label: 'spec.md has no numbered acceptance criteria' }),
+  'grill-missing': Object.freeze({ stage: 'grill', label: 'spec check file missing' }),
+  'grill-refused': Object.freeze({ stage: 'grill', label: 'grill refused the spec check file' }),
+  'review-missing': Object.freeze({ stage: 'review', label: 'review file missing' }),
+  'review-refused': Object.freeze({ stage: 'review', label: 'verdict refused the review file' }),
 });
 
 // The kinds the build note may record: the seven checkBuildNote raises that the table owns. Kept by hand: a new
@@ -2336,6 +2342,12 @@ export const SLOPPY_WORK_KINDS = Object.freeze({
 export const BUILD_NOTE_SLOPPY_KINDS = Object.freeze([
   'build-note-missing', 'criteria-section-missing', 'criterion-unaccounted', 'cited-file-missing',
   'no-evidence', 'unknown-criterion', 'probes-beyond-missing',
+]);
+
+// The rules checkReview can raise, in its order; a verdict refusal records them in its review-refused detail. A test
+// reads checkReview's source and fails when a rule there is missing here.
+export const REVIEW_SLOPPY_RULES = Object.freeze([
+  'heading-without-verdict', 'verdict-contradicts-heading', 'nothing-checked', 'fail-without-findings', 'finding-without-repeats',
 ]);
 
 // A stored detail: one bounded class with no slash or backslash, so it cannot hold a path, a line break or prose.
@@ -2358,14 +2370,45 @@ export function sloppyEntry(kind, opts) {
 const SPEC_LOOP_KINDS = { repeated: 'spec-repeated', unchanged: 'spec-unchanged', 'same-failure': 'spec-same-failure' };
 const REVIEW_LOOP_KINDS = { repeated: 'rework-repeated', unchanged: 'rework-unchanged' };
 
+const SPEC_DONE_KINDS = { 'spec-missing': 'spec-missing', 'no-criteria': 'spec-no-criteria' };
+// grill's three checks of a spec check file, as the facts key that holds its problems and the name its detail uses.
+const GRILL_CHECKS = [['beyond', 'probes beyond'], ['lessonRows', 'lesson rows'], ['format', 'format']];
+
+/** The one entry a write-time refusal of an agent's file records (spec-done, grill, verdict), or []. Reads plain facts. */
+function refusalSloppy(source, facts) {
+  const one = (kind, detail) => [detail === undefined ? { kind } : { kind, detail }];
+  if (source === 'spec-done') {
+    return typeof facts.rule === 'string' && Object.hasOwn(SPEC_DONE_KINDS, facts.rule) ? one(SPEC_DONE_KINDS[facts.rule]) : [];
+  }
+  if (source === 'grill') {
+    if (facts.missing === true) {
+      return one('grill-missing', Number.isSafeInteger(facts.specRound) && facts.specRound >= 1 ? `spec round ${facts.specRound}` : undefined);
+    }
+    const fired = GRILL_CHECKS.filter(([key]) => Array.isArray(facts[key]) && facts[key].length > 0).map(([, name]) => name);
+    return fired.length ? one('grill-refused', fired.join(', ')) : [];
+  }
+  const reviewer = typeof facts.reviewer === 'string' ? facts.reviewer : '';
+  if (facts.missing === true) return one('review-missing', SLOPPY_DETAIL.test(reviewer) ? reviewer : undefined);
+  const problems = Array.isArray(facts.problems) ? facts.problems : [];
+  const rules = [...new Set(problems.filter((p) => isPlain(p) && REVIEW_SLOPPY_RULES.includes(p.rule)).map((p) => p.rule))];
+  if (!rules.length) return [];
+  const listed = rules.join(', ');
+  // The reviewer is dropped before the rules: a name too long or odd for SLOPPY_DETAIL still leaves the rules.
+  return one('review-refused', [reviewer && `${reviewer}: ${listed}`, listed].find((d) => d && SLOPPY_DETAIL.test(d)));
+}
+
 /**
  * The sloppy work a detector saw, as [{ kind, detail? }] in input order, duplicates kept. `source` is 'spec-loop' or
  * 'review-loop' (facts.rules from decideLoopStall), 'gate' (facts.rule from decideGateFailure) or 'build-note'
- * (facts.problems from checkBuildNote). A rule that is not sloppy work is left out. Never throws.
+ * (facts.problems from checkBuildNote). The write-time refusals give at most one item: 'spec-done' (facts.rule,
+ * 'spec-missing' or checkSpecCriteria's 'no-criteria'), 'grill' (facts.missing and specRound, or the problem lists
+ * beyond, lessonRows and format) and 'verdict' (facts.missing and reviewer, or reviewer and checkReview's problems).
+ * A rule that is not sloppy work is left out. Every detail passes SLOPPY_DETAIL. Never throws.
  */
 export function detectedSloppy(source, facts) {
   try {
-    if (!['spec-loop', 'review-loop', 'gate', 'build-note'].includes(source) || !isPlain(facts)) return [];
+    if (!['spec-loop', 'review-loop', 'gate', 'build-note', 'spec-done', 'grill', 'verdict'].includes(source) || !isPlain(facts)) return [];
+    if (['spec-done', 'grill', 'verdict'].includes(source)) return refusalSloppy(source, facts);
     if (source === 'gate') return facts.rule === 'stall' ? [{ kind: 'gate-stall' }] : [];
     const list = source === 'build-note' ? facts.problems : facts.rules;
     if (!Array.isArray(list)) return [];
