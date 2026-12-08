@@ -2,11 +2,15 @@
 // The deterministic spine of the factory, and the ONLY writer of factory/jobs/<id>/job.json.
 // Agents never edit job state. They do their work, then the orchestrator calls a command here,
 // and this script decides what stage the job is in and what happens next.
+import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   AUTO_ANSWER_NOTE,
+  BENCH_COMMAND,
+  BENCH_MARKERS,
+  BENCH_OUTPUTS,
   BRIEF_ROLES,
   HOST_NEXT_STEP,
   LESSON_AGENTS,
@@ -20,6 +24,7 @@ import {
   addLesson,
   afterGrill,
   afterReviews,
+  benchFailure,
   blankRoots,
   changedLines,
   changedPaths,
@@ -30,6 +35,7 @@ import {
   checkReview,
   checkSpecCriteria,
   combineRuleSets,
+  completeRegeneration,
   computeStats,
   countsAsRunning,
   decideApproval,
@@ -59,6 +65,7 @@ import {
   missingBoundaryProbes,
   missingIoTrace,
   missingProbesBeyond,
+  needsRegeneration,
   nextLocalId,
   parseDependencies,
   parseGrill,
@@ -825,6 +832,15 @@ function gateFailed(job, file, note = '', facts = {}) {
 
 const READABLE_MODES = ['100644', '100755'];
 
+/** A worktree file's text: null unless it is a regular file (a symlink is never followed) of valid UTF-8. Never throws. */
+function readWorktreeText(wt, path) {
+  try {
+    return lstatSync(join(wt, path)).isFile() ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(join(wt, path))) : null;
+  } catch {
+    return null; // unreadable or not UTF-8: the caller refuses the file
+  }
+}
+
 /**
  * The conflict facts classifyBaseConflict reads, one per conflicted path in git's order: its stages' modes, and its
  * text only when both sides are regular files on disk (a symlink's target is never opened). Never throws.
@@ -839,33 +855,73 @@ function gateConflictFacts(wt) {
     if (!stages.has(m[4])) stages.set(m[4], {});
     stages.get(m[4])[m[3]] = m[1];
   }
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  return [...stages].map(([path, s]) => {
-    let text = null;
-    try {
-      if (READABLE_MODES.includes(s['2']) && READABLE_MODES.includes(s['3']) && lstatSync(join(wt, path)).isFile()) text = decoder.decode(readFileSync(join(wt, path)));
-    } catch {
-      text = null; // unreadable or not UTF-8: classifyBaseConflict refuses the file
-    }
-    return { path, stages: s, text };
-  });
+  return [...stages].map(([path, s]) => ({ path, stages: s, text: READABLE_MODES.includes(s['2']) && READABLE_MODES.includes(s['3']) ? readWorktreeText(wt, path) : null }));
+}
+
+/** Which of `paths` the in-progress merge's index holds at stage 0, merged cleanly. [] on any git failure. */
+function stageZeroPaths(wt, paths) {
+  const listed = gitRaw(['--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...paths], wt);
+  if (!listed.ok) return [];
+  return listed.out.split('\0').flatMap((record) => /^\d{6} [0-9a-f]{40,64} 0\t(.+)$/s.exec(record)?.[1] ?? []);
 }
 
 /**
- * Writes the classifier's resolution of an in-progress merge of `target`, stages it and commits the merge with
+ * Regenerates the bench on the merged tree for a resolution that needs it: writes the resolved import lists, takes
+ * the base's side of each conflicted bench file (the bench parses scorecard.json before anything else), runs
+ * BENCH_COMMAND once, and completes the resolution from what it wrote (completeRegeneration).
+ * Returns { ok: true, writes, stage, files } or { ok: false, why }; never throws, and never cleans up.
+ */
+function regenerateBench(job, resolution) {
+  const wt = job.worktree;
+  const fails = (why) => ({ ok: false, why });
+  try {
+    for (const f of resolution.files) if (f.how === 'text') writeFileSync(join(wt, f.path), f.text);
+  } catch {
+    return fails('writing the resolved files failed');
+  }
+  const scorecards = resolution.files.filter((f) => f.kind === 'bench-scorecard').map((f) => f.path);
+  if (scorecards.length && !gitTry(['--literal-pathspecs', 'checkout', '--theirs', '--', ...scorecards], wt).ok) return fails('taking the base side of the bench files failed');
+  try {
+    execFileSync(process.execPath, [BENCH_COMMAND.script], { cwd: wt, timeout: BENCH_COMMAND.timeoutMs, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+  } catch (e) {
+    return fails(benchFailure(e));
+  }
+  // What the bench changed: the worktree against the index (unmerged paths included), and new untracked files.
+  const [diffed, untracked] = [['diff', '--name-only', '-z'], ['ls-files', '--others', '--exclude-standard', '-z']].map((args) => gitRaw(args, wt))
+    .map((r) => (r.ok ? r.out.split('\0').filter(Boolean) : null));
+  const done = completeRegeneration(resolution, {
+    scorecard: readWorktreeText(wt, 'bench/SCORECARD.md'),
+    readme: readWorktreeText(wt, 'README.md'),
+    outputs: BENCH_OUTPUTS.filter((p) => readWorktreeText(wt, p) !== null),
+    changed: diffed && untracked && [...new Set([...diffed, ...untracked])],
+  });
+  return done.ok ? done : fails(done.reason);
+}
+
+/**
+ * Before a failed regeneration's merge is aborted: puts back, from the index, the files the gate may have rewritten
+ * that git had merged cleanly, which `git merge --abort` would otherwise refuse or leave dirty. Never throws.
+ */
+function restoreGateWrites(wt) {
+  const clean = stageZeroPaths(wt, [...BENCH_OUTPUTS, 'README.md']);
+  if (clean.length) gitTry(['--literal-pathspecs', 'checkout', '--', ...clean], wt);
+}
+
+/**
+ * Writes the resolution of an in-progress merge of `target` (`writes`), stages `stage` and commits the merge with
  * `message`. Returns { ok: true }, or { ok: false, why } for the gate file; never throws, and never cleans up.
  */
-function resolveGateConflict(job, target, { files }, message) {
+function resolveGateConflict(job, target, { writes, stage }, message) {
   const wt = job.worktree;
   const fails = (why) => ({ ok: false, why });
   try {
     try {
-      for (const f of files) writeFileSync(join(wt, f.path), f.text);
+      for (const w of writes) writeFileSync(join(wt, w.path), w.text);
     } catch {
       return fails('writing the resolved files failed');
     }
     // Without --literal-pathspecs, a path holding * ? [ or starting with :( could stage other files.
-    if (!gitTry(['--literal-pathspecs', 'add', '--', ...files.map((f) => f.path)], wt).ok) return fails('git add failed');
+    if (!gitTry(['--literal-pathspecs', 'add', '--', ...stage], wt).ok) return fails('git add failed');
     if (gitTry(['diff', '--name-only', '--diff-filter=U'], wt).out) return fails('the merge still has unresolved paths');
     if (gitTry(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], wt).out !== target) return fails('the merge being resolved is not the base the gate merged');
     if (!gitTry(['commit', '-q', '-m', message], wt).ok) return fails('git commit failed');
@@ -1014,6 +1070,7 @@ commands.gate = ({ _ }) => {
   const { target, facts } = gateBaseFacts(job);
   const merged = decideGateBase(facts).next === 'merge';
   let resolved = null;
+  let regenerated = false;
   if (merged) {
     // diff3 markers carry the base section, so the classifier can tell a name one side removed from one the other added.
     const message = `Merge ${job.baseRef} into ${job.branch}`;
@@ -1021,17 +1078,29 @@ commands.gate = ({ _ }) => {
     if (!m.ok) {
       const conflicted = gateConflictFacts(job.worktree);
       const paths = conflicted.map((f) => f.path);
-      const d = decideGateBase({ ...facts, merge: 'conflict', conflicted });
+      const d = decideGateBase({ ...facts, merge: 'conflict', conflicted, bench: stageZeroPaths(job.worktree, BENCH_MARKERS) });
       if (d.next === 'build') return gateBaseConflict(job, file, target, m, { paths, tried: refusedText(d.refused) });
-      const r = resolveGateConflict(job, target, d.resolution, message);
-      if (!r.ok) return gateBaseConflict(job, file, target, m, { paths, tried: r.why });
-      resolved = d.resolution.files;
+      regenerated = needsRegeneration(d.resolution.files);
+      const list = d.resolution.files;
+      const done = regenerated ? regenerateBench(job, d.resolution) : { ok: true, writes: list.map(({ path, text }) => ({ path, text })), stage: list.map((f) => f.path), files: list };
+      const r = done.ok ? resolveGateConflict(job, target, done, message) : done;
+      if (!r.ok) {
+        if (regenerated) restoreGateWrites(job.worktree);
+        return gateBaseConflict(job, file, target, m, { paths, tried: r.why });
+      }
+      resolved = done.files;
     }
   }
-  const intro = `The base moved: the factory merged ${job.baseRef} at ${target.slice(0, 7)} into the branch before the gate.\n\n${resolved ? 'Its conflicts lay only in lists the factory resolves itself, so the gate resolved them; they are listed under "Base conflicts the gate resolved".\n\n' : ''}`;
+  const how = regenerated
+    ? `lists and generated files the factory resolves itself, so the gate resolved them, regenerating the bench files with \`node ${BENCH_COMMAND.script}\` on the merged code;`
+    : 'lists the factory resolves itself, so the gate resolved them;';
+  const intro = `The base moved: the factory merged ${job.baseRef} at ${target.slice(0, 7)} into the branch before the gate.\n\n${resolved ? `Its conflicts lay only in ${how} they are listed under "Base conflicts the gate resolved".\n\n` : ''}`;
   const sections = resolved ? [renderResolvedConflicts(resolved)] : [];
   const { pass, problems, record, specProblem, files, failure } = runGate(job, file, 'Gate', merged ? { intro, base: target, sections } : {});
-  const resolvedRecord = resolved && { resolved: resolved.map((f) => ({ path: f.path, kind: f.kind, blocks: f.blocks.map(({ start, end, resolved: names }) => ({ start, end, resolved: names })) })) };
+  const recordOf = (f) => (f.how === 'regenerate' ? { path: f.path, kind: f.kind, regenerated: true, conflicted: f.conflicted }
+    : f.how === 'headline' ? { path: f.path, kind: f.kind, blocks: f.blocks.map(({ start, end }) => ({ start, end })), rewritten: f.rewritten.map((w) => w.line), headline: f.headline }
+      : { path: f.path, kind: f.kind, blocks: f.blocks.map(({ start, end, resolved: names }) => ({ start, end, resolved: names })) });
+  const resolvedRecord = resolved && { resolved: resolved.map(recordOf) };
   job.lastGate = merged ? { ...record, merged: { base: target, commit: record.head, ...resolvedRecord } } : record;
   if (pass) {
     const added = applyReroute(job, file, files);
@@ -1041,7 +1110,11 @@ commands.gate = ({ _ }) => {
     transition(job, 'review');
     const names = added.reviewers.map((r) => r.name).join(', ');
     if (names) comment(job, rerouteComment(job, added));
-    const itself = resolved ? ` Resolved base conflicts in ${resolved.length} import list(s) itself.` : '';
+    const lists = resolved?.filter((f) => f.how === 'text').length;
+    const regen = resolved?.filter((f) => f.how !== 'text').map((f) => f.path).join(', ');
+    const itself = !resolved ? ''
+      : regenerated ? ` Resolved base conflicts itself: ${lists ? `${lists} import list(s); ` : ''}regenerated ${regen}.`
+        : ` Resolved base conflicts in ${resolved.length} import list(s) itself.`;
     return report(job, `Gate PASSED.${itself}${names ? ` Re-routed: added ${names}.` : ''}`);
   }
   if (specProblem) {

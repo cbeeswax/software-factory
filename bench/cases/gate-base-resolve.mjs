@@ -10,6 +10,12 @@ const F = text([...importOf('./lib/core.mjs'), 'export const x = alpha;']);
 const G = text([...diff3(["import { one, two } from './core.mjs';"], ["import { one } from './core.mjs';"], ["import { one, three } from './core.mjs';"]), '', 'run(one);']);
 const REGULAR = { 1: '100644', 2: '100644', 3: '100644' };
 const gate = (fileText, stages = REGULAR) => f({ gateBase: { baseInHead: false, dirty: false, ahead: 1, merge: 'conflict', conflicted: [{ path: 'app.mjs', stages, text: fileText }] } });
+// Job 193: in the factory's own repository (every bench marker tracked) the bench files and README headline regenerate.
+const HL = (d, p) => `Planted problems detected: ${d} of ${p}; false positives: 0 of 2; replay findings: 0`;
+const MARKS = ['install.mjs', 'bench/run.mjs', 'bench/bench.mjs', 'bench/adapter.mjs', 'bench/floor.json'];
+const J = { path: 'bench/scorecard.json', stages: REGULAR, text: text(diff3(['{"n": 3}'], ['{"n": 1}'], ['{"n": 2}'])) };
+const H = (ours = [HL(3, 4)]) => ({ path: 'README.md', stages: REGULAR, text: text(['# demo', '', ...diff3(ours, [HL(1, 2)], [HL(2, 3)]), '', 'more']) });
+const files = (conflicted, bench = MARKS) => f({ gateBase: { baseInHead: false, dirty: false, ahead: 1, merge: 'conflict', conflicted, ...(bench && { bench }) } });
 
 export default [
   c('stale-base/clean-gate-resolves-import-list', 'clean', 'At the gate, the base conflicts only where both sides added names to a core.mjs import list', gate(F)),
@@ -19,4 +25,10 @@ export default [
   c('stale-base/gate-conflict-other-module', 'block', 'At the gate, the base conflicts in an import list from a module other than core.mjs', gate(text([...importOf('./lib/env.mjs'), 'export const x = alpha;']))),
   c('stale-base/gate-conflict-name-removed', 'block', 'At the gate, one side removed a name the other kept, so a union would bring it back', gate(text([...importOf('./lib/core.mjs', diff3(['  beta,'], ['  gamma,'], ['  charlie,', '  gamma,'])), 'export const x = alpha;']))),
   c('stale-base/gate-conflict-modify-delete', 'block', 'At the gate, one side deleted the file the other changed', gate(F, { 1: '100644', 2: '100644' })),
+  c('stale-base/clean-gate-regenerates-scorecard', 'clean', 'At the gate in the factory repository, the base conflicts only in bench/scorecard.json', files([J])),
+  c('stale-base/clean-gate-regenerates-readme-headline', 'clean', 'At the gate in the factory repository, the base conflicts only in the README benchmark headline', files([H()])),
+  c('stale-base/clean-gate-resolves-import-scorecard-and-headline', 'clean', 'At the gate in the factory repository, the base conflicts in an import list, the scorecard and the headline', files([{ path: 'app.mjs', stages: REGULAR, text: F }, H(), J])),
+  c('stale-base/gate-conflict-readme-beyond-headline', 'block', 'At the gate, a README conflict holds the headline and another line', files([H([HL(3, 4), 'extra'])])),
+  c('stale-base/gate-conflict-scorecard-without-bench', 'block', 'At the gate in a project without the bench, the base conflicts in bench/scorecard.json', files([J], null)),
+  c('stale-base/gate-conflict-scorecard-and-code', 'block', 'At the gate, the base conflicts in the scorecard and in a line of code', files([J, { path: 'app.mjs', stages: REGULAR, text: text(CODE) }])),
 ];
