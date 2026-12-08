@@ -57,6 +57,7 @@ import {
   decideReplacement,
   decideReroute,
   decideReviewRanges,
+  diffCeiling,
   editLesson,
   failureSignature,
   findMark,
@@ -2129,7 +2130,8 @@ test('slop gate: prose path edge cases', () => {
 });
 
 test('slop gate: every rule and every secret is a block, blocking exactly as the mode says', () => {
-  const huge = Array.from({ length: cfg.slop.maxDiffLines + 1 }, (_, i) => `line ${i}`);
+  // Over the ceiling (twice the target by default): between the two, diff-too-large is a flag.
+  const huge = Array.from({ length: 2 * cfg.slop.maxDiffLines + 1 }, (_, i) => `line ${i}`);
   const big = Array.from({ length: cfg.slop.maxNewFileLines + 1 }, (_, i) => `const v${i} = ${i};`);
   const cases = [
     ...Object.entries(suppressionLines).map(([rule, line]) => [rule, diffOf('src/a.js', [line]), '']),
@@ -2709,6 +2711,189 @@ test('scanDiff orders findings: per file the blocks, then test weakening, then s
   ]);
   // A deleted test file is a test change, so it never comes with snapshot-without-test. A .snap is generated: it adds no lines.
   assert.deepEqual(rulesOf([changeOf('a.snap', ['a'], ['b']), huge, diffOf('src/one.js', ['x'])].join('\n'), ''),[['snapshot-without-test', undefined], ['diff-too-large', undefined]]);
+});
+
+// diff-too-large (#232): slop.maxDiffLines is a target that flags, slop.diffCeiling (or twice the target) the limit that blocks.
+const sizeLines = (n) => Array.from({ length: n }, (_, i) => `const v${i} = ${i};`);
+const sized = (n, path = 'src/huge.js') => diffOf(path, sizeLines(n));
+const sizeFindings = (diff, c = cfg, nameStatus = '') => {
+  const r = scanDiff(diff, nameStatus, c);
+  return { r, size: r.findings.filter((f) => f.rule === 'diff-too-large') };
+};
+const flagDetail = (n, target = 800, ceiling = 1600) => `${n} changed lines, over the target of ${target} (blocks over ${ceiling}). Check that the diff holds only what the spec asks for.`;
+const slopWithout = (key, extra = {}) => {
+  const copy = { ...cfg.slop, ...extra };
+  delete copy[key];
+  return { ...cfg, slop: copy };
+};
+
+test('diffCeiling is slop.diffCeiling when it is a safe integer from 0, else twice slop.maxDiffLines, else Infinity (#232)', () => {
+  assert.equal(DEFAULT_CONFIG.slop.diffCeiling, null);
+  assert.deepEqual(Object.keys(DEFAULT_CONFIG.slop).slice(1, 3), ['maxDiffLines', 'diffCeiling']);
+  const rows = [
+    [{ maxDiffLines: 800, diffCeiling: null }, 1600], [{ maxDiffLines: 800 }, 1600], [{ maxDiffLines: 800, diffCeiling: 900 }, 900],
+    [{ maxDiffLines: 800, diffCeiling: 0 }, 0], [{ maxDiffLines: 800, diffCeiling: Number.MAX_SAFE_INTEGER }, Number.MAX_SAFE_INTEGER],
+    ...[2 ** 53, 1600.5, -1, '900', true, {}, []].map((diffCeiling) => [{ maxDiffLines: 800, diffCeiling }, 1600]),
+    [{ maxDiffLines: '800' }, 1600], [{ maxDiffLines: Number.MAX_SAFE_INTEGER }, 2 * Number.MAX_SAFE_INTEGER],
+    [{}, Infinity], [{ maxDiffLines: 'abc' }, Infinity],
+    ...[null, undefined, [null], 'x', 42].map((slop) => [slop, Infinity]),
+  ];
+  for (const [slop, expected] of rows) assert.equal(diffCeiling(slop), expected, JSON.stringify(slop) ?? String(slop));
+});
+
+test('diff-too-large flags between the target and the ceiling, and blocks over it (#232)', () => {
+  const warn = mergeConfig(cfg, { slop: { mode: 'warn' } });
+  for (const n of [801, 1600]) {
+    for (const c of [cfg, warn]) {
+      const { r, size } = sizeFindings(sized(n), c);
+      assert.deepEqual(size, [{ kind: 'slop', rule: 'diff-too-large', detail: flagDetail(n), severity: 'flag', blocking: false }], `${n} ${c.slop.mode}`);
+      assert.equal(r.blocking, false);
+    }
+  }
+  for (const [c, blocks] of [[cfg, true], [warn, false]]) {
+    const { r, size } = sizeFindings(sized(1601), c);
+    assert.deepEqual(size, [{ kind: 'slop', rule: 'diff-too-large', detail: '1601 changed lines, over the ceiling of 1600 (target 800). Split the work or cut scope.', severity: 'block', blocking: blocks }]);
+    assert.equal(r.blocking, blocks);
+  }
+  for (const n of [800, 0]) assert.deepEqual(sizeFindings(n ? sized(n) : '').size, [], `${n} lines`);
+  // The gate file: the flag goes under the flags section only.
+  const intro = 'Not blocking. Confirm each one as a finding in your review, or explain why it is harmless.';
+  assert.deepEqual(renderFindings({ main: scanDiff(sized(801), '', cfg).findings }), [`## Flags for reviewers\n\n${intro}\n\n- \`diff-too-large\`: ${flagDetail(801)}`]);
+  // A ceiling below the target is checked first; one equal to the target is today's hard limit.
+  const sev = (diff, slop) => sizeFindings(diff, mergeConfig(cfg, { slop })).size.map((f) => f.severity);
+  assert.deepEqual(sev(sized(600), { diffCeiling: 500 }), ['block']);
+  assert.deepEqual(sev(sized(400), { diffCeiling: 500 }), []);
+  assert.deepEqual(sev(sized(801), { diffCeiling: 800 }), ['block']);
+  // A malformed ceiling in main's config falls back to the derived 1600.
+  for (const diffCeiling of ['5000', {}, -1, 1600.5, 2 ** 53]) assert.deepEqual(sev(sized(1601), { diffCeiling }), ['block'], JSON.stringify(diffCeiling));
+  // The count: generated paths are left out, ignored paths and removed lines count, files add up.
+  assert.deepEqual(sev([sized(2000, 'package-lock.json'), sized(10, 'src/a.js')].join('\n'), {}), []);
+  assert.deepEqual(sev(sized(1601), { ignorePaths: ['src/**'] }), ['block']);
+  assert.deepEqual(sev(changeOf('src/huge.js', sizeLines(1601)), {}), ['block']);
+  assert.deepEqual(sev([sized(450, 'src/a.js'), sized(450, 'src/b.js')].join('\n'), {}), ['flag']);
+  // A line break in a hand-written target never reaches the gate file.
+  const [broken] = sizeFindings(sized(801), mergeConfig(cfg, { slop: { maxDiffLines: '800\n' } })).size;
+  assert.equal(broken.severity, 'flag');
+  assert.ok(broken.detail.includes('over the target of 800 (blocks over 1600)') && !/[\r\n]/.test(broken.detail), broken.detail);
+});
+
+test('jobRules: the Boundary probes rows S1 and S2 for slop.diffCeiling (#232)', () => {
+  const MAIN = [{ name: 'test', cmd: 'node --test test/' }];
+  const shown = (raw) => {
+    const r = jobRules(cfg, typeof raw === 'string' ? JSON.parse(raw) : raw, MAIN);
+    return r.error ?? `slop ${r.slop === null ? '-' : r.slop.diffCeiling}`;
+  };
+  const bad = 'slop.diffCeiling has a value it cannot take';
+  const rows = [
+    ['S1 missing', { checks: [] }, 'slop -'],
+    ['S1 twice', '{"slop":{"diffCeiling":900,"diffCeiling":null}}', 'slop -'],
+    ['S1 stray', { slop: { diffCeiling: null, diffceiling: 5 } }, 'slop.diffceiling is not a slop setting'],
+    ['S2 missing', { slop: { maxDiffLines: 900 } }, 'slop null'],
+    ['S2 twice', '{"slop":{"diffCeiling":900,"diffCeiling":1000}}', 'slop 1000'],
+    ['S2 stray', { slop: { diffCeiling: 900, maxDiffLine: 5 } }, 'slop.maxDiffLine is not a slop setting'],
+    ['ceiling any', { slop: { diffCeiling: 1600 } }, 'slop 1600'],
+    ['ceiling=0', { slop: { diffCeiling: 0 } }, 'slop 0'],
+    ['ceiling=max', { slop: { diffCeiling: Number.MAX_SAFE_INTEGER } }, 'slop 9007199254740991'],
+    ['ceiling=max+1', { slop: { diffCeiling: 9007199254740992 } }, bad],
+    ['ceiling fraction', { slop: { diffCeiling: 1600.5 } }, bad],
+    ['ceiling negative', { slop: { diffCeiling: -1 } }, bad],
+    ['ceiling text', { slop: { diffCeiling: '1600' } }, bad],
+    ['ceiling true', { slop: { diffCeiling: true } }, bad],
+    ['ceiling object', { slop: { diffCeiling: {} } }, bad],
+    ['ceiling below target', { slop: { maxDiffLines: 900, diffCeiling: 100 } }, 'slop 100'],
+    ['ceiling empty text', { slop: { diffCeiling: '' } }, bad],
+    ['ceiling negative zero', '{"slop":{"diffCeiling":-0}}', 'slop 0'],
+    ['ceiling restates main', { slop: { diffCeiling: null, maxDiffLines: 800 } }, 'slop -'],
+    ['beyond: ceiling array', { slop: { diffCeiling: [900] } }, bad],
+    ['beyond: ceiling NaN', { slop: { diffCeiling: NaN } }, bad],
+    ['beyond: ceiling Infinity', { slop: { diffCeiling: Infinity } }, bad],
+    ['beyond: ceiling exponent text', '{"slop":{"diffCeiling":1e3}}', 'slop 1000'],
+  ];
+  for (const [probe, raw, expected] of rows) assert.equal(shown(raw), expected, probe);
+});
+
+test('scanDiff: the Boundary probes rows S3 and S4 for diff-too-large (#232)', () => {
+  const pass = (size) => [size, false];
+  const none = pass([]);
+  const flag = pass(['flag false']);
+  const hold = [['block true'], true];
+  const merged = (slop) => mergeConfig(cfg, { slop });
+  const modeOnly = 'diff --git a/src/run.sh b/src/run.sh\nold mode 100644\nnew mode 100755';
+  const rows = [
+    ['S3 missing', sized(1601), slopWithout('diffCeiling'), hold],
+    ['S3 twice', sized(950), mergeConfig(cfg, JSON.parse('{"slop":{"diffCeiling":900,"diffCeiling":1000}}')), flag],
+    ['S3 stray', sized(900), merged({ diffCeilng: 10 }), flag],
+    ['target any', sized(601), merged({ maxDiffLines: 300 }), hold],
+    ['target=0', sized(1), merged({ maxDiffLines: 0 }), hold],
+    ['target=max', sized(1), merged({ maxDiffLines: Number.MAX_SAFE_INTEGER }), none],
+    ['target=max+1', sized(1), merged({ maxDiffLines: 2 ** 53 }), none],
+    ['target text', sized(900), merged({ maxDiffLines: '800' }), flag],
+    ['target with line break', sized(801), merged({ maxDiffLines: '800\n' }), flag],
+    ['target absent', sized(5000), slopWithout('maxDiffLines'), none],
+    ['target null', sized(1), merged({ maxDiffLines: null }), hold],
+    ['target array', sized(1000), merged({ maxDiffLines: ['900'] }), flag],
+    ['target negative', '', merged({ maxDiffLines: -1 }), hold],
+    ['target huge', sized(100_000), merged({ maxDiffLines: 1e308 }), none],
+    ['limit any', sized(1001), merged({ diffCeiling: 1000 }), hold],
+    ['limit=0', sized(1), merged({ diffCeiling: 0 }), hold],
+    ['limit=max', sized(5000), merged({ diffCeiling: Number.MAX_SAFE_INTEGER }), flag],
+    ['limit=max+1', sized(1601), merged({ diffCeiling: 2 ** 53 }), hold],
+    ['limit text', sized(1601), merged({ diffCeiling: '5000' }), hold],
+    ['limit object', sized(1601), merged({ diffCeiling: {} }), hold],
+    ['limit negative', sized(1601), merged({ diffCeiling: -1 }), hold],
+    ['limit fraction', sized(1601), merged({ diffCeiling: 1600.5 }), hold],
+    ['limit null', sized(1600), merged({ diffCeiling: null }), flag],
+    ['limit with target absent', sized(1001), slopWithout('maxDiffLines', { diffCeiling: 1000 }), hold],
+    ['limit and target text', sized(1601), merged({ maxDiffLines: '800', diffCeiling: '1600' }), hold],
+    ['limit below target', sized(600), merged({ diffCeiling: 500 }), hold],
+    ['limit below target small', sized(400), merged({ diffCeiling: 500 }), none],
+    ['limit equal target', sized(801), merged({ diffCeiling: 800 }), hold],
+    ['S4 missing', '', cfg, none],
+    ['S4 twice', [sized(450, 'src/a.js'), sized(450, 'src/b.js')].join('\n'), cfg, flag],
+    ['S4 stray', [sized(2000, 'package-lock.json'), sized(10, 'src/a.js')].join('\n'), cfg, none],
+    ['changed any', sized(900), cfg, flag],
+    ['changed removed', changeOf('src/huge.js', sizeLines(1601)), cfg, hold],
+    ['changed ignored path', sized(1601), merged({ ignorePaths: ['src/**'] }), hold],
+    ['changed in warn mode', sized(1601), merged({ mode: 'warn' }), [['block false'], false]],
+    ['changed=0', modeOnly, cfg, none],
+    ['changed=max', sized(100_000), cfg, hold],
+    ['R1 edge', sized(800), cfg, none],
+    ['R1 past', sized(801), cfg, flag],
+    ['R2 edge', sized(1600), cfg, flag],
+    ['R2 past', sized(1601), cfg, hold],
+    ['beyond: ceiling true in main', sized(1601), merged({ diffCeiling: true }), hold],
+    ['beyond: ceiling array in main', sized(1601), merged({ diffCeiling: [5000] }), hold],
+    ['beyond: target Infinity text', sized(5000), merged({ maxDiffLines: 'Infinity' }), none],
+    ['beyond: one removed and one added line at the target', changeOf('src/huge.js', sizeLines(400), sizeLines(401)), cfg, flag],
+  ];
+  for (const [probe, diff, c, expected] of rows) {
+    const { r, size } = sizeFindings(diff, c);
+    assert.deepEqual([size.map((f) => `${f.severity} ${f.blocking}`), r.blocking], expected, probe);
+  }
+  assert.equal(sizeFindings(sized(900), merged({ maxDiffLines: '800' })).size[0].detail, flagDetail(900));
+  assert.equal(sizeFindings(sized(1000), merged({ maxDiffLines: ['900'] })).size[0].detail, flagDetail(1000, 900, 1800));
+});
+
+test('a branch config that moves the target adds a second size flag (#232)', () => {
+  const MAIN = [{ name: 'test', cmd: 'node --test test/' }];
+  const diff = sized(900);
+  const main = scanDiff(diff, '', cfg);
+  const jobSize = (raw) => {
+    const own = jobRules(cfg, raw, MAIN);
+    const job = scanDiff(diff, '', { ...cfg, slop: own.slop });
+    return { job, only: jobOnlyFindings(main.findings, job.findings).filter((f) => f.rule === 'diff-too-large') };
+  };
+  assert.deepEqual(main.findings.filter((f) => f.rule === 'diff-too-large').map((f) => [f.severity, f.detail]), [['flag', flagDetail(900)]]);
+  const moved = jobSize({ slop: { maxDiffLines: 850 } });
+  assert.deepEqual(moved.only.map((f) => [f.severity, f.detail]), [['flag', flagDetail(900, 850, 1700)]]);
+  const intro = 'Not blocking. Confirm each one as a finding in your review, or explain why it is harmless.';
+  assert.deepEqual(renderFindings({ main: main.findings, job: moved.only }), [
+    `## Flags for reviewers\n\n${intro}\n\n- \`diff-too-large\`: ${flagDetail(900)}\n- \`diff-too-large\`: ${flagDetail(900, 850, 1700)} (this job's config)`,
+  ]);
+  const untouched = jobSize({ slop: { testPaths: ['**/*.check.*'] } });
+  const sizeOf = (findings) => findings.filter((f) => f.rule === 'diff-too-large');
+  assert.deepEqual(sizeOf(untouched.job.findings), sizeOf(main.findings));
+  assert.deepEqual(untouched.only, []);
 });
 
 test('computeStats summarises jobs for a retro', () => {
