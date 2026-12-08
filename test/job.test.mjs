@@ -850,7 +850,14 @@ function hostStub() {
     console.log(`https://example.invalid/o/r/issues/${created + 1}`);
   }
   if (call === 'pr create') console.log('https://example.invalid/o/r/pull/7');
-  if (call === 'pr view') console.log(JSON.stringify({ state: 'OPEN', headRefOid: tip, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', ...st.view }));
+  // `views` answers the next reads in turn, each over the same default as `view`; `checks` acts once on `pr checks`.
+  if (call === 'pr view' && st.views?.length) fs.writeFileSync(file, JSON.stringify({ ...st, views: st.views.slice(1) }));
+  if (call === 'pr view') console.log(JSON.stringify({ state: 'OPEN', headRefOid: tip, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', ...(st.views?.length ? st.views[0] : st.view) }));
+  if (call === 'pr checks') {
+    if (st.checks?.write) fs.writeFileSync(st.checks.write.file, st.checks.write.text);
+    if (st.checks?.view !== undefined) fs.writeFileSync(file, JSON.stringify({ ...st, view: st.checks.view, checks: undefined }));
+    if (st.checks?.hangMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, st.checks.hangMs);
+  }
   if (call !== 'pr merge') return;
   if (st.merge?.code) { process.stderr.write(st.merge.stderr || 'refused'); process.exit(st.merge.code); }
   if (!st.merge?.queue) fs.writeFileSync(file, JSON.stringify({ ...st, view: { ...st.view, state: 'MERGED', headRefOid: tip } }));
@@ -984,6 +991,209 @@ test('host: a blocked pull request waits in host, approve-human retries, and a q
     assert.match(r.job('approve-human', id).out, /Merged \(human\)/);
     assert.equal(h.log().match(/pr merge/g).length, 1, 'a landed merge is recorded, not merged again');
     assert.deepEqual(r.state(id).history.filter((e) => e.stage === 'gate' || e.stage === 'review').length, 2, 'no stage re-ran');
+  } finally { r.cleanup(); }
+});
+// #211: an approved merge waits in approve for the host's checks that are still running, and `merge <id>` merges it.
+const RUN = { __typename: 'CheckRun', name: 'ci/test', status: 'IN_PROGRESS' };
+const RUNNING = { mergeStateStatus: 'BLOCKED', statusCheckRollup: [RUN] };
+const iso = (ms) => new Date(ms).toISOString();
+const lockFile = (r, id) => join(r.root, 'factory', 'jobs', id, 'merge.lock');
+const editJob = (r, id, change) => { const s = r.state(id); change(s); r.jobFile(id, 'job.json', `${JSON.stringify(s, null, 2)}\n`); };
+const NOT_WAITING = (id) => `Job ${id} is not waiting for the host's checks, so there is nothing to merge.`;
+// Runs a command that must refuse (exit 1) and leave job.json byte for byte as it was; returns its output.
+function refuses(r, id, ...args) {
+  const before = jobText(r, id, 'job.json');
+  const out = r.job(...args);
+  assert.equal(out.code, 1, out.out);
+  assert.equal(jobText(r, id, 'job.json'), before, `${args[0]} left job.json as it was`);
+  return out.out;
+}
+// The job for issue 7 approved by the factory, and waiting for one running check.
+function toWait(r, h) {
+  h.host({ view: RUNNING });
+  const id = toApprove(r, 7, 'a.txt', 'a\n');
+  assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Waiting for the host's checks \(ci\/test\)\./);
+  return id;
+}
+
+test('host: running checks wait in approve and merge once they pass (#211)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  try {
+    h.host({ view: { mergeStateStatus: 'BLOCKED', statusCheckRollup: [] } });
+    const id = toBuild(r, 7);
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'a\n');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.match(refuses(r, id, 'merge', id), new RegExp(`Job ${id} is in "review", but this command needs: approve\\.`));
+    passAllReviews(r, id);
+    let s = r.state(id);
+    assert.equal(s.pr.pushed.head, s.lastGate.head, 'the pushed head is recorded');
+    assert.ok(Number.isFinite(Date.parse(s.pr.pushed.at)));
+    assert.deepEqual([s.stage, s.checksWait, s.hostCheck.when, s.hostCheck.next, s.hostCheck.rule], ['approve', undefined, 'approve', 'pending', 'host-pending']);
+    assert.match(h.log(), /reviews all passed[^\n]* The host's checks are still running; the merge will wait for them\.\n/);
+    assert.doesNotMatch(h.log(), /will refuse/);
+    assert.ok(refuses(r, id, 'merge', id).includes(NOT_WAITING(id)));
+    const out = r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out;
+    s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage, s.blockedReason, s.checksWait.by], ['approve', 'checks', 'review', null, 'factory']);
+    assert.deepEqual([s.hostCheck.when, s.hostCheck.next, s.hostCheck.nextStep], ['merge', 'pending', `Wait: \`merge ${id}\` merges once the checks pass.`]);
+    assert.match(h.log(), /the merge is approved \(by the factory\); waiting for the host's checks \(checks the host has not reported yet\), up to 30 minutes\./);
+    const hint = `NEXT: node factory/bin/job.mjs merge ${id}   (the host's checks are still running: checks the host has not reported yet; each run waits up to 8 minutes, until ${iso(Date.parse(s.checksWait.since) + 30 * 60000)} at the latest)`;
+    assert.ok(out.includes(`Waiting for the host's checks (checks the host has not reported yet).\n[${id}] stage=approve round=1\n${hint}`), out);
+    assert.ok(r.job('next', id).out.includes(hint));
+    const approved = `Job ${id} is waiting for the host's checks, and its merge is already approved (by factory). Run: node factory/bin/job.mjs merge ${id}`;
+    assert.ok(refuses(r, id, 'approve', id, '--decision', 'merge').includes(approved));
+    assert.ok(refuses(r, id, 'approve', id).includes(approved));
+    r.env.FACTORY_NO_GH = '1';
+    assert.ok(refuses(r, id, 'merge', id).includes(`Job ${id} is waiting for the host's checks, but the host cannot be read here (GitHub is off or there is no pull request). Run merge where gh works, or reject the job.`));
+    delete r.env.FACTORY_NO_GH;
+    assert.equal(r.job('feedback', id, 'looks fine').code, 0);
+    assert.deepEqual([r.state(id).stage, r.state(id).waitingFor, r.state(id).checksWait], ['approve', 'checks', s.checksWait]);
+    refuses(r, id, 'gate', id);
+    h.host({ view: { mergeStateStatus: 'BLOCKED', statusCheckRollup: [] }, checks: { view: {} } });
+    assert.match(r.job('merge', id).out, /Merged \(factory\)/);
+    const [watched, merged] = ['pr checks 7 --required --watch --fail-fast --interval 15\n', `pr merge 7 --squash --match-head-commit ${s.lastGate.head}\n`].map((line) => h.log().indexOf(line));
+    assert.ok(watched >= 0 && merged > watched, h.log());
+    assert.deepEqual([r.state(id).stage, r.state(id).mergedBy, r.state(id).checksWait, existsSync(lockFile(r, id))], ['merged', 'factory', undefined, false]);
+  } finally { r.cleanup(); }
+});
+
+test('host: a human-approved wait keeps its start, goes to a human on a red or slow check, and retries (#211)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  const entries = () => h.log().match(/the merge is approved \(by a human\)/g)?.length ?? 0;
+  try {
+    h.host({ view: RUNNING });
+    const id = toApprove(r, 7, 'a.txt', 'a\n');
+    r.job('approve', id, '--decision', 'escalate', '--reason', 'look');
+    assert.deepEqual([r.state(id).stage, r.state(id).waitingFor], ['needs-human', 'approval']);
+    r.job('approve-human', id);
+    const { since } = r.state(id).checksWait;
+    assert.deepEqual([r.state(id).stage, r.state(id).prevStage, r.state(id).checksWait.by, entries()], ['approve', 'needs-human', 'human', 1]);
+    h.host({ view: RUNNING, views: [{}] });
+    assert.match(r.job('merge', id).out, /NEXT: node factory\/bin\/job\.mjs merge /);
+    assert.deepEqual([r.state(id).waitingFor, r.state(id).checksWait.since, entries()], ['checks', since, 1], 'still pending: the same wait, no second comment');
+    h.host({ view: { mergeStateStatus: 'BLOCKED', statusCheckRollup: [{ name: 'ci/lint', status: 'COMPLETED', conclusion: 'FAILURE' }, RUN] } });
+    r.job('merge', id);
+    let s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage, s.hostCheck.rule, s.checksWait], ['needs-human', 'host', 'approve', 'host-blocked', undefined]);
+    h.host({ view: RUNNING });
+    r.job('approve-human', id);
+    assert.deepEqual([r.state(id).stage, r.state(id).checksWait.by], ['approve', 'human']);
+    editJob(r, id, (j) => { j.checksWait.since = iso(Date.now() - 31 * 60000); });
+    let before = h.log().length;
+    r.job('merge', id);
+    s = r.state(id);
+    assert.doesNotMatch(h.log().slice(before), /pr checks/, 'a slice of 0 watches nothing');
+    assert.deepEqual([s.stage, s.waitingFor, s.hostCheck.rule], ['needs-human', 'host', 'host-slow-checks']);
+    assert.match(s.blockedReason, /^The host's checks are still running after \d+ minutes: ci\/test\. Next: Find out why the checks have not finished; once they pass, approve-human to retry\.$/);
+    r.job('approve-human', id);
+    assert.notEqual(r.state(id).checksWait.since, since, 'a new wait');
+    editJob(r, id, (j) => { j.checksWait.since = iso(Date.now() - 30 * 60000 + 5000); });
+    h.host({ view: RUNNING, checks: { hangMs: 60000 } });
+    before = h.log().length;
+    const started = Date.now();
+    r.job('merge', id);
+    assert.ok(Date.now() - started < 20000, `merge took ${Date.now() - started} ms`);
+    assert.match(h.log().slice(before), /pr checks 7 --required --watch --fail-fast --interval 15\n/);
+    assert.equal(r.state(id).hostCheck.rule, 'host-slow-checks');
+    h.host({ view: {} });
+    assert.match(r.job('approve-human', id).out, /Merged \(human\)/);
+    assert.equal(r.state(id).mergedBy, 'human');
+  } finally { r.cleanup(); }
+});
+
+test('host: a merge run whose job changed, or that finds another run, merges nothing (#211)', () => {
+  const inRepo = (drive) => { const r = makeRepo(); const h = makeHost(r); try { drive(r, h, toWait(r, h)); } finally { r.cleanup(); } };
+  inRepo((r, h, id) => {
+    for (const change of [(j) => { j.checksWait.since = iso(Date.now() - 60000); }, (j) => { j.stage = 'rejected'; }]) {
+      const s = r.state(id);
+      change(s);
+      const text = `${JSON.stringify(s, null, 2)}\n`;
+      h.host({ view: RUNNING, checks: { write: { file: join(r.root, 'factory', 'jobs', id, 'job.json'), text }, view: {} } });
+      const before = h.log().length;
+      const out = r.job('merge', id);
+      assert.equal(out.code, 0, out.out);
+      assert.match(out.out, /The job changed while merge was waiting; nothing was merged\./);
+      assert.equal(jobText(r, id, 'job.json'), text);
+      assert.doesNotMatch(h.log().slice(before), /pr merge/);
+      assert.equal(existsSync(lockFile(r, id)), false);
+    }
+  });
+  inRepo((r, h, id) => {
+    const at = iso(Date.now());
+    writeFileSync(lockFile(r, id), JSON.stringify({ pid: process.pid, at }));
+    const [job, lock, before] = [jobText(r, id, 'job.json'), readFileSync(lockFile(r, id), 'utf8'), h.log().length];
+    const out = r.job('merge', id);
+    assert.equal(out.code, 0, out.out);
+    assert.match(out.out, /^Another merge run is already waiting for this job's checks; nothing was done\./);
+    assert.equal(out.out.trim().split('\n').at(-1), `NEXT: another merge run is already waiting for this job's checks (started ${at}). Advance other jobs; run node factory/bin/job.mjs merge ${id} again once that run has ended.`);
+    assert.ok(!out.out.includes('NEXT: node factory/bin/job.mjs merge'));
+    assert.deepEqual([jobText(r, id, 'job.json'), readFileSync(lockFile(r, id), 'utf8')], [job, lock]);
+    assert.doesNotMatch(h.log().slice(before), /pr checks/);
+    writeFileSync(lockFile(r, id), JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid, at }));
+    h.host({ view: RUNNING, checks: { view: {} } });
+    assert.match(r.job('merge', id).out, /Merged \(factory\)/, 'a dead run leaves a stale lock');
+    assert.match(h.log().slice(before), /pr checks/);
+    assert.equal(existsSync(lockFile(r, id)), false);
+  });
+  inRepo((r, h, id) => {
+    writeFileSync(lockFile(r, id), 'not json');
+    h.host({ view: RUNNING, checks: { view: {} } });
+    assert.match(r.job('merge', id).out, /Merged \(factory\)/);
+    assert.equal(existsSync(lockFile(r, id)), false);
+  });
+  inRepo((r, h, id) => {
+    assert.equal(r.job('block', id, '--reason', 'stop').code, 0);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage, s.checksWait], ['needs-human', null, 'approve', undefined]);
+  });
+});
+
+test('host: a refused merge whose checks are still running waits, and reject ends the wait (#211)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  try {
+    const id = toApprove(r, 7, 'a.txt', 'a\n');
+    // tryMerge's one read is clean, so the merge is tried; the host refuses it, and doMerge's read shows a running check.
+    h.host({ view: RUNNING, views: [{}], merge: { code: 1, stderr: 'Required status check "ci/test" is in progress' } });
+    const before = h.log().length;
+    const out = r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out;
+    assert.match(out, /Waiting for the host's checks \(ci\/test\)\./);
+    const calls = h.log().slice(before).split('\n').filter((l) => l.startsWith('pr '));
+    assert.deepEqual(calls.map((l) => l.split(' ').slice(0, 2).join(' ')), ['pr view', 'pr merge', 'pr view'], 'the merge was tried, refused, and read again');
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage, s.blockedReason, s.checksWait.by], ['approve', 'checks', 'review', null, 'factory']);
+    assert.deepEqual([s.hostCheck.when, s.hostCheck.next, s.hostCheck.rule], ['merge', 'pending', 'host-pending']);
+    assert.equal(h.log().match(/the merge is approved \(by the factory\); waiting for the host's checks/g)?.length, 1, 'one entry comment');
+    assert.equal(r.job('reject', id, '--reason', 'not wanted').code, 0);
+    const rejected = r.state(id);
+    assert.deepEqual([rejected.stage, rejected.waitingFor, 'checksWait' in rejected], ['rejected', null, false]);
+    assert.match(refuses(r, id, 'merge', id), new RegExp(`Job ${id} is in "rejected", but this command needs: approve\\.`));
+  } finally { r.cleanup(); }
+});
+
+test('host: a partly present waiting state is an ordinary approve job (#211)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  try {
+    const id = toApprove(r, 7, 'a.txt', 'a\n');
+    const approver = /NEXT: delegate to agent "factory-approver"/;
+    for (const checksWait of [undefined, null, [], { by: 'robot', since: iso(Date.now()) }]) {
+      editJob(r, id, (j) => Object.assign(j, { waitingFor: 'checks', checksWait }));
+      assert.match(r.job('next', id).out, approver, JSON.stringify(checksWait));
+      const queue = r.job('queue');
+      assert.equal(queue.code, 0, queue.out);
+      assert.match(JSON.parse(queue.out).running.find((j) => j.id === id).next, approver);
+      assert.ok(refuses(r, id, 'merge', id).includes(NOT_WAITING(id)));
+    }
+    editJob(r, id, (j) => Object.assign(j, { checksWait: { by: 'factory', since: iso(Date.now()) }, hostCheck: { blockers: null } }));
+    assert.match(r.job('next', id).out, /NEXT: node factory\/bin\/job\.mjs merge \S+ {3}\(the host's checks are still running: checks the host has not reported yet; each run waits up to 8 minutes, until \S+ at the latest\)/);
+    editJob(r, id, (j) => Object.assign(j, { checksWait: null }));
+    r.job('approve', id, '--decision', 'escalate', '--reason', 'look');
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, 'checksWait' in s], ['needs-human', 'approval', false]);
   } finally { r.cleanup(); }
 });
 

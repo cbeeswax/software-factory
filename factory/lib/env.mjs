@@ -70,11 +70,13 @@ export function gitRaw(args, cwd = ROOT) {
   return { ok: r.status === 0, code: r.status, out: r.stdout || '', err: (r.stderr || '').trim() };
 }
 
-export function gh(args, { input } = {}) {
+/** Runs gh. `timeout` (ms, when a finite number above 0) kills it and throws, so ghTry returns ok: false. */
+export function gh(args, { input, timeout } = {}) {
   if (!GH_ENABLED) throw new Error('GitHub is disabled (FACTORY_NO_GH is set)');
   // FACTORY_GH names a Node script that stands in for gh, so tests can play the host on every OS.
   const [cmd, pre] = process.env.FACTORY_GH ? [process.execPath, [process.env.FACTORY_GH]] : ['gh', []];
-  return execFileSync(cmd, [...pre, ...args], { cwd: ROOT, encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim();
+  const limit = Number.isFinite(timeout) && timeout > 0 ? { timeout } : {};
+  return execFileSync(cmd, [...pre, ...args], { cwd: ROOT, encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, ...limit }).trim();
 }
 
 export function ghTry(args, opts) {

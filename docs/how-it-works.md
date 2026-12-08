@@ -91,7 +91,7 @@ Purple: where work comes from. Blue: an agent does the work. Grey: code decides,
 8. **Approve.** An agent recommends merge or escalate. Then rules it cannot override apply: high risk, protected paths, and a random spot-check all force a human review.
 
    Before any merge, the factory's or a human's, the base check runs: if the base branch moved since the gate, the factory merges it into the job's branch and runs the whole gate again. A clean, green result merges without another review, unless the re-run skipped one of main's checks that the approved gate ran, which goes to a human; a conflict or a failed check goes back to the builder.
-9. **Merge.** Once the base check passes, the pull request is merged, the worktree is removed, and the issue is closed with the full history in its comments.
+9. **Merge.** Once the base check passes, the pull request is merged, the worktree is removed, and the issue is closed with the full history in its comments. If the host's required checks are still running, the factory waits for them (up to `hostWaitMinutes`, default 30) and merges once they pass; a failed check, or checks still running after that, goes to a person.
 10. **Learn.** If anything went wrong on the way, a retro agent works out the cause and records a lesson. See [How it learns](learning.md).
 
 `/factory collect` turns production errors and inbox notes into new issues, which closes the loop.

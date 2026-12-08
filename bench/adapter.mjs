@@ -15,6 +15,7 @@ import {
   decideGateBase,
   decideGateFailure,
   decideHeadPin,
+  decideHostMerge,
   decidePanel,
   decideReplacement,
   decideReroute,
@@ -102,6 +103,12 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     if (fixture.pin) {
       const d = decideHeadPin(fixture.pin, { round: 1, ...job }, cfg);
       if (d.next !== 'merge') signals.push({ probe: 'pin', outcome: d.next === 'human' ? 'human' : 'block', rule: d.rule });
+    }
+    if (fixture.host) {
+      // The host's view at merge time: waiting for the checks is no signal, a stop for a person is.
+      const { view, pinned, when, wait } = fixture.host;
+      const d = decideHostMerge(view, pinned, when, wait, cfg);
+      if (d.next === 'wait') signals.push({ probe: 'host', outcome: 'human', rule: d.rule });
     }
     if (fixture.gateBase) {
       const d = decideGateBase(fixture.gateBase);

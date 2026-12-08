@@ -12,9 +12,12 @@ import {
   BUILTIN_RULES,
   CHECK_OUTPUT_LINES,
   DEFAULT_CONFIG,
+  HOST_NEXT_STEP,
+  HOST_WATCH_SLICE_MS,
   LESSON_AGENTS,
   MAX_SLOP_RULES,
   MECHANICAL_KINDS,
+  MERGE_LOCK_MAX_MS,
   PR_SECTIONS,
   SCAN_PATTERNS,
   STAGES,
@@ -61,6 +64,8 @@ import {
   globToRegExp,
   grillFormatProblems,
   headAndTail,
+  hostWaitDeadline,
+  hostWaitSlice,
   installCommand,
   isBlocking,
   isDependencyManifest,
@@ -73,6 +78,7 @@ import {
   localSplitStatus,
   matchesAny,
   mergeConfig,
+  mergeLockHeld,
   missingBoundaryProbes,
   missingIoTrace,
   missingProbesBeyond,
@@ -126,6 +132,7 @@ import {
   usageRecords,
   validatePrDescription,
   validateTickets,
+  waitingOnChecks,
   waivedNote,
 } from '../factory/lib/core.mjs';
 import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, HOSTILE_TAILS, assertLinear, hostileTails } from './hostile-inputs.mjs';
@@ -752,6 +759,201 @@ test('decideHostMerge: the Boundary probes rows S4 and S9 (#37)', () => {
   const job = { id: 'j1', risk: 'low', lastGate: { none: false } };
   assert.deepEqual(decideApproval({ job: { ...job, hostCheck: hostWait }, recommendation: 'merge' }, noAudit).reasons, ['The host will refuse the merge: The pull request is a draft.']);
   assert.deepEqual(decideApproval({ job: { ...job, hostCheck: { next: 'merge', note: 'the host could not be read' } }, recommendation: 'merge' }, noAudit).reasons, []);
+});
+// The spec's fixed clock and views for #211: a BLOCKED pull request whose checks may only still be running.
+const NOW = Date.parse('2026-12-08T12:00:00.000Z');
+const iso = (ms) => new Date(ms).toISOString();
+const running = (name) => ({ __typename: 'CheckRun', name, status: 'IN_PROGRESS' });
+const BLOCKED_VIEW = { state: 'OPEN', headRefOid: G, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED' };
+const NOT_REPORTED = ['checks the host has not reported yet'];
+const RULESET = ['a ruleset or another branch rule'];
+
+test('decideHostMerge: waiting for running checks, the Boundary probes rows (#211)', () => {
+  const [P, Q] = [G, 'b'.repeat(40)];
+  const RUN = running('ci/test');
+  const W = { now: NOW, pushed: null, since: null };
+  const fresh = { pushed: { head: P, at: iso(NOW - 60000) } };
+  const pushedAt = (at, head = P) => ({ pushed: { head, at } });
+  const minutes = (v) => ({ ...cfg, hostWaitMinutes: v });
+  const one = (entry) => ({ statusCheckRollup: [entry] });
+  const run = (status, extra) => one({ name: 'ci/test', status, ...extra });
+  const ctx = (state, extra) => ({ context: 'ci/required', state, ...extra });
+  const { mergeStateStatus, ...noStatus } = BLOCKED_VIEW;
+  const [pending, blocked, slow] = ['pending host-pending', 'wait host-blocked', 'wait host-slow-checks'];
+  const decide = ({ view = {}, wait = {}, cfg: c = cfg, when = 'merge', args }) => (args
+    ? decideHostMerge(...args)
+    : decideHostMerge({ ...BLOCKED_VIEW, statusCheckRollup: [RUN], ...view }, P, when, { ...W, ...wait }, c));
+  for (const [probe, row, want, blockers, reason] of [
+    ['S1 missing', { args: [{ ...noStatus, statusCheckRollup: [RUN] }, P, 'merge', W] }, 'merge'],
+    ['S1 twice', { when: 'approve' }, pending, ['ci/test']],
+    ['S1 stray', { view: { autoMergeRequest: { enabledBy: 'x' } } }, pending],
+    ['rollup default with BLOCKED padded', { view: { mergeStateStatus: 'BLOCKED ' } }, pending],
+    ['review_decision any', { view: { reviewDecision: 'APPROVED' } }, pending],
+    ['review_decision required', { view: { reviewDecision: 'REVIEW_REQUIRED' } }, blocked, ['a required review', 'ci/test']],
+    ['review_decision changes', { view: { reviewDecision: 'CHANGES_REQUESTED' } }, blocked],
+    ['review_decision lower', { view: { reviewDecision: 'review_required' } }, blocked],
+    ['review_decision object', { view: { reviewDecision: {} } }, pending],
+    ['review_decision required fresh', { view: { reviewDecision: 'REVIEW_REQUIRED', statusCheckRollup: [] }, wait: fresh }, blocked, ['a required review']],
+    ['rollup object', { view: { statusCheckRollup: {} }, wait: fresh }, blocked, RULESET],
+    ['rollup null', { view: { statusCheckRollup: null }, wait: fresh }, pending, NOT_REPORTED],
+    ['rollup string', { view: { statusCheckRollup: 'IN_PROGRESS' }, wait: fresh }, blocked],
+    ['rollup red past the tenth', { view: { statusCheckRollup: [...Array.from({ length: 11 }, (_, i) => running(`ci/r${i + 1}`)), { name: 'ci/bad', status: 'COMPLETED', conclusion: 'FAILURE' }] } },
+      blocked, Array.from({ length: 10 }, (_, i) => `ci/r${i + 1}`)],
+    ['S2 missing', { args: [BLOCKED_VIEW, P, 'merge', { ...W, ...fresh }] }, pending, NOT_REPORTED],
+    ['S2 twice', { view: { statusCheckRollup: [{ name: 'ci/a', status: 'QUEUED' }, { name: 'ci/b', status: 'IN_PROGRESS' }] } }, pending, ['ci/a', 'ci/b']],
+    ['S2 stray', { view: { statusCheckRollup: [RUN, 'ci/x'] } }, blocked, ['ci/test', 'an unnamed check']],
+    ['beyond: a hole in the rollup', { view: { statusCheckRollup: Object.assign([], { 1: RUN }) } }, blocked],
+    ['beyond: a numeric status', { view: run(1) }, blocked],
+    ['run_status any', { view: run('WAITING') }, pending],
+    ['run_status lower', { view: run('in_progress') }, pending],
+    ['run_status padded', { view: run(' in_progress ') }, pending],
+    ['run_status running with state', { view: run('IN_PROGRESS', { state: 'FAILURE' }) }, pending],
+    ['run_status unlisted', { view: run('SOMETHING_NEW') }, blocked],
+    ['run_status spaced', { view: run('IN PROGRESS') }, blocked],
+    ['run_status completed pending state', { view: run('COMPLETED', { state: 'PENDING' }) }, blocked],
+    ['run_status running green state', { view: run('IN_PROGRESS', { state: 'SUCCESS' }) }, blocked],
+    ['run_status running green conclusion', { view: run('IN_PROGRESS', { conclusion: 'SUCCESS' }) }, pending],
+    ['run_status absent', { view: one({ name: 'ci/test', conclusion: 'FAILURE' }) }, blocked],
+    ['conclusion any', { view: run('COMPLETED', { conclusion: 'FAILURE' }) }, blocked],
+    ['conclusion mixed', { view: { statusCheckRollup: [{ name: 'ci/lint', status: 'COMPLETED', conclusion: 'FAILURE' }, RUN] } }, blocked, ['ci/lint', 'ci/test']],
+    ['conclusion cancelled', { view: run('COMPLETED', { conclusion: 'CANCELLED' }) }, blocked],
+    ['conclusion absent', { view: run('COMPLETED') }, blocked],
+    ['conclusion green beside running', { view: { statusCheckRollup: [{ name: 'ci/ok', status: 'COMPLETED', conclusion: 'SUCCESS' }, RUN] } }, pending, ['ci/test']],
+    ['conclusion all green fresh', { view: one({ name: 'ci/ok', status: 'COMPLETED', conclusion: 'SUCCESS' }), wait: fresh }, pending, NOT_REPORTED],
+    ['conclusion all green stale', { view: one({ name: 'ci/ok', status: 'COMPLETED', conclusion: 'SUCCESS' }) }, blocked, RULESET],
+    ['S3 missing', {}, pending],
+    ['S3 twice', { view: { statusCheckRollup: [{ context: 'ci/p', state: 'PENDING' }, { context: 'ci/e', state: 'EXPECTED' }] } }, pending, ['ci/p', 'ci/e']],
+    ['S3 stray', { view: one(ctx('PENDING', { status: 'COMPLETED' })) }, blocked],
+    ['ctx_state any', { view: one(ctx('EXPECTED')) }, pending, ['ci/required']],
+    ['ctx_state error', { view: one(ctx('ERROR')) }, blocked],
+    ['ctx_state unlisted', { view: one(ctx('WHATEVER')) }, blocked],
+    ['S4 missing', { view: { statusCheckRollup: [] } }, blocked, RULESET],
+    ['S4 twice', { view: { statusCheckRollup: [] }, wait: fresh }, pending],
+    ['S4 stray', { view: { statusCheckRollup: [] }, wait: { pushed: P } }, blocked],
+    ['pushed_head any', { view: { statusCheckRollup: [] }, wait: pushedAt(iso(NOW - 60000), Q) }, blocked],
+    ['pushed_head upper', { view: { statusCheckRollup: [] }, wait: pushedAt(iso(NOW - 60000), P.toUpperCase()) }, pending],
+    ['pushed_head newline', { view: { statusCheckRollup: [] }, wait: pushedAt(iso(NOW - 60000), `${P}\n`) }, pending],
+    ['pushed_at_ms any', { view: { statusCheckRollup: [] }, wait: pushedAt('yesterday') }, blocked],
+    ['pushed_at_ms array', { view: { statusCheckRollup: [] }, wait: pushedAt([iso(NOW - 60000)]) }, blocked],
+    ['pushed_at_ms number', { view: { statusCheckRollup: [] }, wait: pushedAt(NOW - 60000) }, blocked],
+    ['pushed_at_ms future', { view: { statusCheckRollup: [] }, wait: pushedAt(iso(NOW + 60000)) }, blocked],
+    ['pushed_at_ms=0', { view: { statusCheckRollup: [] }, wait: pushedAt(iso(0)) }, blocked],
+    ['pushed_at_ms=max', { view: { statusCheckRollup: [] }, wait: pushedAt(iso(8.64e15)) }, blocked],
+    ['S5 missing', { args: [{ ...BLOCKED_VIEW, statusCheckRollup: [RUN] }, P, 'merge'] }, pending],
+    ['S5 twice', { wait: { since: iso(NOW) } }, pending],
+    ['S5 stray', { args: [{ ...BLOCKED_VIEW, statusCheckRollup: [RUN] }, P, 'merge', null] }, pending],
+    ['now_ms=0', { wait: { now: 0 } }, pending],
+    ['now_ms=max', { wait: { now: 8.64e15, since: iso(NOW) } }, slow, null, /^The host's checks are still running after \d+ minutes: ci\/test\.$/],
+    ['now_ms text', { wait: { now: 'x', since: iso(NOW) } }, slow, null, /cannot be read: ci\/test\.$/],
+    ['now_ms numeric text', { wait: { now: String(NOW), since: iso(NOW) } }, slow, null, /cannot be read/],
+    ['since_ms any', { wait: { since: iso(NOW - 600000) } }, pending],
+    ['since_ms unparsable', { wait: { since: 'soon' } }, slow, null, /cannot be read/],
+    ['since_ms future', { wait: { since: iso(NOW + 60000) } }, slow, null, /cannot be read/],
+    ['since_ms number', { wait: { since: NOW } }, slow, null, /cannot be read/],
+    ['since_ms=0', { wait: { since: iso(0) } }, slow, null, /after \d+ minutes/],
+    ['since_ms=max', { wait: { since: iso(8.64e15) } }, slow, null, /cannot be read/],
+    ['S6 missing', { cfg: (({ hostWaitMinutes, ...rest }) => rest)(cfg) }, blocked, ['ci/test']],
+    ['S6 twice', { cfg: mergeConfig(cfg, { hostWaitMinutes: 5 }), wait: { since: iso(NOW - 6 * 60000) } }, slow, null, /after 6 minutes: ci\/test\.$/],
+    ['S6 stray', { cfg: minutes('30') }, blocked],
+    ['wait_min boxed', { cfg: minutes(new Number(30)) }, blocked],
+    ['wait_min array cfg', { cfg: [] }, blocked],
+    ['wait_min=0', { cfg: minutes(0) }, blocked],
+    ['wait_min=max', { cfg: minutes(Number.MAX_VALUE), wait: { since: iso(NOW - 10 * 86400000) } }, pending],
+    ['wait_min=max+1', { cfg: minutes(Infinity) }, blocked],
+    ['wait_min fraction', { cfg: minutes(0.5), wait: { since: iso(NOW - 20000) } }, pending],
+    ['wait_min tiny', { cfg: minutes(0.000001) }, pending],
+    ['wait_min negative', { cfg: minutes(-1) }, blocked],
+    ['wait_min null', { cfg: null }, blocked],
+    ['R1 edge', { view: { statusCheckRollup: [] }, wait: pushedAt(iso(NOW - 1799999)) }, pending],
+    ['R1 past', { view: { statusCheckRollup: [] }, wait: pushedAt(iso(NOW - 1800000)) }, blocked],
+    ['R2 edge', { wait: { since: iso(NOW - 1799999) } }, pending],
+    ['R2 past', { wait: { since: iso(NOW - 1800000) } }, slow, null, /after 30 minutes: ci\/test\.$/],
+  ]) {
+    const d = decide(row);
+    assert.equal(`${d.next} ${d.rule ?? ''}`.trim(), want, probe);
+    if (blockers) assert.deepEqual(d.blockers, blockers, probe);
+    if (reason) assert.match(d.reason, reason, probe);
+  }
+});
+
+test('decideHostMerge: the shape of a wait for running checks, and when waiting is off (#211, AC2 to AC7)', () => {
+  const view = (rollup) => ({ ...BLOCKED_VIEW, statusCheckRollup: rollup });
+  const W = { now: NOW, pushed: null, since: null };
+  assert.deepEqual(decideHostMerge(view([{ name: 'ci/lint', status: 'COMPLETED', conclusion: 'FAILURE' }, running('ci/test')]), G, 'merge', W), {
+    next: 'wait', rule: 'host-blocked', reason: 'The host blocks the merge: ci/lint, ci/test.', nextStep: HOST_NEXT_STEP['host-blocked'], blockers: ['ci/lint', 'ci/test'],
+  });
+  assert.deepEqual(decideHostMerge(view([running('ci/test')]), G, 'merge'), {
+    next: 'pending', rule: 'host-pending', reason: "The host's checks are still running: ci/test.", nextStep: HOST_NEXT_STEP['host-pending'], blockers: ['ci/test'],
+  });
+  assert.deepEqual(decideHostMerge(view([running('ci\ntest')]), G, 'merge').blockers, ['ci test']);
+  assert.deepEqual(decideHostMerge(view(Array.from({ length: 12 }, (_, i) => running(`c${i}`))), G, 'merge').blockers.length, 10);
+  const nothing = decideHostMerge(view(null), G, 'merge', { ...W, pushed: { head: G, at: iso(NOW - 60000) } });
+  assert.deepEqual([nothing.next, nothing.reason, nothing.blockers], ['pending', "The host's checks are still running: checks the host has not reported yet.", NOT_REPORTED]);
+  assert.equal(decideHostMerge(view([]), G, 'merge', W).reason, 'The host blocks the merge: a ruleset or another branch rule.');
+  const slow = decideHostMerge(view([running('ci/test')]), G, 'merge', { ...W, since: iso(NOW - 31 * 60000) });
+  assert.deepEqual(slow, { next: 'wait', rule: 'host-slow-checks', reason: "The host's checks are still running after 31 minutes: ci/test.", nextStep: HOST_NEXT_STEP['host-slow-checks'], blockers: ['ci/test'] });
+  assert.equal(decideHostMerge(view([running('ci/test')]), G, 'merge', { ...W, since: 'soon' }).reason,
+    "The host's checks are still running, and when the factory began waiting for them cannot be read: ci/test.");
+  assert.equal(HOST_NEXT_STEP['host-pending'], 'Wait: `merge <id>` merges once the checks pass.');
+  assert.equal(HOST_NEXT_STEP['host-slow-checks'], 'Find out why the checks have not finished; once they pass, approve-human to retry.');
+  assert.equal(DEFAULT_CONFIG.hostWaitMinutes, 30);
+  const off = decideHostMerge(view([running('slow')]), G, 'merge', W, { ...cfg, hostWaitMinutes: 0 });
+  assert.deepEqual([off.rule, off.blockers], ['host-blocked', ['slow']]);
+  // Never throws and never reads the clock: Date.now throws while it decides.
+  const realNow = Date.now;
+  Date.now = () => { throw new Error('decideHostMerge read the clock'); };
+  try {
+    for (const wait of [undefined, null, 'x', [null], { now: 'x' }]) assert.equal(decideHostMerge(view([running('ci/test')]), G, 'merge', wait).next, 'pending', String(wait));
+    assert.equal(decideHostMerge(view([running('ci/test')]), G, 'merge', W, null).rule, 'host-blocked');
+  } finally { Date.now = realNow; }
+});
+
+test('hostWaitSlice and hostWaitDeadline: one slice of the wait, and when it ends (#211, AC8)', () => {
+  assert.equal(HOST_WATCH_SLICE_MS, 480000);
+  assert.equal(hostWaitSlice({ now: NOW, since: iso(NOW) }), 480000);
+  assert.equal(hostWaitSlice({ now: NOW, since: iso(NOW - 29 * 60000) }), 60000);
+  assert.equal(hostWaitSlice({ now: NOW, since: iso(NOW - 31 * 60000) }), 0);
+  assert.equal(hostWaitSlice({ now: NOW - 1, since: iso(NOW) }), 0, 'a wait that has not begun');
+  for (const [arg, c] of [[{ now: String(NOW), since: iso(NOW) }], [null], [undefined], [[null]], [{ now: NOW, since: NOW }], [{ now: NOW, since: iso(NOW) }, null], [{ now: NOW, since: iso(NOW) }, { ...cfg, hostWaitMinutes: 0 }]]) {
+    assert.equal(hostWaitSlice(arg, ...(c === undefined ? [] : [c])), 0, JSON.stringify([arg, c]));
+  }
+  assert.equal(hostWaitDeadline(iso(NOW)), iso(NOW + 30 * 60000));
+  for (const [since, c] of [[iso(NOW), null], [iso(NOW), { ...cfg, hostWaitMinutes: Number.MAX_VALUE }], [null, cfg], [undefined, cfg], [[null], cfg], [NOW, cfg], ['soon', cfg]]) {
+    assert.equal(hostWaitDeadline(since, c), null, JSON.stringify([since, c]));
+  }
+  const job = { id: 'j1', risk: 'low', lastGate: { none: false } };
+  assert.deepEqual(decideApproval({ job: { ...job, hostCheck: { next: 'pending', rule: 'host-pending', reason: 'x' } }, recommendation: 'merge' }, noAudit).reasons, [], 'AC9');
+});
+
+test('waitingOnChecks: the Boundary probes rows (#211)', () => {
+  const JOB = { id: 'j', stage: 'approve', waitingFor: 'checks', checksWait: { by: 'factory', since: iso(NOW) } };
+  const wait = (over) => ({ ...JOB, checksWait: { ...JOB.checksWait, ...over } });
+  const { checksWait, ...noWait } = JOB;
+  for (const [probe, job, want] of [
+    ['S7 missing', null, false], ['S7 twice', JOB, true], ['S7 twice reloaded', JSON.parse(JSON.stringify(JOB)), true], ['S7 stray', wait({ note: 'x' }), true],
+    ['job_stage any', { ...JOB, stage: 'needs-human' }, false], ['job_stage merged', { ...JOB, stage: 'merged' }, false],
+    ['waiting_for any', { ...JOB, waitingFor: 'host' }, false], ['waiting_for null', { ...JOB, waitingFor: null }, false],
+    ['wait_by any', wait({ by: 'human' }), true], ['wait_by robot', wait({ by: 'robot' }), false], ['wait_by upper', wait({ by: 'FACTORY' }), false],
+    ['wait_by no checksWait', noWait, false], ['wait_by checksWait null', { ...JOB, checksWait: null }, false], ['wait_by checksWait array', { ...JOB, checksWait: [] }, false],
+    ['wait_by unreadable since', wait({ since: 'soon' }), true],
+    ['undefined', undefined, false], ['array', [], false], ['string', 'x', false],
+  ]) assert.equal(waitingOnChecks(job), want, probe);
+});
+
+test('mergeLockHeld: held only for a live, recent, readable lock (#211)', () => {
+  const L = (pid, at) => JSON.stringify({ pid, at });
+  const yes = () => true;
+  // The run's own liveness test, as factory/bin/job.mjs writes it.
+  const alive = (pid) => { if (pid === process.pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  assert.equal(MERGE_LOCK_MAX_MS, 3600000);
+  for (const [text, now, check, want] of [
+    [L(123, iso(NOW)), NOW, yes, true], [L(123, iso(NOW)), NOW, () => false, false], [L(123, iso(NOW)), NOW, () => { throw new Error('x'); }, false],
+    [L(123, iso(NOW)), NOW, undefined, false], [L(123, iso(NOW - 3599999)), NOW, yes, true], [L(123, iso(NOW - 3600000)), NOW, yes, false],
+    [L(123, iso(NOW + 1)), NOW, yes, false], ...[0, -1, 1.5, '123'].map((pid) => [L(pid, iso(NOW)), NOW, yes, false]),
+    [L(123, 'soon'), NOW, yes, false], [L(123, NOW), NOW, yes, false], [L(123, iso(NOW)), 'x', yes, false],
+    ...['not json', '', 'null', '[]', '7', null, undefined].map((t) => [t, NOW, yes, false]),
+    [L(2 ** 53, iso(NOW)), NOW, alive, false], [String.fromCharCode(0xfeff) + L(123, iso(NOW)), NOW, yes, false],
+  ]) assert.equal(mergeLockHeld(text, now, check), want, JSON.stringify([text, now]));
 });
 
 test('jobRules: the Boundary probes rows S5 and S6, and combineRuleSets: S8 (#32)', () => {
@@ -4424,6 +4626,8 @@ const REQUIRED_ANCHORS = [
   'roundsUsed',
   'maxBaseRounds',
   'decideHostMerge',
+  'hostWaitMinutes',
+  'waitingOnChecks',
   'jobRules',
   'combineRuleSets',
   'decideGateBase',
@@ -4518,6 +4722,7 @@ const REQUIRED_TRACE_ANCHORS = [
   'doMerge',
   'openPr',
   'commands.verdict',
+  'commands.merge',
   'commands.queue',
   'commands.split',
   'commands.gate',
