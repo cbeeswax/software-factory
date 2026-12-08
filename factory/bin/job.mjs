@@ -1362,8 +1362,10 @@ function waitHost(job, h) {
 function enterChecksWait(job, by, h) {
   const first = !waitingOnChecks(job);
   const checks = h.blockers.join(', ');
-  if (first) transition(job, 'approve', "approved; waiting for the host's checks");
-  if (first) job.checksWait = { by, since: new Date().toISOString() };
+  if (first) {
+    transition(job, 'approve', "approved; waiting for the host's checks");
+    job.checksWait = { by, since: new Date().toISOString() };
+  }
   Object.assign(job, { waitingFor: 'checks', blockedReason: null });
   job.hostCheck = { at: new Date().toISOString(), when: 'merge', next: 'pending', rule: h.rule, reason: h.reason, nextStep: h.nextStep.replace('<id>', job.id), blockers: h.blockers, note: null };
   if (first) comment(job, `the merge is approved (by ${by === 'human' ? 'a human' : 'the factory'}); waiting for the host's checks (${checks}), up to ${cfg.hostWaitMinutes} minutes.`);

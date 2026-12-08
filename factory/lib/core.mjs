@@ -815,7 +815,7 @@ function blockedByHost(view, pinned, facts, cfg) {
   const stop = (rule, reason, names = blockers) => ({ next: 'wait', rule, reason, nextStep: HOST_NEXT_STEP[rule], blockers: names });
   const blocked = stop('host-blocked', `The host blocks the merge: ${blockers.join(', ')}.`);
   const rollup = view.statusCheckRollup ?? [];
-  const states = Array.isArray(rollup) ? rollup.map(checkState) : ['red'];
+  const states = Array.isArray(rollup) ? Array.from(rollup, checkState) : ['red'];
   const ms = waitMs(cfg);
   if (ms === null || states.includes('red') || ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(hostEnum(view.reviewDecision))) return blocked;
   const f = isPlain(facts) ? facts : {};

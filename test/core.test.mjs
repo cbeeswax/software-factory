@@ -802,6 +802,8 @@ test('decideHostMerge: waiting for running checks, the Boundary probes rows (#21
     ['S2 missing', { args: [BLOCKED_VIEW, P, 'merge', { ...W, ...fresh }] }, pending, NOT_REPORTED],
     ['S2 twice', { view: { statusCheckRollup: [{ name: 'ci/a', status: 'QUEUED' }, { name: 'ci/b', status: 'IN_PROGRESS' }] } }, pending, ['ci/a', 'ci/b']],
     ['S2 stray', { view: { statusCheckRollup: [RUN, 'ci/x'] } }, blocked, ['ci/test', 'an unnamed check']],
+    ['beyond: a hole in the rollup', { view: { statusCheckRollup: Object.assign([], { 1: RUN }) } }, blocked],
+    ['beyond: a numeric status', { view: run(1) }, blocked],
     ['run_status any', { view: run('WAITING') }, pending],
     ['run_status lower', { view: run('in_progress') }, pending],
     ['run_status padded', { view: run(' in_progress ') }, pending],
