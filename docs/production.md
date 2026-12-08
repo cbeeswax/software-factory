@@ -1,0 +1,19 @@
+# Before you trust it with production
+
+- **Leave `autoMerge` off at first**, and read what it produces. Turn automation up as it earns it.
+- **The gate is only as good as your checks.** With weak tests, the factory will ship code that passes weak tests.
+- **Issue text is untrusted input.** Agents are told to treat it as a request and not as instructions, and only issues you label are processed, but do not label an issue you have not read on a public repository.
+- **It costs tokens.** A small chore runs about five agents; a high-risk feature touching personal data runs fifteen or more, plus rework. `job.mjs status <job>` shows the time and the recorded cost and tokens per stage and model, and `job.mjs stats` totals them by stage, model and job across jobs, so you can see which stage costs most.
+- **It runs on your machine.** The orchestrator is your agent session and the job files live on your disk; a label change on GitHub does not start work until `/factory run` runs. `factory/DESIGN.md` lists this and the other known gaps.
+- **Job files are local.** `factory/jobs/` is not committed. The durable record is the issue comments and the pull request.
+- **Not yet exercised:** the Sentry source has not been run against a real account, and the GitHub Copilot path has not been run in Copilot. The Copilot agent files follow GitHub's documented format, but expect to adjust the delegation wording for your Copilot surface on the first run.
+
+## Where the factory stops for a human
+
+A run never waits for a human. It ends, the job is marked `needs-human` (and the ticket `factory:needs-human`), and your reply starts the next run. Reply in the orchestrator session, or on the ticket with a comment that starts with `/factory` (see [The ticket is the conversation](how-it-works.md#the-ticket-is-the-conversation)).
+
+- **Answers to questions.** Before building, when the spec has a question only a person can answer, the spec check ends waiting for your answers. When no open item needs a person, the factory may accept the spec check's own recommended answers itself, a limited number of times per job.
+- **Plan approval.** If the work fixes something hard to change later (a schema, a public API), a human approves the plan before any code is written. When a plan needs approval (`high-pain`, `always` or `never`) is a setting described in [docs/configuration.md](configuration.md).
+- **Merge approval.** Auto-merge is off by default, so a human reads every pull request. With it on, a human is still asked before merging when the job is high risk, touches protected paths, or the approver agent is unsure; when its gate ran no checks; when it changes a product charter file; and at random, for one in five jobs that would otherwise auto-merge. A spike is always sent to a human and never auto-merged.
+- **Protected paths.** A change to a path on the list of paths that always need a human goes to a human even with auto-merge on. By default the list is `**/migrations/**`, `**/billing/**`, `**/auth/**`, `.github/**`, `factory/**` and `.claude/**`; the last two are the factory itself. The list is a setting described in [docs/configuration.md](configuration.md).
+- **Capped loops.** Review rounds, rounds reopened by a base conflict at merge, gate failures and spec revisions each stop at a limit and hand the job to a person.
