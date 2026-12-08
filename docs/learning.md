@@ -2,6 +2,8 @@
 
 The factory keeps a record of its own mistakes and feeds them back into later jobs.
 
+Separately, `job.sloppyWork` counts each time a code check caught an agent handing on sloppy work (a repeated spec check, a build note citing a file that is not committed); `job.mjs stats` reports it per stage. It does not decide whether a job goes to retro.
+
 1. **Every failure is recorded as it happens.** A failed gate, a failed review, a gap the spec check found, a correction or answer from a human: the job script writes each one into the job's record. No agent has to remember to report it.
 2. **A job that made mistakes is not finished until it has been learned from.** After it merges or is rejected, the retro agent reads what went wrong, finds the cause, and decides for each mistake whether it is a one-off, something new worth remembering, or something the factory already knew and did anyway.
 3. **Lessons are stored in the repository.** `factory/memory/lessons.json` holds them, each tagged with the agents it is for and the kinds of job and areas of code it applies to. `factory/LESSONS.md` is the readable view. Commit both and the whole team's factory shares one memory.
