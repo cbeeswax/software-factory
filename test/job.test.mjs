@@ -1,16 +1,29 @@
 // End-to-end tests of the job lifecycle against a real throwaway git repository, with GitHub off.
-import test from 'node:test';
+// The tests run in SHARDS processes so they finish in parallel: this file is shard 0, and test/job-shard-<k>.test.mjs
+// imports it as shard k, so each process declares every SHARDS-th test. Running this file alone runs only shard 0, a
+// quarter of the job tests; to run them all, name this file and every test/job-shard-*.test.mjs file.
+import nodeTest, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   BRIEF_ROLES,
   renderBriefs,
 } from '../factory/lib/core.mjs';
 import { readCommitted, staleProblems } from '../bench/bench.mjs';
+
+const SHARDS = 4;
+const rawShard = new URL(import.meta.url).searchParams.get('shard');
+if (rawShard !== null && !(/^[0-9]+$/.test(rawShard) && Number(rawShard) < SHARDS)) {
+  throw new Error(`test/job.test.mjs: shard must be a whole number from 0 to ${SHARDS - 1}, got "${rawShard}".`);
+}
+const shard = Number(rawShard ?? 0);
+let declared = 0;
+// The i-th test in source order, counting from 0, is declared only in shard i % SHARDS.
+const test = (...args) => (declared++ % SHARDS === shard ? nodeTest(...args) : undefined);
 
 const JOB = resolve(dirname(fileURLToPath(import.meta.url)), '../factory/bin/job.mjs');
 
@@ -21,27 +34,48 @@ const CRITERIA = '\n## Acceptance criteria\n- [ ] AC1: the file exists.\n';
 const BUILD_NOTE = '# Build, round 1\n\n## Acceptance criteria\n- AC1: met. Verified by hand: the test reads the committed file back.\n';
 const review = (verdict, detail) => `# Review, round 1: ${verdict.toUpperCase()}\n\n${detail}\n\n## What I checked\nThe diff.\n`;
 
+// One template repository per config, built the first time a process asks for it and removed when the process ends.
+// Each test gets its own copy, so no test ever runs in a template or sees another test's repository.
+const templates = new Map();
+after(() => { for (const dir of templates.values()) rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
+
+function buildTemplate(config) {
+  const root = mkdtempSync(join(tmpdir(), 'factory-test-template-'));
+  try {
+    const g = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+    g('init', '-q', '-b', 'main');
+    g('config', 'user.email', 'factory@example.invalid');
+    g('config', 'user.name', 'Factory Test');
+    g('config', 'commit.gpgsign', 'false');
+    g('config', 'core.autocrlf', 'false');
+    writeFileSync(join(root, 'README.md'), '# demo\n');
+    writeFileSync(join(root, '.gitignore'), 'factory/jobs/\n.factory/\n');
+    mkdirSync(join(root, 'factory'), { recursive: true });
+    writeFileSync(join(root, 'factory', 'factory.config.json'), JSON.stringify({
+      checks: [{ name: 'check', cmd: 'node check.js' }],
+      approval: { auditRate: 0, autoMerge: true },
+      memory: { sampleCleanJobs: 0 },
+      ...config,
+    }));
+    writeFileSync(join(root, 'check.js'), 'process.exit(require("fs").existsSync("BROKEN") ? 1 : 0);\n');
+    g('add', '-A');
+    g('commit', '-q', '-m', 'init');
+    return root;
+  } catch (err) {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    throw err;
+  }
+}
+
 function makeRepo(config = {}) {
+  const key = JSON.stringify(config);
+  if (!templates.has(key)) templates.set(key, buildTemplate(config));
   const root = mkdtempSync(join(tmpdir(), 'factory-test-'));
+  cpSync(templates.get(key), root, { recursive: true });
   const env = { FACTORY_NO_GH: '1' };
   const g = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
-  g('init', '-q', '-b', 'main');
-  g('config', 'user.email', 'factory@example.invalid');
-  g('config', 'user.name', 'Factory Test');
-  g('config', 'commit.gpgsign', 'false');
-  g('config', 'core.autocrlf', 'false');
-  writeFileSync(join(root, 'README.md'), '# demo\n');
-  writeFileSync(join(root, '.gitignore'), 'factory/jobs/\n.factory/\n');
-  mkdirSync(join(root, 'factory'), { recursive: true });
-  writeFileSync(join(root, 'factory', 'factory.config.json'), JSON.stringify({
-    checks: [{ name: 'check', cmd: 'node check.js' }],
-    approval: { auditRate: 0, autoMerge: true },
-    memory: { sampleCleanJobs: 0 },
-    ...config,
-  }));
-  writeFileSync(join(root, 'check.js'), 'process.exit(require("fs").existsSync("BROKEN") ? 1 : 0);\n');
-  g('add', '-A');
-  g('commit', '-q', '-m', 'init');
+  // The copied index holds the template's file times and inodes; refresh it so git does not see every file as changed.
+  g('update-index', '-q', '--refresh');
   const job = (...args) => {
     const r = spawnSync(process.execPath, [JOB, ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, FACTORY_ROOT: root, ...env } });
     return { code: r.status, out: `${r.stdout}${r.stderr}` };
@@ -59,6 +93,39 @@ function makeRepo(config = {}) {
   };
   return { root, env, g, job, state, jobFile, commit, cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 5 }) };
 }
+
+if (shard === 0) nodeTest('test harness: the job test shards are complete and each repository is a fresh copy', () => {
+  const dir = dirname(fileURLToPath(import.meta.url));
+  const expected = Array.from({ length: SHARDS - 1 }, (_, i) => `job-shard-${i + 1}.test.mjs`);
+  const found = readdirSync(dir).filter((name) => name.startsWith('job-shard-'));
+  const missing = expected.filter((name) => !found.includes(name));
+  const extra = found.filter((name) => !expected.includes(name));
+  assert.deepEqual({ missing, extra }, { missing: [], extra: [] }, `shard files missing: ${missing.join(', ') || 'none'}; extra: ${extra.join(', ') || 'none'}`);
+  expected.forEach((name, i) => assert.ok(readFileSync(join(dir, name), 'utf8').includes(`import('./job.test.mjs?shard=${i + 1}')`), `${name} imports its own shard`));
+  const href = pathToFileURL(fileURLToPath(new URL('job.test.mjs', import.meta.url))).href;
+  for (const raw of ['4', '']) {
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(`${href}?shard=${raw}`)});`], { encoding: 'utf8' });
+    assert.notEqual(child.status, 0, `shard "${raw}" must not load`);
+    assert.ok(child.stderr.includes(`test/job.test.mjs: shard must be a whole number from 0 to ${SHARDS - 1}, got "${raw}".`), child.stderr);
+  }
+  const r1 = makeRepo();
+  let r2;
+  try {
+    r2 = makeRepo();
+    assert.notEqual(r1.root, r2.root);
+    for (const template of templates.values()) {
+      assert.ok(!r1.root.startsWith(template) && !r2.root.startsWith(template), 'a repository is never inside its template');
+    }
+    assert.equal(r2.g('status', '--porcelain'), '', 'a fresh copy has a clean status');
+    const start = r2.g('rev-parse', 'main').trim();
+    r1.g('commit', '--allow-empty', '-q', '-m', 'x');
+    assert.notEqual(r1.g('rev-parse', 'main').trim(), start);
+    assert.equal(r2.g('rev-parse', 'main').trim(), start, "a commit in one repository leaves the other's main where it was");
+  } finally {
+    r1.cleanup();
+    r2?.cleanup();
+  }
+});
 
 function toBuild(r, title, intake = ['--risk', 'low', '--surfaces', 'logic'], type = 'chore') {
   assert.equal(r.job('create', ...(typeof title === 'number' ? [String(title)] : ['--title', title]), '--no-setup').code, 0);
