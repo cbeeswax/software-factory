@@ -53,6 +53,7 @@ import {
   decideGateFailure,
   decideHeadPin,
   decideHostMerge,
+  decideLoopStall,
   decidePanel,
   decideReplacement,
   decideReroute,
@@ -106,11 +107,13 @@ import {
   renderEvidence,
   renderFindings,
   renderLessons,
+  renderLoopStall,
   renderReroute,
   renderResolvedConflicts,
   renderStall,
   resolveHeadline,
   resolveImportList,
+  reviewFindings,
   reviewRange,
   roundReviewers,
   roundsUsed,
@@ -350,18 +353,21 @@ test('plan review is required for high pain or high risk', () => {
   assert.equal(needsPlanReview({ risk: 'high', pain: 'high' }, mergeConfig(cfg, { planReview: 'never' })), false);
 });
 
+// An afterGrill or afterReviews result without the stall brake's record, for assertions about where the job goes.
+const withoutRecord = ({ record, ...rest }) => rest;
+
 test('afterGrill: clear, revise, ask, and the limit on automatic revisions', () => {
   const job = { risk: 'low', pain: 'low', specRound: 1 };
   assert.deepEqual(afterGrill(job, 'clear', cfg), { stage: 'build' });
   assert.deepEqual(afterGrill({ ...job, pain: 'high' }, 'clear', cfg), { stage: 'needs-human', waitingFor: 'plan' });
   assert.deepEqual(afterGrill({ ...job, pain: 'high', planApproved: true }, 'clear', cfg), { stage: 'build' });
-  assert.deepEqual(afterGrill(job, 'revise', cfg), { stage: 'spec', specRound: 2 });
+  assert.deepEqual(withoutRecord(afterGrill(job, 'revise', cfg)), { stage: 'spec', specRound: 2 });
   assert.equal(afterGrill({ ...job, specRound: 2 }, 'revise', cfg).exhausted, true);
-  assert.deepEqual(afterGrill(job, 'ask', cfg), { stage: 'needs-human', waitingFor: 'answers' });
+  assert.deepEqual(withoutRecord(afterGrill(job, 'ask', cfg)), { stage: 'needs-human', waitingFor: 'answers' });
 });
 
 // Shaped like the real spec check files: a bare "None." for questions, gaps citing paths (job 7's grill-2.md), and the template's question.
-const GAPS = '## Gaps the spec writer should close\n- **Gap:** one.\n  **Answer:** do A.\n  **Evidence:** `factory/lib/core.mjs` line 3.\n  **Needs a human:** no\n- **Gap:** docs.\n  **Answer:** update ``./README.md`` and `factory/DESIGN.md`.\n  **Evidence:** conventional default.\n  **Needs a human:** no\n';
+const GAPS = '## Gaps the spec writer should close\n- **Gap:** one.\n  **Answer:** do A.\n  **Evidence:** `factory/lib/core.mjs` line 3.\n  **Repeats:** no\n  **Needs a human:** no\n- **Gap:** docs.\n  **Answer:** update ``./README.md`` and `factory/DESIGN.md`.\n  **Evidence:** conventional default.\n  **Repeats:** no\n  **Needs a human:** no\n';
 const JOB7 = `# Spec check, round 2: REVISE\n\n## Verdict\nGaps.\n\n## Questions for a human\nNone.\n\n${GAPS}\n## Claims checked\n- The format line \`**Needs a human:** no\` is quoted in a code span.\n`;
 const QUESTION = '## Questions for a human\n1. **Which one?**\n   - Why it matters: cost.\n   - Options: A edit factory/lib/core.mjs / B leave it\n   - Recommended: A\n   - Needs a human: yes, scope\n';
 const gapItem = (body) => parseGrill(`## Gaps the spec writer should close\n- **Gap:** g.\n${body}`).items[0];
@@ -376,8 +382,8 @@ test('parseGrill never throws and handles a BOM and CRLF', () => {
 test('parseGrill reads items, recommendations, markers and paths from the real file shapes', () => {
   assert.deepEqual(parseGrill(JOB7), {
     items: [
-      { section: 'gap', n: 1, recommendation: 'do A.', needsHuman: false, reason: '', paths: [], text: 'do a.', absolute: false },
-      { section: 'gap', n: 2, recommendation: 'update ``./README.md`` and `factory/DESIGN.md`.', needsHuman: false, reason: '', paths: ['README.md', 'factory/DESIGN.md'], text: 'update ./readme.md and factory/design.md.', absolute: false },
+      { section: 'gap', n: 1, recommendation: 'do A.', needsHuman: false, reason: '', repeats: false, paths: [], text: 'do a.', absolute: false },
+      { section: 'gap', n: 2, recommendation: 'update ``./README.md`` and `factory/DESIGN.md`.', needsHuman: false, reason: '', repeats: false, paths: ['README.md', 'factory/DESIGN.md'], text: 'update ./readme.md and factory/design.md.', absolute: false },
     ],
     stray: 0,
     unclaimed: 0,
@@ -385,7 +391,7 @@ test('parseGrill reads items, recommendations, markers and paths from the real f
     unread: [],
     unclosedFence: false,
   });
-  assert.deepEqual(parseGrill(QUESTION).items, [{ section: 'question', n: 1, recommendation: 'A', needsHuman: true, reason: 'scope', paths: ['factory/lib/core.mjs'], text: 'a\na edit factory/lib/core.mjs / b leave it', absolute: false }]);
+  assert.deepEqual(parseGrill(QUESTION).items, [{ section: 'question', n: 1, recommendation: 'A', needsHuman: true, reason: 'scope', repeats: null, paths: ['factory/lib/core.mjs'], text: 'a\na edit factory/lib/core.mjs / b leave it', absolute: false }]);
   assert.deepEqual(parseGrill(QUESTION.replace('factory/lib/core.mjs', '`factory/lib/core.mjs`')).items[0].paths, ['factory/lib/core.mjs'], 'backticks give the same path');
   assert.equal(gapItem('  **Answer (sensible default):** use 2.\n  **Needs a human:** no\n').recommendation, 'use 2.');
   assert.equal(gapItem('  **Answer** (x): use 3.\n  **Needs a human**: NO\n').needsHuman, false);
@@ -411,12 +417,12 @@ test('parseGrill: a fence inside an item continues it, and a marker inside a fen
 });
 
 test('parseGrill reports what it cannot attribute, so the decision can fail closed', () => {
-  const allNo = '## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n  **Needs a human:** no\n';
+  const allNo = '## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n  **Repeats:** no\n  **Needs a human:** no\n';
   const misnamed = parseGrill(`## Questions for a human (round 2)\n1. **Q?**\n   - Recommended: A\n   - Needs a human: yes, scope\n\n${allNo}`);
   assert.deepEqual([misnamed.items.length, misnamed.stray], [1, 1]);
   assert.deepEqual(parseGrill('## Questions for a human\n### Question 1\n- Recommended: A\n- Needs a human: yes, risk\n').items, [
-    { section: 'question', n: 1, recommendation: 'A', needsHuman: null, reason: '', paths: [], text: 'a', absolute: false },
-    { section: 'question', n: 2, recommendation: null, needsHuman: true, reason: 'risk', paths: [], text: '', absolute: false },
+    { section: 'question', n: 1, recommendation: 'A', needsHuman: null, reason: '', repeats: null, paths: [], text: 'a', absolute: false },
+    { section: 'question', n: 2, recommendation: null, needsHuman: true, reason: 'risk', repeats: null, paths: [], text: '', absolute: false },
   ]);
   const column0 = parseGrill('## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n**Needs a human:** yes, risk\n');
   assert.deepEqual([column0.items[0].needsHuman, column0.stray], [null, 1]);
@@ -425,7 +431,7 @@ test('parseGrill reports what it cannot attribute, so the decision can fail clos
 });
 
 test('parseGrill counts every line in the two sections that is not an item or a bare "None."', () => {
-  const allNo = '## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n  **Needs a human:** no\n';
+  const allNo = '## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n  **Repeats:** no\n  **Needs a human:** no\n';
   const unclaimed = (extra) => parseGrill(`${allNo}${extra}`).unclaimed;
   assert.equal(unclaimed('\nQuestion 2: should we delete all data? Recommended: yes.\n'), 1, 'a paragraph');
   assert.equal(unclaimed('\n### Q2 delete all data?\nRecommended: yes\n'), 2, 'a heading block without a marker');
@@ -456,34 +462,34 @@ test('afterGrill accepts the recommendations itself only when nothing needs a hu
   const job = { risk: 'low', pain: 'low', specRound: 2, history: [] };
   const clean = parseGrill(JOB7.replace('`factory/DESIGN.md`', '`docs/DESIGN.md`'));
   const auto = { stage: 'spec', specRound: 3, autoAnswered: true };
-  assert.deepEqual(afterGrill(job, 'revise', cfg, clean), auto);
-  assert.deepEqual(afterGrill({ ...job, specRound: 1 }, 'ask', cfg, clean), { ...auto, specRound: 2 });
-  assert.deepEqual(afterGrill({ ...job, specRound: 1 }, 'revise', cfg, clean), { stage: 'spec', specRound: 2 }, 'rounds left: grill ignored');
+  assert.deepEqual(withoutRecord(afterGrill(job, 'revise', cfg, clean)), auto);
+  assert.deepEqual(withoutRecord(afterGrill({ ...job, specRound: 1 }, 'ask', cfg, clean)), { ...auto, specRound: 2 });
+  assert.deepEqual(withoutRecord(afterGrill({ ...job, specRound: 1 }, 'revise', cfg, clean)), { stage: 'spec', specRound: 2 }, 'rounds left: grill ignored');
   assert.deepEqual(afterGrill(job, 'clear', cfg, clean), { stage: 'build' });
-  assert.deepEqual(afterGrill(job, 'revise', cfg, null), { stage: 'needs-human', waitingFor: 'answers', exhausted: true });
+  assert.deepEqual(withoutRecord(afterGrill(job, 'revise', cfg, null)), { stage: 'needs-human', waitingFor: 'answers', exhausted: true });
   const held = (j, result, grill, c = cfg) => afterGrill(j, result, c, grill).held;
   const prior = (k) => ({ ...job, history: Array.from({ length: k }, () => ({ stage: 'spec', note: AUTO_ANSWER_NOTE })) });
-  assert.deepEqual(afterGrill(prior(2), 'revise', cfg, clean), { stage: 'needs-human', waitingFor: 'answers', exhausted: true, held: ['the factory has already accepted recommendations 2 time(s) on this job (maxAutoAnswers is 2)'] });
-  assert.deepEqual(afterGrill(prior(1), 'revise', cfg, clean), auto);
+  assert.deepEqual(withoutRecord(afterGrill(prior(2), 'revise', cfg, clean)), { stage: 'needs-human', waitingFor: 'answers', exhausted: true, held: ['the factory has already accepted recommendations 2 time(s) on this job (maxAutoAnswers is 2)'] });
+  assert.deepEqual(withoutRecord(afterGrill(prior(1), 'revise', cfg, clean)), auto);
   assert.deepEqual(held(prior(1), 'ask', clean, mergeConfig(cfg, { maxAutoAnswers: 1 })), ['the factory has already accepted recommendations 1 time(s) on this job (maxAutoAnswers is 1)']);
   assert.deepEqual(held(job, 'ask', clean, mergeConfig(cfg, { maxAutoAnswers: 0 })), ['automatic answers are off (maxAutoAnswers is 0)']);
   const bare = { maxSpecRounds: 2 };
   assert.deepEqual(held(job, 'revise', clean, bare), ['automatic answers are off (maxAutoAnswers is 0)'], 'a cfg without maxAutoAnswers or approval never throws');
-  assert.deepEqual(afterGrill(job, 'revise', { ...bare, maxAutoAnswers: 1 }, parseGrill(JOB7)), auto, 'no approval globs, no protected paths');
+  assert.deepEqual(withoutRecord(afterGrill(job, 'revise', { ...bare, maxAutoAnswers: 1 }, parseGrill(JOB7))), auto, 'no approval globs, no protected paths');
   assert.deepEqual(held(job, 'revise', parseGrill(JOB7)), ['gap 2 names a protected path: factory/', 'gap 2 names a protected path: factory/DESIGN.md']);
   const noSections = ['the spec check file has no "## Questions for a human" section', 'the spec check file has no "## Gaps the spec writer should close" section'];
   assert.deepEqual(held(job, 'revise', parseGrill('# nothing\n')), ['the spec check file has no questions or gaps the factory can read', ...noSections, 'the spec check file has content the factory does not read under "# nothing"']);
   assert.deepEqual(held(job, 'revise', { items: [] }), ['the spec check file has no questions or gaps the factory can read', ...noSections], 'a grill without section counts fails closed');
-  const allNoGap = '## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n  **Needs a human:** no\n';
+  const allNoGap = '## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n  **Repeats:** no\n  **Needs a human:** no\n';
   const grillFile = (gaps, questions = 'None.\n') => `# Spec check, round 2: ASK\n\n## Verdict\nv.\n\n## Questions for a human\n${questions}\n${gaps}\n## Claims checked\nc.\n`;
-  assert.deepEqual(afterGrill(job, 'ask', cfg, parseGrill(grillFile(allNoGap))), auto, 'the same file without the extra lines is answered');
+  assert.deepEqual(withoutRecord(afterGrill(job, 'ask', cfg, parseGrill(grillFile(allNoGap)))), auto, 'the same file without the extra lines is answered');
   const unclaimed = (n) => [`the spec check file has ${n} line(s) in its questions or gaps that are not part of an item or a bare "None."`];
   assert.deepEqual(held(job, 'ask', parseGrill(JOB7.replace('None.', 'None. Should we delete all data? Recommended: yes.').replace('`factory/DESIGN.md`', '`docs/DESIGN.md`'))), unclaimed(1), 'prose after None');
   assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`${allNoGap}\nQuestion 2: should we delete all data? Recommended: yes.\n`))), unclaimed(1), 'a paragraph');
   assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`${allNoGap}\n### Q2 delete all data?\nRecommended: yes\n`))), ['the spec check file has content the factory does not read under "### Q2 delete all data?"', ...unclaimed(2)], 'a heading block');
   assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`${allNoGap}\n| delete? | yes |\n`))), unclaimed(1), 'a table row');
   assert.deepEqual(held(job, 'revise', { ...clean, stray: 2, unclosedFence: true }), ['the spec check file has 2 "Needs a human:" marker(s) outside the questions and gaps it can read', 'the spec check file has a code fence that never closes']);
-  assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:**\n- **Gap:** h\n  **Answer:** x\n  **Needs a human:** yes\n`, QUESTION.replace('## Questions for a human\n', '')))), [
+  assert.deepEqual(held(job, 'ask', parseGrill(grillFile(`## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:**\n  **Repeats:** no\n- **Gap:** h\n  **Answer:** x\n  **Repeats:** no\n  **Needs a human:** yes\n`, QUESTION.replace('## Questions for a human\n', '').replace('   - Needs', '   - Repeats: no\n   - Needs')))), [
     'question 1 names a protected path: factory/',
     'question 1 needs a human: scope',
     'question 1 names a protected path: factory/lib/core.mjs',
@@ -491,7 +497,7 @@ test('afterGrill accepts the recommendations itself only when nothing needs a hu
     'gap 1 has no readable "Needs a human:" marker',
     'gap 2 needs a human: no reason given',
   ]);
-  assert.deepEqual(held(job, 'revise', { ...clean, items: [{ section: 'gap', n: 1, recommendation: 'touch .github', needsHuman: false, paths: ['.github'] }] }), ['gap 1 names a protected path: .github'], 'a directory counts as protected');
+  assert.deepEqual(held(job, 'revise', { ...clean, items: [{ section: 'gap', n: 1, recommendation: 'touch .github', needsHuman: false, repeats: false, paths: ['.github'] }] }), ['gap 1 names a protected path: .github'], 'a directory counts as protected');
 });
 
 test('afterGrill holds when a section is missing or repeated, or content sits under a heading it does not read', () => {
@@ -585,13 +591,13 @@ test('roundsUsed: which rounds count against maxRounds and which against maxBase
 
 test('afterReviews: base-conflict rounds do not use up review rounds, and an unreadable count or cap goes to a human', () => {
   const failing = (job, c = cfg) => afterReviews({ reviewers: [{ name: 'code' }], verdicts: { [job.round]: { code: { verdict: 'fail' } } }, ...job }, c);
-  assert.deepEqual(failing({ round: 4, baseRounds: 2 }), { done: true, stage: 'build', failed: ['code'], round: 5 });
-  assert.deepEqual(failing({ round: 5, baseRounds: 2 }), { done: true, stage: 'needs-human', failed: ['code'], reason: 'Still failing review after 3 review rounds (round 5): code' });
+  assert.deepEqual(withoutRecord(failing({ round: 4, baseRounds: 2 })), { done: true, stage: 'build', failed: ['code'], round: 5 });
+  assert.deepEqual(withoutRecord(failing({ round: 5, baseRounds: 2 })), { done: true, stage: 'needs-human', failed: ['code'], reason: 'Still failing review after 3 review rounds (round 5): code' });
   assert.equal(failing({ round: 3, baseRounds: 0 }).reason, 'Still failing review after 3 review rounds (round 3): code');
   const unreadable = (round) => `Still failing review at round ${round}, and the review round cap (maxRounds) or the job's count of base-conflict rounds cannot be read: code`;
   const noCap = { ...cfg };
   delete noCap.maxRounds;
-  assert.deepEqual(failing({ round: 1 }, noCap), { done: true, stage: 'needs-human', failed: ['code'], reason: unreadable(1) });
+  assert.deepEqual(withoutRecord(failing({ round: 1 }, noCap)), { done: true, stage: 'needs-human', failed: ['code'], reason: unreadable(1) });
   assert.equal(failing({ round: 3, baseRounds: 3 }).reason, unreadable(3));
   assert.equal(failing({ round: 3, baseRounds: null }).reason, unreadable(3));
   assert.equal(failing({ round: 3, baseRounds: 1 }, { ...cfg, maxRounds: '3' }).reason, unreadable(3));
@@ -4147,16 +4153,16 @@ const REVIEW = '# Code review, round 1: PASS\n\n## What I checked\n- the diff an
 test('review: the heading, the recorded verdict and "What I checked" must agree', () => {
   assert.deepEqual(checkReview(REVIEW, 'pass'), []);
   assert.deepEqual(checkReview(`﻿${REVIEW.replace('PASS', '**PASS** ').replace(/\n/g, '\r\n')}`, 'pass'), []);
-  assert.deepEqual(checkReview(REVIEW.replace('PASS', 'FAIL'), 'fail'), []);
+  assert.deepEqual(checkReview(REVIEW.replace('PASS', 'FAIL').replace('## What I checked', '## Findings\n### [major] x\n- **Repeats:** no\n## What I checked'), 'fail'), []);
   assert.deepEqual(checkReview(REVIEW.replace(': PASS', ''), 'pass').map((p) => p.rule), ['heading-without-verdict']);
   assert.deepEqual(checkReview(REVIEW.replace('PASS', 'BYPASS'), 'pass').map((p) => p.rule), ['heading-without-verdict']);
   const contra = checkReview(REVIEW, 'fail');
-  assert.deepEqual(contra.map((p) => p.rule), ['verdict-contradicts-heading']);
+  assert.deepEqual(contra.map((p) => p.rule), ['verdict-contradicts-heading', 'fail-without-findings']);
   assert.match(contra[0].message, /PASS.*fail/);
   assert.deepEqual(checkReview(REVIEW.replace('- the diff and the tests\n', ''), 'pass').map((p) => p.rule), ['nothing-checked']);
   assert.deepEqual(checkReview(`${F3}\n# Example: FAIL\n## What I checked\nx\n${F3}\n${REVIEW.replace('## What I checked', '## Notes')}`, 'pass').map((p) => p.rule), ['nothing-checked']);
-  assert.deepEqual(checkReview('no heading\n', 'fail').map((p) => p.rule), ['heading-without-verdict', 'nothing-checked']);
-  assert.deepEqual(checkReview('# Review: PASS\n', 'fail').map((p) => p.rule), ['verdict-contradicts-heading', 'nothing-checked']);
+  assert.deepEqual(checkReview('no heading\n', 'fail').map((p) => p.rule), ['heading-without-verdict', 'nothing-checked', 'fail-without-findings']);
+  assert.deepEqual(checkReview('# Review: PASS\n', 'fail').map((p) => p.rule), ['verdict-contradicts-heading', 'nothing-checked', 'fail-without-findings']);
 });
 
 test('approval: a gate that ran no checks, or no gate at all, never auto-merges', () => {
@@ -4787,6 +4793,9 @@ function listProblems(list, required) {
   return { missing, duplicates };
 }
 const REQUIRED_ANCHORS = [
+  'decideLoopStall',
+  'reviewFindings',
+  'repeatsValue',
   'afterGrill',
   'autoAnswerHeld',
   'parseGrill',
@@ -5207,7 +5216,7 @@ test('afterGrill sends a clear with probe problems back to spec, then to a human
     ['maxrounds unset', { ...j, specRound: 1 }, 'clear', max(undefined), one, human(['m1'])],
     ['R1 edge', { ...j, specRound: 1 }, 'clear', max(2), one, again],
     ['R1 past', { ...j, specRound: 2 }, 'clear', max(2), [...one, { rule: 'probes-twice', message: 'm2' }], human(['m1', 'm2'])],
-  ]) assert.deepEqual(afterGrill(job, result, c, null, probes), want, label);
+  ]) assert.deepEqual(withoutRecord(afterGrill(job, result, c, null, probes)), want, label);
 });
 
 test('parseGrill reads only a table under the first Probes beyond the spec heading', () => {
@@ -5225,7 +5234,7 @@ test('parseGrill reads only a table under the first Probes beyond the spec headi
 test('parseGrill skips only a closing RESULT line that is the last non-blank line (#86)', () => {
   // Labels name the rows of job 86's Boundary probes table, or the criterion.
   const F = ['# Spec check, round 2: REVISE', '', '## Verdict', 'One gap.', '', '## Questions for a human', 'None.', '',
-    '## Gaps the spec writer should close', '- **Gap:** g.', '  **Answer:** a.', '  **Needs a human:** no', '',
+    '## Gaps the spec writer should close', '- **Gap:** g.', '  **Answer:** a.', '  **Repeats:** no', '  **Needs a human:** no', '',
     '## Claims checked', 'c.', '', '## Probes beyond the spec', '', '| Probe | Input | Expected |', '|---|---|---|', '| x | y | hold |', ''].join('\n');
   const C = F.slice(0, F.indexOf('\n## Probes beyond the spec'));
   const G = F.slice(0, F.indexOf('\n## Claims checked'));
@@ -5234,7 +5243,7 @@ test('parseGrill skips only a closing RESULT line that is the last non-blank lin
   const message = (label) => `the spec check file has content the factory does not read ${label}`;
   const job = { risk: 'low', pain: 'low', specRound: 2, history: [] };
   const auto = { stage: 'spec', specRound: 3, autoAnswered: true };
-  const after = (text) => afterGrill(job, 'revise', DEFAULT_CONFIG, parseGrill(text));
+  const after = (text) => withoutRecord(afterGrill(job, 'revise', DEFAULT_CONFIG, parseGrill(text)));
   const unread = (text) => parseGrill(text).unread;
   const last = (line) => `${F}\n${line}\n`;
   const crlf = (text) => text.replace(/\n/g, '\r\n');
@@ -5287,7 +5296,7 @@ test('parseGrill skips only a closing RESULT line that is the last non-blank lin
 
   const job22 = ['# Spec check, round 2: REVISE', '', '## Verdict', 'All three gaps landed. One gap remains.', '', '## Questions for a human', 'None.', '',
     '## Gaps the spec writer should close', '- **Gap:** at `MAX_STEPS = 96` the timing tests have too little headroom.', '  **Answer:** set `MAX_STEPS = 64`.',
-    '  **Evidence:** scratchpad `p22s/g5.mjs`.', '  **Needs a human:** no', '', '## Claims checked', '- Step sizing landed as answered.', '',
+    '  **Evidence:** scratchpad `p22s/g5.mjs`.', '  **Repeats:** no', '  **Needs a human:** no', '', '## Claims checked', '- Step sizing landed as answered.', '',
     '## Probes beyond the spec', '| Probe | Input | Expected |', '|---|---|---|', '| one past the cap | pattern `(?:.*){21}y` | hold (pattern needs more than 64 steps) |', '',
     'RESULT: result=revise summary="one gap remains; lower MAX_STEPS to 64"', ''];
   for (const text of [job22.join('\n'), crlf(job22.join('\n'))]) {
@@ -5409,12 +5418,12 @@ test('parseBoundaryProbes: a count typed as text is a problem of its own (#51)',
 });
 
 // A grill file in the template's shape (job 51's grill rows), with one gap that `body` fills.
-const TEMPLATE = ({ title = '# Spec check, round 2: ASK', verdict = 'v.', questions = 'None.\n', body = '  **Answer:** edit `src/app.js`.\n  **Needs a human:** no\n', claims = 'c.\n' } = {}) =>
+const TEMPLATE = ({ title = '# Spec check, round 2: ASK', verdict = 'v.', questions = 'None.\n', body = '  **Answer:** edit `src/app.js`.\n  **Repeats:** no\n  **Needs a human:** no\n', claims = 'c.\n' } = {}) =>
   `${title}\n\n## Verdict\n${verdict}\n\n## Questions for a human\n${questions}\n## Gaps the spec writer should close\n- **Gap:** g.\n${body}\n## Claims checked\n${claims}`;
 const FILES51 = ['factory/lib/core.mjs', '.claude/agents/factory-grill.md', 'src/app.js', 'src/lib/app.mjs', 'README.md', '.github/CODEOWNERS'];
 const grillHeld = (text, files = FILES51, c = cfg) => afterGrill({ risk: 'low', pain: 'low', specRound: 1, history: [] }, 'ask', c, parseGrill(text), [], files).held ?? [];
-const answer = (a) => TEMPLATE({ body: `  **Answer:** ${a}\n  **Needs a human:** no\n` });
-const marker = (m) => TEMPLATE({ body: `  **Answer:** a.\n  **Needs a human:** ${m}\n` });
+const answer = (a) => TEMPLATE({ body: `  **Answer:** ${a}\n  **Repeats:** no\n  **Needs a human:** no\n` });
+const marker = (m) => TEMPLATE({ body: `  **Answer:** a.\n  **Repeats:** no\n  **Needs a human:** ${m}\n` });
 const unreadAt = (label) => `the spec check file has content the factory does not read ${label}`;
 const under = (line) => unreadAt(`under "${line}"`);
 const claim = (line, heading = 'Claims checked') => unreadAt(`under "## ${heading}": "${line}"`);
@@ -5427,14 +5436,14 @@ const TITLE = '# Spec check, round 2: ASK';
 // [label, grill text, the held reason it must give (or 'pass'), files, cfg]
 const GRILL_ROWS = [
   ['S1 missing', TEMPLATE({ body: '  **Answer:** a.\n' }), NO_MARKER],
-  ['S1 twice', TEMPLATE({ body: '  **Answer:** a.\n  **Needs a human:** no\n  **Needs a human:** no\n' }), 'pass'],
+  ['S1 twice', TEMPLATE({ body: '  **Answer:** a.\n  **Repeats:** no\n  **Needs a human:** no\n  **Repeats:** no\n  **Needs a human:** no\n' }), 'pass'],
   ['S1 stray', marker('no, but ask the owner'), NO_MARKER],
   ['marker any', marker('no'), 'pass'],
   ['marker full stop', marker('No.'), 'pass'],
   ['marker bold value', TEMPLATE({ body: '  **Answer:** a.\n  Needs a human: **no**\n' }), NO_MARKER],
   ['marker blank', marker(''), NO_MARKER],
   ['marker word', marker('nope'), NO_MARKER],
-  ['marker continued', TEMPLATE({ body: '  **Answer:** a.\n  **Needs a human:** no\n  but check with the owner\n' }), NO_MARKER],
+  ['marker continued', TEMPLATE({ body: '  **Answer:** a.\n  **Repeats:** no\n  **Needs a human:** no\n  but check with the owner\n' }), NO_MARKER],
   ['marker yes', marker('yes, scope'), 'gap 1 needs a human: scope'],
   ['marker invisible', marker('n\u200bo'), 'pass'],
   ['marker filler', marker('n\u3164o'), 'pass'],
@@ -5478,8 +5487,8 @@ const GRILL_ROWS = [
   ['claim full-width question', TEMPLATE({ claims: 'Is it done\uff1f\n' }), claim('Is it done?')],
   ['claim full-width colon', TEMPLATE({ claims: 'Recommended\uff1a drop it.\n' }), claim('Recommended: drop it.')],
   ['claim list item', TEMPLATE({ claims: '- **Claim:** checked. True.\n' }), 'pass'],
-  ['S5 missing', TEMPLATE({ body: '  **Needs a human:** no\n' }), 'gap 1 has no recommended answer'],
-  ['S5 twice', TEMPLATE({ body: '  **Answer:** edit `src/app.js`.\n  **Recommended:** `src/app.js`.\n  **Needs a human:** no\n' }), 'pass'],
+  ['S5 missing', TEMPLATE({ body: '  **Repeats:** no\n  **Needs a human:** no\n' }), 'gap 1 has no recommended answer'],
+  ['S5 twice', TEMPLATE({ body: '  **Answer:** edit `src/app.js`.\n  **Recommended:** `src/app.js`.\n  **Repeats:** no\n  **Needs a human:** no\n' }), 'pass'],
   ['S5 stray', answer('edit `factory/lib/core.mjs`.'), 'gap 1 names a protected path: factory/lib/core.mjs'],
   ['answer any', answer('edit `src/app.js`.'), 'pass'],
   ['answer bare name', answer('edit `core.mjs`.'), NAME('core.mjs')],
@@ -5507,14 +5516,14 @@ const GRILL_ROWS = [
   ['answer clean neighbour', answer('src/lib/app.mjs'), 'pass'],
   ['answer lookalike name', answer('src/mycore.mjs or src/core.mjs.bak'), 'pass'],
   ['answer lookalike dir', answer('src/oauth/x.js'), 'pass'],
-  ['answer option drive', TEMPLATE({ questions: '1. **Which?**\n   - Options: A edit C:\\x\\factory\\lib\\core.mjs / B no\n   - Recommended: B\n   - Needs a human: no\n' }), 'question 1 names an absolute path'],
+  ['answer option drive', TEMPLATE({ questions: '1. **Which?**\n   - Options: A edit C:\\x\\factory\\lib\\core.mjs / B no\n   - Recommended: B\n   - Repeats: no\n   - Needs a human: no\n' }), 'question 1 names an absolute path'],
   ['answer underscore bold path', answer('__factory/lib/core.mjs__'), DIR],
   ['answer underscore italic name', answer('_core.mjs_'), NAME('core.mjs')],
   ['answer underscore italic dir', answer('_factory/notes.md_'), DIR],
   ['answer code-split new file', answer('`factory`/`notes.md`'), DIR],
   ['answer bold-split new file', answer('**factory**/notes.md'), DIR],
   ['answer code-split no list', answer('`factory`/`lib`/`core.mjs`'), DIR, null],
-  ['answer gap options', TEMPLATE({ body: '  **Answer:** edit `src/app.js`.\n  **Options:** A `factory/lib/core.mjs` / B `src/app.js`\n  **Needs a human:** no\n' }), DIR],
+  ['answer gap options', TEMPLATE({ body: '  **Answer:** edit `src/app.js`.\n  **Options:** A `factory/lib/core.mjs` / B `src/app.js`\n  **Repeats:** no\n  **Needs a human:** no\n' }), DIR],
   ['answer underscore neighbour', answer('src/my_factory/x.js'), 'pass'],
   ['answer dunder file', answer('`__init__.py`'), 'pass'],
   ['answer underscore name', answer('`run_count.mjs`'), NAME('run_count.mjs'), [...FILES51, 'factory/run_count.mjs']],
@@ -5543,7 +5552,7 @@ const APPROVED = { ...PENDING, planApproved: true };
 const PROTECTED = answer('edit `factory/lib/core.mjs`.');
 const PROTECTED_HELD = [NAME('core.mjs'), DIR, 'gap 1 names a protected path: factory/lib/core.mjs'];
 const AUTO = { stage: 'spec', specRound: 2, autoAnswered: true };
-const grillOn = (job, text, files = FILES51, c = cfg) => afterGrill(job, 'ask', c, typeof text === 'string' ? parseGrill(text) : text, [], files);
+const grillOn = (job, text, files = FILES51, c = cfg) => withoutRecord(afterGrill(job, 'ask', c, typeof text === 'string' ? parseGrill(text) : text, [], files));
 const notes = (k) => Array.from({ length: k }, () => ({ stage: 'spec', note: AUTO_ANSWER_NOTE }));
 const CAP = 'the factory has already accepted recommendations 2 time(s) on this job (maxAutoAnswers is 2)';
 
@@ -5605,7 +5614,7 @@ test('afterGrill: every other hold is the same whether a plan review is ahead or
     ['unclaimed lines', TEMPLATE({ questions: 'None. Should we delete all data?\n' })],
     ['stray marker', { ...clean, stray: 1 }],
     ['unclosed fence', { ...clean, unclosedFence: true }],
-    ['no recommended answer', TEMPLATE({ body: '  **Needs a human:** no\n' })],
+    ['no recommended answer', TEMPLATE({ body: '  **Repeats:** no\n  **Needs a human:** no\n' })],
     ['no readable marker', TEMPLATE({ body: '  **Answer:** a.\n' })],
     ['needs a human', marker('yes, scope')],
   ];
@@ -5615,7 +5624,7 @@ test('afterGrill: every other hold is the same whether a plan review is ahead or
     assert.deepEqual([n, a], [p, p], label);
     assert.equal('waived' in p, false, label);
   }
-  const human = TEMPLATE({ body: '  **Answer:** edit `factory/lib/core.mjs`.\n  **Needs a human:** yes, scope\n' });
+  const human = TEMPLATE({ body: '  **Answer:** edit `factory/lib/core.mjs`.\n  **Repeats:** no\n  **Needs a human:** yes, scope\n' });
   assert.deepEqual(grillOn(PENDING, human).held, ['gap 1 needs a human: scope']);
   assert.deepEqual(grillOn(NO_PLAN, human).held, [NAME('core.mjs'), DIR, 'gap 1 needs a human: scope', 'gap 1 names a protected path: factory/lib/core.mjs']);
   assert.deepEqual(grillOn({ ...PENDING, history: notes(2) }, PROTECTED).held, [CAP], 'the cap still holds on its own');
@@ -5623,7 +5632,7 @@ test('afterGrill: every other hold is the same whether a plan review is ahead or
 
 test('waivedNote: a count on the public issue, the reasons only in the local report and feedback (job 87)', () => {
   for (const w of [[], undefined]) assert.deepEqual(waivedNote(w, 'grill-2.md', 'feedback-1.md'), { comment: '', report: '', feedback: '' });
-  const posix = TEMPLATE({ body: '  **Answer:** edit /home/me/repo/src/auth/x.js now.\n  **Needs a human:** no\n' });
+  const posix = TEMPLATE({ body: '  **Answer:** edit /home/me/repo/src/auth/x.js now.\n  **Repeats:** no\n  **Needs a human:** no\n' });
   const waived = ['gap 1 names a protected path: auth/', 'gap 1 names a protected path: home/me/repo/src/auth/x.js'];
   assert.deepEqual(grillOn(PENDING, posix, null), { ...AUTO, waived });
   const note = waivedNote(waived, 'grill-1.md', 'feedback-1.md');
@@ -5652,7 +5661,7 @@ const PROBE87 = [
   ['risk_b falsy approval', {}, { ...PENDING, planApproved: 0 }, PROTECTED, FILES51, 'pass'],
   ['risk_b upper case', {}, PENDING, answer('FACTORY/LIB/CORE.MJS'), FILES51, 'pass'],
   ['risk_b forward-slash absolute', {}, PENDING, answer('edit C:/work/factory/lib/core.mjs now.'), FILES51, [ABS]],
-  ['risk_b two items one needs a human', {}, PENDING, TEMPLATE({ body: '  **Answer:** edit `factory/lib/core.mjs`.\n  **Needs a human:** no\n- **Gap:** h.\n  **Answer:** edit `src/app.js`.\n  **Needs a human:** yes, scope\n' }), FILES51, ['gap 2 needs a human: scope']],
+  ['risk_b two items one needs a human', {}, PENDING, TEMPLATE({ body: '  **Answer:** edit `factory/lib/core.mjs`.\n  **Repeats:** no\n  **Needs a human:** no\n- **Gap:** h.\n  **Answer:** edit `src/app.js`.\n  **Repeats:** no\n  **Needs a human:** yes, scope\n' }), FILES51, ['gap 2 needs a human: scope']],
   ['S3 missing', {}, { specRound: 1, history: [], pain: 'low' }, PROTECTED, FILES51, PROTECTED_HELD],
   ['S3 twice', {}, { ...PENDING, risk: 'high' }, PROTECTED, FILES51, 'pass'],
   ['S3 stray case', {}, { ...NO_PLAN, risk: 'HIGH' }, PROTECTED, FILES51, PROTECTED_HELD],
@@ -5667,9 +5676,9 @@ test('afterGrill: the Boundary probes of job 87', () => {
     else assert.deepEqual(next.held, want, label);
   }
   assert.deepEqual(grillOn(PENDING, answer('edit ~/repo/factory/lib/core.mjs now.'), null).waived, [DIR], 'risk_b tilde path');
-  assert.deepEqual(grillOn(PENDING, TEMPLATE({ questions: '1. **Which?**\n   - Recommended: edit factory/lib/core.mjs.\n   - Needs a human: no\n', body: '' }).replace('- **Gap:** g.\n', 'None.\n'), null).waived,
+  assert.deepEqual(grillOn(PENDING, TEMPLATE({ questions: '1. **Which?**\n   - Recommended: edit factory/lib/core.mjs.\n   - Repeats: no\n   - Needs a human: no\n', body: '' }).replace('- **Gap:** g.\n', 'None.\n'), null).waived,
     ['question 1 names a protected path: factory/', 'question 1 names a protected path: factory/lib/core.mjs'], 'risk_b question names protected path');
-  const two = TEMPLATE({ body: '  **Answer:** edit factory/lib/core.mjs.\n  **Needs a human:** no\n- **Gap:** h.\n  **Answer:** edit factory/lib/core.mjs.\n  **Needs a human:** no\n' });
+  const two = TEMPLATE({ body: '  **Answer:** edit factory/lib/core.mjs.\n  **Repeats:** no\n  **Needs a human:** no\n- **Gap:** h.\n  **Answer:** edit factory/lib/core.mjs.\n  **Repeats:** no\n  **Needs a human:** no\n' });
   assert.equal(grillOn(PENDING, two, null).waived.length, 4, 'risk_b two items');
 });
 
@@ -5695,11 +5704,11 @@ test('factory-grill.md tells the grill to ask for the whole class in one gap (#9
 
 // The spec check template filled in: a Probes beyond table and the closing RESULT line (job 93's CLEAN).
 const CLEAN_GRILL = '# Spec check, round 1: REVISE\n\n## Verdict\nOne gap, settled by the code.\n\n## Questions for a human\nNone.\n\n'
-  + '## Gaps the spec writer should close\n- **Gap:** what an empty list returns.\n  **Answer:** return null.\n  **Needs a human:** no\n\n'
+  + '## Gaps the spec writer should close\n- **Gap:** what an empty list returns.\n  **Answer:** return null.\n  **Repeats:** no\n  **Needs a human:** no\n\n'
   + '## Claims checked\nThe claim about `src/app.js` holds.\n\n## Probes beyond the spec\n\n| Probe | Input | Expected |\n|---|---|---|\n'
   + '| list empty | `first([])` | pass |\n\nRESULT: result=revise summary="one gap"\n';
 const CLAIM_LINE = 'The claim about `src/app.js` holds.\n';
-const GAPS_SECTION = '## Gaps the spec writer should close\n- **Gap:** what an empty list returns.\n  **Answer:** return null.\n  **Needs a human:** no\n';
+const GAPS_SECTION = '## Gaps the spec writer should close\n- **Gap:** what an empty list returns.\n  **Answer:** return null.\n  **Repeats:** no\n  **Needs a human:** no\n';
 const MARKER_LINE = '  **Needs a human:** no\n';
 const RESULT_LINE = 'RESULT: result=revise summary="one gap"\n';
 const QUESTIONS = '## Questions for a human\nNone.\n';
@@ -5779,7 +5788,7 @@ const FORMAT_PROBES = [
   ['summary any', swap('summary="one gap"', 'summary=""'), 'pass'],
   ['summary marker', swap('summary="one gap"', 'summary="Needs a human: no"'), 'hold'],
   ['S6 missing', swap(GAPS_SECTION, '## Gaps the spec writer should close\nNone.\n'), 'pass'],
-  ['S6 twice', swap(GAPS_SECTION, `${GAPS_SECTION}- **Gap:** a second.\n  **Answer:** a.\n  **Needs a human:** no\n`), 'pass'],
+  ['S6 twice', swap(GAPS_SECTION, `${GAPS_SECTION}- **Gap:** a second.\n  **Answer:** a.\n  **Repeats:** no\n  **Needs a human:** no\n`), 'pass'],
   ['S6 stray', AFTER_ITEM('Also check the docs.'), 'hold'],
   ['gap any', swap('what an empty list returns.', 'anything at all'), 'pass'],
   ['S7 twice', swap(MARKER_LINE, `${MARKER_LINE}  ~~~\n  x\n  ~~~\n`), 'pass'],
@@ -7194,4 +7203,214 @@ test('stalledJobs is deterministic and leaves its input alone (#91)', () => {
   assert.deepEqual(stalledJobs(jobs, STALL_NOW), first);
   assert.deepEqual(jobs, before);
   assert.deepEqual(Object.keys(first), ['j']);
+});
+
+// ---------------------------------------------------------------- the stall brake for the spec-check and review loops (#151)
+
+const repeatsOf = (...markers) => gapItem(`  **Answer:** a\n${markers.map((m) => `  ${m}\n`).join('')}  **Needs a human:** no\n`).repeats;
+
+test('parseGrill reads each item\'s Repeats: marker to the end of its own line (#151, AC1)', () => {
+  const rows = [
+    ['no', ['**Repeats:** no'], false],
+    ['No.', ['**Repeats:** No.'], false],
+    ['yes', ['**Repeats:** yes'], true],
+    ['YES', ['**Repeats:** YES'], true],
+    ['yes with a note', ['**Repeats:** yes, gap 2 of grill-1.md'], true],
+    ['no then yes', ['**Repeats:** no', '**Repeats:** yes'], true],
+    ['no twice', ['**Repeats:** no', '**Repeats:** no'], false],
+    ['no, maybe', ['**Repeats:** no, maybe'], null],
+    ['yesterday', ['**Repeats:** yesterday'], null],
+    ['bold value', ['**Repeats:** **no**'], null],
+    ['space before the colon', ['Repeats : no'], null],
+    ['no marker', [], null],
+    ['inline code only', ['`Repeats: yes`'], null],
+    ['bold label, colon outside', ['**Repeats**: yes'], true],
+    ['plain label', ['Repeats: no'], false],
+  ];
+  for (const [label, markers, want] of rows) assert.equal(repeatsOf(...markers), want, label);
+  const nested = TEMPLATE({ questions: '1. **Which?**\n   - **Recommended:** A\n   - **Repeats:** no\n   - **Needs a human:** no\n', body: '  **Answer:** a.\n  **Repeats:** no\n  **Needs a human:** no\n' });
+  const q = parseGrill(nested).items[0];
+  assert.deepEqual([q.section, q.repeats, q.needsHuman], ['question', false, false], 'a bold nested list item');
+  assert.deepEqual(grillFormatProblems(parseGrill(nested)), []);
+  const oneLine = gapItem('  **Answer:** a\n  **Needs a human:** no **Repeats:** yes\n');
+  assert.deepEqual([oneLine.repeats, oneLine.needsHuman], [true, false], 'both markers on one line');
+  const reversed = parseGrill(nested.replace('   - **Repeats:** no\n   - **Needs a human:** no\n', '   - **Needs a human:** no\n   - **Repeats:** no\n')).items[0];
+  assert.deepEqual([reversed.repeats, reversed.needsHuman], [false, null], 'Needs a human after Repeats runs into the next list dash');
+  assert.ok(parseGrill(TEMPLATE({ verdict: 'repeats: no' })).unread.includes('under "## Verdict": "repeats: no"'), 'a label under Verdict is unread');
+});
+
+test('grillFormatProblems names every item without a readable Repeats: marker, and never throws (#151, AC2)', () => {
+  const unmarked = TEMPLATE({
+    questions: '1. **Which?**\n   - Recommended: A\n   - Needs a human: no\n',
+    body: '  **Answer:** a.\n  **Repeats:** maybe\n  **Needs a human:** no\n- **Gap:** h.\n  **Answer:** b.\n  **Repeats:** yes, again\n  **Needs a human:** no\n',
+  });
+  assert.deepEqual(grillFormatProblems(parseGrill(unmarked)), ['question 1 has no readable "Repeats:" marker', 'gap 1 has no readable "Repeats:" marker']);
+  assert.deepEqual(grillHeld(unmarked).filter((h) => h.includes('Repeats')), ['question 1 has no readable "Repeats:" marker', 'gap 1 has no readable "Repeats:" marker'], 'the hold is never looser');
+  const sections = ['the spec check file has no "## Questions for a human" section', 'the spec check file has no "## Gaps the spec writer should close" section'];
+  for (const g of [null, {}, { items: 'x' }]) assert.deepEqual(grillFormatProblems(g), sections, JSON.stringify(g));
+});
+
+const findingsOf = (body) => reviewFindings(`# Code review, round 2: FAIL\n\n## Findings\n${body}\n## What I checked\n- the diff\n`);
+
+test('reviewFindings: each ### heading under the first ## Findings, with its Repeats: marker (#151, AC3)', () => {
+  for (const t of [null, undefined, 42, '', '# Review: FAIL\n\n## What I checked\nx\n']) assert.deepEqual(reviewFindings(t), [], String(t));
+  assert.deepEqual(findingsOf('### [major] a\n- **Repeats:** no\n### [minor] b\n- **Repeats:** yes, still there\n'), [{ n: 1, repeats: false }, { n: 2, repeats: true }]);
+  const rows = [
+    ['plain label', '### [major] x\nRepeats: no\n', [{ n: 1, repeats: false }]],
+    ['bold label, colon outside', '### [major] x\n- **Repeats**: yes\n', [{ n: 1, repeats: true }]],
+    ['star list item', '### [major] x\n* **Repeats:** no\n', [{ n: 1, repeats: false }]],
+    ['no marker', '### [major] x\n- **Fix:** y\n', [{ n: 1, repeats: null }]],
+    ['numbered marker', '### [major] x\n1. **Repeats:** no\n', [{ n: 1, repeats: null }]],
+    ['marker before the first finding', '- **Repeats:** no\n### [major] x\n', [{ n: 1, repeats: null }]],
+    ['template copied', '### [major] x\n- **Repeats:** no | yes, <optional note>\n', [{ n: 1, repeats: null }]],
+    ['marker in a fence', '### [major] x\n```\n- **Repeats:** no\n```\n', [{ n: 1, repeats: null }]],
+    ['heading in a fence', '```\n### [major] x\n- **Repeats:** no\n```\n', []],
+    ['indented heading', '   ### [major] x\n- **Repeats:** no\n', []],
+    ['long title', `### [major] ${'t'.repeat(500)}\n- **Repeats:** no\n`, [{ n: 1, repeats: false }]],
+  ];
+  for (const [label, body, want] of rows) assert.deepEqual(findingsOf(body), want, label);
+  const second = '# Code review, round 2: FAIL\n\n## Findings\n### [major] a\n- **Repeats:** no\n\n## Findings\n### [major] b\n- **Repeats:** yes\n';
+  assert.deepEqual(reviewFindings(second), [{ n: 1, repeats: false }], 'only the first Findings section is read');
+  assertLinear('reviewFindings on a long marker line', (n) => { const text = `## Findings\n### x\n${' '.repeat(n)}- **Repeats:**${' '.repeat(n)}`; return () => reviewFindings(text); });
+});
+
+test('checkReview: a FAIL needs a finding, and every finding a readable Repeats: marker (#151, AC4)', () => {
+  const fail = (findings) => `# Code review, round 1: FAIL\n\n## Findings\n${findings}\n## What I checked\n- the diff and the tests\n`;
+  const rules = (text, verdict = 'fail') => checkReview(text, verdict).map((p) => p.rule);
+  assert.deepEqual(rules(fail('### [major] a\n- **Repeats:** no\n### [minor] b\n- **Repeats:** no\n')), []);
+  assert.deepEqual(rules(fail('No findings as headings.\n')), ['fail-without-findings']);
+  assert.deepEqual(checkReview(fail(''), 'fail')[0].message, 'A FAIL review needs at least one finding under "## Findings": a "### " heading with a "Repeats:" line.');
+  const unmarked = checkReview(fail('### [major] a\n- **Repeats:** no\n### [major] b\n- **Fix:** c\n### [major] c\n- **Repeats:** yesterday\n'), 'fail');
+  assert.deepEqual(unmarked.map((p) => p.message), [2, 3].map((n) => `Finding ${n} under "## Findings" has no readable "Repeats:" marker (yes or no).`));
+  assert.deepEqual(unmarked.map((p) => p.rule), ['finding-without-repeats', 'finding-without-repeats']);
+  const pass = fail('### [major] b\n- **Fix:** c\n').replace('FAIL', 'PASS');
+  assert.deepEqual(rules(pass, 'pass'), [], 'a pass is never checked for findings');
+  assert.deepEqual(rules(fail('### [minor] x\n- **Repeats:** no\n')), [], 'any severity');
+});
+
+test('decideLoopStall compares the current round with the last record only (#151, AC5)', () => {
+  const last = { round: 1, checked: 'a'.repeat(16), failure: 'b'.repeat(16), repeated: [] };
+  const cur = (over) => ({ round: 2, checked: 'c'.repeat(16), failure: 'd'.repeat(16), repeated: [], ...over });
+  const none = { stall: false, rules: [] };
+  for (const previous of [undefined, null, {}, 'x', [], [null]]) assert.deepEqual(decideLoopStall(previous, cur({ repeated: ['gap 1'] })), none, JSON.stringify(previous));
+  for (const current of [null, undefined, [], 'x']) assert.deepEqual(decideLoopStall([last], current), none, JSON.stringify(current));
+  assert.deepEqual(decideLoopStall([last], cur({})), none);
+  assert.deepEqual(decideLoopStall([last], cur({ repeated: ['gap 1'] })), { stall: true, rules: ['repeated'] });
+  assert.deepEqual(decideLoopStall([last], cur({ checked: last.checked })), { stall: true, rules: ['unchanged'] });
+  assert.deepEqual(decideLoopStall([last], cur({ failure: last.failure })), { stall: true, rules: ['same-failure'] });
+  assert.deepEqual(decideLoopStall([last], { ...last, round: 2, repeated: ['gap 1'] }), { stall: true, rules: ['repeated', 'unchanged', 'same-failure'] });
+  const rows = [
+    ['checked both null', [{ ...last, checked: null }], cur({ checked: null })],
+    ['checked both empty', [{ ...last, checked: '' }], cur({ checked: '' })],
+    ['failure both empty', [{ ...last, failure: '' }], cur({ failure: '' })],
+    ['failure a number', [{ ...last, failure: 7 }], cur({ failure: 7 })],
+    ['repeated not an array', [last], cur({ repeated: 'gap 1' })],
+    ['repeated an empty label', [last], cur({ repeated: [''] })],
+    ['only an earlier record equal', [last, { ...last, checked: 'e'.repeat(16), failure: 'f'.repeat(16) }], cur({ checked: last.checked, failure: last.failure })],
+  ];
+  for (const [label, previous, current] of rows) assert.deepEqual(decideLoopStall(previous, current), none, label);
+});
+
+test('renderLoopStall says what keeps failing with code-made words only (#151, AC6, AC19)', () => {
+  const spec = (over) => ({ round: 2, checked: 'a'.repeat(16), failure: '', repeated: [], ...over });
+  const one = { round: 1 };
+  assert.equal(renderLoopStall('spec', spec({ repeated: ['gap 1'] }), one, ['repeated'], ['grill-2.md']),
+    'The spec check in round 2 found the same problems as round 1, so the spec is not converging: gap 1 is marked as raised before. See grill-2.md.');
+  assert.equal(renderLoopStall('spec', spec({}), one, ['unchanged', 'same-failure'], ['grill-2.md']),
+    'The spec check in round 2 found the same problems as round 1, so the spec is not converging: spec.md did not change since round 1; the Boundary probes fail the same way as in round 1. See grill-2.md.');
+  const review = { round: 3, checked: `abc1234${'f'.repeat(33)}`, failure: '', repeated: ['code finding 1', 'security finding 2'], failed: ['code', 'security'] };
+  assert.equal(renderLoopStall('review', review, { round: 2 }, ['repeated', 'unchanged'], ['review-3-code.md', 'review-3-security.md']),
+    'Review round 3 failed the same way as round 2, so the rework is not converging: code finding 1 and security finding 2 are marked as not fixed; the reviewers saw the same commit (abc1234) as in round 2. See review-3-code.md, review-3-security.md.');
+  const labels = (list) => renderLoopStall('spec', spec({ repeated: list }), one, ['repeated'], []);
+  assert.match(labels(['gap 1', 'gap 2', 'question 1']), /: gap 1, gap 2 and question 1 are marked as raised before\.$/);
+  assert.match(labels(['a', 'b', 'c', 'd', 'e', 'f', 'g']), /: a, b, c, d, e and 2 more are marked as raised before\.$/);
+  assert.match(labels(['code\nfinding 1']), /: code finding 1 is marked/);
+  assert.match(renderLoopStall('review', { ...review, checked: 'C:\\work\\x.js' }, { round: 2 }, ['unchanged'], []), /same commit \(unknown\)/);
+  assert.match(renderLoopStall('spec', spec({}), one, ['unchanged', 'nonsense'], ['../x.md', 'C:/x.md', 'grill-2.md']), /since round 1\. See grill-2\.md\.$/);
+  assert.match(renderLoopStall('spec', spec({}), one, ['unchanged'], ['../x.md']), /since round 1\.$/);
+  assert.equal(renderLoopStall('spec', null, null, 'repeated', 'grill-2.md'), 'The spec check in round ? found the same problems as round ?, so the spec is not converging: .');
+  assert.doesNotThrow(() => renderLoopStall(undefined, { repeated: [null, 3] }, undefined, ['repeated'], [null]));
+});
+
+const LOOP_SPEC = '# Spec\n\n## Goal\nDo a thing.\n\n## Acceptance criteria\n- [ ] AC1: it works.\n';
+const loopGrill = (result, items) => parseGrill(TEMPLATE({ title: `# Spec check, round 2: ${result.toUpperCase()}`, body: items }));
+const gapMarked = (repeats, human = 'no') => `  **Answer:** a.\n  **Repeats:** ${repeats}\n  **Needs a human:** ${human}\n`;
+
+test('afterGrill builds a record of every round but a clean clear, with a normalised spec hash (#151, AC7)', () => {
+  const job = { risk: 'low', pain: 'low', specRound: 1, history: [] };
+  assert.deepEqual(afterGrill(job, 'clear', cfg, loopGrill('clear', gapMarked('yes')), [], null, LOOP_SPEC), { stage: 'build' }, 'a clean clear has no record');
+  const record = (spec, result = 'revise', probes = []) => afterGrill(job, result, cfg, loopGrill(result, gapMarked('yes')), probes, null, spec).record;
+  const hash = createHash('sha256').update(LOOP_SPEC.trimEnd()).digest('hex').slice(0, 16);
+  assert.deepEqual(record(LOOP_SPEC), { round: 1, checked: hash, failure: '', repeated: ['gap 1'] });
+  const bom = String.fromCharCode(0xfeff);
+  const same = [LOOP_SPEC.replace(/\n/g, '\r\n'), LOOP_SPEC.replace(/\n/g, '\r'), LOOP_SPEC.replace(/\n/g, '  \n'), `${LOOP_SPEC}\n\n\n`, `${bom}${LOOP_SPEC}`, LOOP_SPEC.replace('thing.', `thing.${String.fromCharCode(0xa0)}`)];
+  for (const s of same) assert.equal(record(s).checked, hash, JSON.stringify(s));
+  for (const s of [`\n${LOOP_SPEC}`, LOOP_SPEC.replace('thing', 'thinG')]) assert.notEqual(record(s).checked, hash, JSON.stringify(s));
+  assert.equal(record(null).checked, null);
+  assert.equal(record(undefined).checked, null);
+  assert.deepEqual(record(LOOP_SPEC, 'clear', [{ message: 'p' }]).repeated, [], 'a clear file is never read for items');
+  assert.equal(afterGrill(job, 'revise', cfg, null, [], null, LOOP_SPEC).record.repeated.length, 0, 'no grill');
+  assert.deepEqual(afterGrill({}, 'clear', DEFAULT_CONFIG, null, 'x'), { stage: 'spec', specRound: 2, record: { round: 1, checked: null, failure: '', repeated: [] } });
+  assert.equal(afterGrill({}, 'clear', DEFAULT_CONFIG, null, [null, { message: 7 }]).record.failure, '');
+  const probeHash = (probes) => afterGrill({}, 'clear', DEFAULT_CONFIG, null, probes).record.failure;
+  assert.equal(probeHash([{ message: 'b' }, null, { message: 'a' }]), probeHash([{ message: 'a' }, { message: 'b' }]));
+  assert.match(probeHash([{ message: 'a' }]), /^[0-9a-f]{16}$/);
+  assert.notEqual(probeHash([{ message: 'a' }]), probeHash([{ message: 'b' }]));
+});
+
+test('afterGrill stops a round that repeats the last one before the caps and the auto-answer (#151, AC8, AC18, AC19)', () => {
+  const three = mergeConfig(cfg, { maxSpecRounds: 3 });
+  const base = { risk: 'low', pain: 'low', specRound: 2, history: [] };
+  const first = (spec = LOOP_SPEC) => afterGrill({ ...base, specRound: 1 }, 'revise', three, loopGrill('revise', gapMarked('no')), [], null, spec).record;
+  const round2 = (result, items, spec = `${LOOP_SPEC}More.\n`, job = { ...base, specSignatures: [first()] }) => afterGrill(job, result, three, loopGrill(result, items), [], null, spec);
+  assert.equal(afterGrill({ ...base, specRound: 1, specSignatures: [] }, 'revise', three, loopGrill('revise', gapMarked('yes')), [], null, LOOP_SPEC).stall, undefined, 'no earlier record');
+  const stalled = round2('revise', gapMarked('yes, same as grill-1.md at C:\\work\\x.js'));
+  assert.deepEqual(stalled, {
+    stage: 'needs-human',
+    waitingFor: 'answers',
+    stall: { rules: ['repeated'], reason: 'The spec check in round 2 found the same problems as round 1, so the spec is not converging: gap 1 is marked as raised before. See grill-2.md.' },
+    record: { ...stalled.record, round: 2, failure: '', repeated: ['gap 1'] },
+  });
+  assert.doesNotMatch(stalled.stall.reason, /same as|work|x\.js/, 'no marker note or path');
+  const ask = round2('ask', gapMarked('yes'));
+  assert.deepEqual([ask.stage, ask.autoAnswered, ask.held, ask.stall.rules], ['needs-human', undefined, undefined, ['repeated']], 'an ask round is not auto-answered');
+  const human = round2('ask', gapMarked('yes', 'yes, scope'));
+  assert.deepEqual(Object.keys(human).sort(), ['record', 'stage', 'stall', 'waitingFor'], 'no held list');
+  assert.equal(round2('revise', gapMarked('no'), LOOP_SPEC.replace(/\n/g, '\r\n')).stall.rules[0], 'unchanged');
+  assert.deepEqual(withoutRecord(round2('revise', gapMarked('no'))), { stage: 'spec', specRound: 3 }, 'a changed spec with no repeat goes on as today');
+  for (const specSignatures of [undefined, null, {}, [null]]) assert.equal(round2('revise', gapMarked('yes'), LOOP_SPEC, { ...base, specSignatures }).stall, undefined, JSON.stringify(specSignatures));
+  const twice = round2('revise', `${gapMarked('yes')}- **Gap:** h.\n${gapMarked('no')}`).stall.reason;
+  assert.match(twice, /: gap 1 is marked as raised before\./);
+});
+
+test('afterReviews records a failed round and stops one that repeats the last before the cap (#151, AC14, AC18, AC19)', () => {
+  const A = 'a'.repeat(40);
+  const B = 'b'.repeat(40);
+  const reviewers = [{ name: 'code' }, { name: 'qa' }];
+  const job = (round, verdicts, reviewSignatures) => ({ round, reviewers, verdicts: { [round]: verdicts }, reviewSignatures });
+  const fail = (commit, repeated) => ({ verdict: 'fail', commit, ...(repeated === undefined ? {} : { repeated }) });
+  const pass = (commit) => ({ verdict: 'pass', commit });
+  const r1 = afterReviews(job(1, { code: fail(A, []), qa: pass(A) }, []), cfg);
+  assert.deepEqual(r1, { done: true, stage: 'build', failed: ['code'], round: 2, record: { round: 1, checked: A, failure: '', repeated: [], failed: ['code'] } });
+  assert.equal(afterReviews(job(1, { code: fail(A), qa: pass(B) }), cfg).record.checked, null, 'mixed commits');
+  assert.equal(afterReviews(job(1, { code: fail(A), qa: { verdict: 'pass' } }), cfg).record.checked, null, 'a verdict without a commit');
+  assert.deepEqual(afterReviews(job(1, { code: fail(A, [0, 1.5, '2', 3]), qa: pass(A) }), cfg).record.repeated, ['code finding 3']);
+  assert.deepEqual(afterReviews(job(1, { code: fail(A, 'x'), qa: fail(A, [2]) }), cfg).record.repeated, ['qa finding 2']);
+  const repeated = afterReviews(job(2, { code: fail(B, [1]), qa: pass(B) }, [r1.record]), cfg);
+  assert.deepEqual(repeated, {
+    done: true,
+    stage: 'needs-human',
+    failed: ['code'],
+    reason: 'Review round 2 failed the same way as round 1, so the rework is not converging: code finding 1 is marked as not fixed. See review-2-code.md.',
+    stall: { rules: ['repeated'] },
+    record: { round: 2, checked: B, failure: '', repeated: ['code finding 1'], failed: ['code'] },
+  });
+  assert.equal(afterReviews(job(2, { code: fail(A, []), qa: pass(A) }, [r1.record]), cfg).reason,
+    `Review round 2 failed the same way as round 1, so the rework is not converging: the reviewers saw the same commit (${A.slice(0, 7)}) as in round 1. See review-2-code.md.`);
+  assert.equal(afterReviews(job(2, { code: fail(B, []), qa: pass(B) }, [r1.record]), cfg).stage, 'build', 'a new finding on a new commit');
+  const capped = afterReviews(job(3, { code: fail(B, [1]), qa: pass(B) }, [r1.record]), cfg);
+  assert.deepEqual([capped.stall?.rules, capped.reason.startsWith('Review round 3 failed')], [['repeated'], true], 'the stall comes before the cap');
+  for (const reviewSignatures of [undefined, null, {}, [null]]) assert.equal(afterReviews(job(2, { code: fail(A, [1]), qa: pass(A) }, reviewSignatures), cfg).stall, undefined, JSON.stringify(reviewSignatures));
+  assert.deepEqual(afterReviews(job(2, { code: pass(B), qa: pass(B) }, [r1.record]), cfg), { done: true, stage: 'approve', failed: [] }, 'an all-pass round has no record');
+  assert.deepEqual(afterReviews(job(2, { code: fail(B, [1]) }, [r1.record]), cfg), { done: false, pending: ['qa'] }, 'pending has no record');
 });
