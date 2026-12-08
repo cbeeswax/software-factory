@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { docFiles, docProblems, frontPageProblems, mermaidBodies } from './docs-check.mjs';
+import { docFiles, docProblems, flowchartLabels, frontPageProblems, mermaidBodies } from './docs-check.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -114,20 +114,132 @@ test('docs: README.md is a front page: size, one flowchart, the scorecard headli
   assert.deepEqual(frontPageProblems(read('README.md'), scorecardHeadline()), []);
 });
 
-test('docs: README.md and docs/how-it-works.md open with the same flowchart, followed by the legend', () => {
-  const [readme] = mermaidBodies(read('README.md'));
-  const page = read('docs/how-it-works.md');
-  const trimmed = (body) => body.map((l) => l.trimEnd());
-  assert.deepEqual(trimmed(mermaidBodies(page)[0]), trimmed(readme));
-  const lines = page.split(/\r?\n/);
-  const title = lines.indexOf('# How it works');
-  const open = lines.indexOf('```mermaid');
-  const firstSection = lines.findIndex((l) => l.startsWith('## '));
+/** The first non-blank line after the closing fence of the mermaid block that opens at `open` in `lines`. */
+const lineAfterFence = (lines, open) => lines.slice(lines.indexOf('```', open + 1) + 1).find((l) => l.trim());
+
+/**
+ * What breaks the README chart's limits, one string per problem: more than 12 nodes, a node or edge label over 3 words, a node
+ * label over 16 characters, and any styling (a classDef, class, style or linkStyle line, or `:::`).
+ */
+function simpleChartProblems(body) {
+  const { nodes, edgeLabels } = flowchartLabels(body);
+  const problems = [];
+  if (nodes.size > 12) problems.push(`${nodes.size} nodes`);
+  const labels = [...nodes.values()].filter((label) => label !== null);
+  for (const label of [...labels, ...edgeLabels]) {
+    if (label.trim().split(/\s+/).length > 3) problems.push(`over 3 words: ${label}`);
+  }
+  for (const label of labels) if (label.length > 16) problems.push(`over 16 characters: ${label}`);
+  for (const line of body) {
+    if (/^(?:classDef|class|style|linkStyle)\s/.test(line.trim()) || line.includes(':::')) problems.push(`styled: ${line.trim()}`);
+  }
+  return problems;
+}
+
+const trimmed = (body) => body.map((l) => l.trimEnd());
+
+const README_CHART = [
+  'flowchart LR',
+  '    issue["Issue or task"] --> intake["Intake"]',
+  '    intake --> spec["Spec"]',
+  '    spec --> build["Build"]',
+  '    build --> gate{"Gate"}',
+  '    gate -- fails --> build',
+  '    gate -- passes --> reviews["Reviews"]',
+  '    reviews -- findings --> build',
+  '    reviews --> approve{"Approve"}',
+  '    approve -- merge --> merged["Merged PR"]',
+  '    approve -- needs a person --> human["You"]',
+  '    human --> approve',
+  '    merged --> learn["Learn"]',
+  '    learn -. lessons .-> intake',
+];
+
+test('docs: flowchartLabels reads each node and edge label form, skips styling and subgraph lines, and counts bare ids', () => {
+  const body = [
+    'flowchart TD',
+    '  subgraph box["A title"]',
+    '    a["square"] --> b("round") --> c{"diamond"}',
+    '  end',
+    '  d{{"hexagon"}} -->|piped| e(["stadium"])',
+    '  e -.->|dotted pipe| a',
+    '  a -- spaced text --> f',
+    '  f -. dotted text .-> a["redeclared"]',
+    '  g & h -->|joined| a',
+    '  i:::warm --> a',
+    '  classDef warm fill:#fff',
+    '  class a,b warm',
+    '  style a fill:#fff',
+    '  linkStyle 0 stroke:#000',
+    '  lonely["no edge"]',
+  ];
+  const { nodes, edgeLabels } = flowchartLabels(body);
+  assert.deepEqual([...nodes], [
+    ['a', 'square'], ['b', 'round'], ['c', 'diamond'], ['d', 'hexagon'], ['e', 'stadium'],
+    ['f', null], ['g', null], ['h', null], ['i', null], ['lonely', 'no edge'],
+  ]);
+  assert.deepEqual(edgeLabels, ['piped', 'dotted pipe', 'spaced text', 'dotted text', 'joined']);
+  assert.deepEqual(flowchartLabels(['flowchart LR', 'x --> y']).nodes, new Map([['x', null], ['y', null]]), 'unlabelled bare nodes count');
+  assert.deepEqual(flowchartLabels([]), { nodes: new Map(), edgeLabels: [] });
+});
+
+test('docs: the README chart limits fail on each kind of excess', () => {
+  assert.deepEqual(simpleChartProblems(README_CHART), []);
+  const add = (...lines) => [...README_CHART, ...lines];
+  const hold = {
+    'a 13th node': [add('    learn --> a', '    learn --> b', '    learn --> c'), ['13 nodes']],
+    'a 4-word node label': [add('    x["a b c d"]'), ['over 3 words: a b c d']],
+    'a 4-word edge label': [add('    learn -- one two three four --> intake'), ['over 3 words: one two three four']],
+    'a 17-character node label': [add('    x["seventeen chars.."]'), ['over 16 characters: seventeen chars..']],
+    'a classDef line': [add('    classDef warm fill:#fff'), ['styled: classDef warm fill:#fff']],
+    'a style line': [add('    style learn fill:#fff'), ['styled: style learn fill:#fff']],
+    'a ::: use': [add('    learn:::warm --> intake'), ['styled: learn:::warm --> intake']],
+  };
+  for (const [name, [body, expected]] of Object.entries(hold)) assert.deepEqual(simpleChartProblems(body), expected, name);
+  assert.equal(flowchartLabels(add('    learn --> bare')).nodes.size, 11, 'an unlabelled bare node counts');
+});
+
+test('docs: README.md opens with the simple flowchart, then a line that points to docs/how-it-works.md', () => {
+  const text = read('README.md');
+  const bodies = mermaidBodies(text);
+  assert.equal(bodies.length, 1);
+  assert.deepEqual(trimmed(bodies[0]), README_CHART);
+  assert.deepEqual(simpleChartProblems(bodies[0]), []);
+  const { nodes, edgeLabels } = flowchartLabels(bodies[0]);
+  assert.equal(nodes.size, 10);
+  assert.deepEqual(edgeLabels, ['fails', 'passes', 'findings', 'merge', 'needs a person', 'lessons']);
+  const fileLines = text.split(/\r?\n/);
+  const after = lineAfterFence(fileLines, fileLines.indexOf('```mermaid'));
+  assert.ok(after.includes('](docs/how-it-works.md)'), after);
+  assert.match(after, /\bdesign\b/i);
+  assert.match(after, /\bspec check\b/i);
+  assert.doesNotMatch(after, /^Purple:/);
+});
+
+test('docs: docs/how-it-works.md opens with the detailed flowchart, short labels, then the colour legend', () => {
+  const text = read('docs/how-it-works.md');
+  const bodies = mermaidBodies(text);
+  assert.equal(bodies.length, 1);
+  const fileLines = text.split(/\r?\n/);
+  const title = fileLines.indexOf('# How it works');
+  const open = fileLines.indexOf('```mermaid');
+  const firstSection = fileLines.findIndex((l) => l.startsWith('## '));
   assert.ok(title >= 0 && title < open && open < firstSection, 'the flowchart sits under the title and before the first ## heading');
-  const legend = (all, fence) => all.slice(all.indexOf('```', fence + 1) + 1).find((l) => l.trim());
-  assert.match(legend(lines, open), /^Purple: where work comes from\. /);
-  const readmeLines = read('README.md').split(/\r?\n/);
-  assert.equal(legend(readmeLines, readmeLines.indexOf('```mermaid')), legend(lines, open), 'the same legend in both files');
+  const { nodes } = flowchartLabels(bodies[0]);
+  assert.equal(nodes.size, 19);
+  for (const [id, label] of nodes) {
+    assert.notEqual(label, null, id);
+    assert.ok(label.length <= 16, `${id}: "${label}" is over 16 characters`);
+  }
+  const renamed = {
+    sources: 'Sentry and inbox', triage: 'triage ticket', issue: 'factory issue', chat: 'task in chat', design: 'design',
+    grill: 'spec check', answers: 'answer questions', plan: 'approve plan', merge: 'approve merge',
+  };
+  for (const [id, label] of Object.entries(renamed)) assert.equal(nodes.get(id), label, id);
+  const legend = lineAfterFence(fileLines, open);
+  assert.match(legend, /^Purple: where work comes from\. /);
+  assert.ok(legend.includes("Design and the spec check run only when the job's plan needs them."), legend);
+  assert.notDeepEqual(trimmed(bodies[0]), trimmed(mermaidBodies(read('README.md'))[0]), 'the two charts differ');
 });
 
 test('docs: README.md links every docs page and factory/DESIGN.md', () => {

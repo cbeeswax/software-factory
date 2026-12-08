@@ -101,6 +101,40 @@ export function mermaidBodies(text) {
   return fencesOf(linesOf(text)).blocks.filter((b) => b.info.split(/\s+/)[0] === 'mermaid').map((b) => b.body);
 }
 
+const NODE = /([A-Za-z_][\w-]*)(\(\[|\{\{|\[|\(|\{)"([^"]*)"(?:\]\)|\}\}|\]|\)|\})/g;
+const EDGE_LABEL = /(?:-->|-\.->)\|([^|]*)\||--\s+(.+?)\s+-->|-\.\s+(.+?)\s+\.->/g;
+const ARROW = /-->|\.->/;
+const NOT_A_STATEMENT = /^(?:subgraph|end|classDef|class|style|linkStyle)(?:\s|$)/;
+
+/**
+ * The labels of a flowchart body given as its lines: `nodes` maps each node id to the quoted label of its first declaration
+ * (`id["…"]`, `id("…")`, `id{"…"}`, `id{{"…"}}`, `id(["…"])`), or to null for a bare id used only on an edge line (ids joined
+ * by `&` included); `edgeLabels` lists the text of each `-- text -->`, `-. text .->`, `-->|text|` and `-.->|text|`, in order.
+ * Subgraph, end and styling lines are skipped, so a subgraph title is not a node.
+ */
+export function flowchartLabels(body) {
+  const nodes = new Map();
+  const edgeLabels = [];
+  for (const raw of body) {
+    const line = raw.trim();
+    if (NOT_A_STATEMENT.test(line)) continue;
+    const ids = line.replace(NODE, (_, id, shape, label) => {
+      if (!nodes.has(id)) nodes.set(id, label);
+      return id;
+    });
+    if (!ARROW.test(ids)) continue;
+    const bare = ids.replace(EDGE_LABEL, (_, piped, spaced, dotted) => {
+      edgeLabels.push(piped ?? spaced ?? dotted);
+      return ' --> ';
+    });
+    for (const part of bare.replace(/:::[\w-]+/g, '').split(/-->|-\.->|&/)) {
+      const id = part.trim();
+      if (/^[A-Za-z_][\w-]*$/.test(id) && !nodes.has(id)) nodes.set(id, null);
+    }
+  }
+  return { nodes, edgeLabels };
+}
+
 /** Each paragraph outside fences and tables as { line, text }: its first line (1-based) and its visible text. */
 function paragraphsOf(lines, inFence) {
   const paragraphs = [];

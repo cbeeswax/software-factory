@@ -3,17 +3,17 @@
 ```mermaid
 flowchart TD
   subgraph starts["What starts work"]
-    sources["Sentry errors and inbox notes"] -->|collect files a ticket| triage["ticket labelled factory:triage"]
-    triage -->|a person adds the factory label| issue["issue labelled factory"]
-    chat["a task described in chat"]
+    sources["Sentry and inbox"] -->|collect files a ticket| triage["triage ticket"]
+    triage -->|a person adds the factory label| issue["factory issue"]
+    chat["task in chat"]
   end
   subgraph line["The line"]
-    intake("intake") --> design("design (when planned)") --> spec("spec") --> grill("spec check (when planned)") -->|passes| build("build") --> gate["gate"] --> reviews("reviews") --> approve("approve") --> base["base check"] --> merged(["merged"])
+    intake("intake") --> design("design") --> spec("spec") --> grill("spec check") -->|passes| build("build") --> gate["gate"] --> reviews("reviews") --> approve("approve") --> base["base check"] --> merged(["merged"])
   end
   subgraph stops["What stops bad work"]
-    answers{{"a person answers questions"}}
-    plan{{"a person approves the plan"}}
-    merge{{"a person approves the merge"}}
+    answers{{"answer questions"}}
+    plan{{"approve plan"}}
+    merge{{"approve merge"}}
     rejected(["rejected"])
     learn("learn")
   end
@@ -46,7 +46,7 @@ flowchart TD
   class rejected dropped
 ```
 
-Purple: where work comes from. Blue: an agent does the work. Grey: code decides, no agent. Amber hexagons: the job stops until a person replies. Green and red: the job ends merged or rejected. A dotted arrow carries lessons, not a job.
+Purple: where work comes from. Blue: an agent does the work. Grey: code decides, no agent. Amber hexagons: the job stops until a person replies. Green and red: the job ends merged or rejected. Design and the spec check run only when the job's plan needs them. A dotted arrow carries lessons, not a job.
 
 ## What it does
 
