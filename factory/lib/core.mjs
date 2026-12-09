@@ -3219,8 +3219,8 @@ const fullReadLines = (details) => [
   '## Read the whole spec', '', 'This round, read the whole spec, not only the sections that changed, because:', '',
   ...details.map((d) => `- ${d.replace(LINE_BREAKERS, ' ')}`), '',
 ];
-const lineCount = (n) => `${n} line${n === 1 ? '' : 's'}`;
-const changeLine = ({ key, status, added, removed }) => `- ${inlineCode(key)}: ${status === 'changed' ? `changed, ${lineCount(added)} added, ${removed} removed` : `${status}, ${lineCount(status === 'added' ? added : removed)}`}`;
+const linesWord = (n) => `${n} line${n === 1 ? '' : 's'}`;
+const changeLine = ({ key, status, added, removed }) => `- ${inlineCode(key)}: ${status === 'changed' ? `changed, ${linesWord(added)} added, ${removed} removed` : `${status}, ${linesWord(status === 'added' ? added : removed)}`}`;
 
 /** The brief's "## Spec changes since round <n>" or "## Read the whole spec" section from decideSpecScope's result; [] for null. Never throws. */
 function scopeLines(scope) {

@@ -783,8 +783,7 @@ commands.grill = ({ _, flags }) => {
   }
   // The spec as this round checked it: the same text the stall brake hashes below, written before any state changes.
   writeJobFile(job, 'spec-' + job.specRound + '.md', spec);
-  // design.md as this round checked it, so the next round can tell whether it changed. A copy that fails is not an
-  // error here: without it the next round's spec check reads the whole spec, which is the safe side.
+  // design.md as this round checked it, so the next round can tell whether it changed.
   const design = jobText(job, 'design.md');
   if (typeof design === 'string') {
     try {
