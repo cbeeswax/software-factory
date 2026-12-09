@@ -329,12 +329,20 @@ function retroHandoff(ids, jobs) {
   return `${agent} for a batch of ${ids.length} jobs. Jobs dir: ${JOBS_DIR} | Jobs: ${ids.join(' ')}\n      then: ${SELF} learned <each id after jobs= in the retro's RESULT line, separated by spaces>`;
 }
 
-/** What a finished job waiting to be learned shows: that it waits for a batch, or the hand-off once one is due. */
-function retroHint(job, batch) {
-  if (!batch) {
-    // The job is saved before its hint is shown, so an unreadable job list must not fail the command now.
-    try { batch = retroBatch(listJobs(), cfg); } catch { batch = retroBatch([job], cfg); }
+/**
+ * The retro batch as the jobs stand now. A job is saved before its hint is shown, so an unreadable job list must not
+ * fail the command that saved it: the batch is then read from this job alone.
+ */
+function currentBatch(job) {
+  try {
+    return retroBatch(listJobs(), cfg);
+  } catch {
+    return retroBatch([job], cfg);
   }
+}
+
+/** What a finished job waiting to be learned shows: that it waits for a batch, or the hand-off once one is due. */
+function retroHint(job, batch = currentBatch(job)) {
   const done = `DONE: job is ${job.stage}, and ${retroReason(job)}.`;
   if (!batch.due) return `${done} It waits for a retro batch (${batch.pending} of ${batch.size} pending; /factory learn runs one now).`;
   return `${done}\n      ${batch.size === 1 ? retroHandoff([job.id], [job]) : retroHandoff(batch.ids, [])}`;
@@ -572,6 +580,7 @@ commands.queue = () => {
   const stalled = stalledJobs(jobs);
   const unfiled = lessonsWithoutTicket();
   const batch = retroBatch(jobs, cfg);
+  // At size 1 each job keeps its own hand-off, so the batch's next is the oldest job's.
   const learnBatch = { pending: batch.pending, size: batch.size, cap: batch.cap, due: batch.due, next: batch.due ? retroHandoff(batch.size === 1 ? batch.ids.slice(0, 1) : batch.ids, jobs) : null };
   say(JSON.stringify({
     concurrency: cfg.concurrency,
