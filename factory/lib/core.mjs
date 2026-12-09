@@ -2370,6 +2370,8 @@ export function sloppyEntry(kind, opts) {
 const SPEC_LOOP_KINDS = { repeated: 'spec-repeated', unchanged: 'spec-unchanged', 'same-failure': 'spec-same-failure' };
 const REVIEW_LOOP_KINDS = { repeated: 'rework-repeated', unchanged: 'rework-unchanged' };
 
+const DETECTOR_SOURCES = ['spec-loop', 'review-loop', 'gate', 'build-note'];
+const REFUSAL_SOURCES = ['spec-done', 'grill', 'verdict'];
 const SPEC_DONE_KINDS = { 'spec-missing': 'spec-missing', 'no-criteria': 'spec-no-criteria' };
 // grill's three checks of a spec check file, as the facts key that holds its problems and the name its detail uses.
 const GRILL_CHECKS = [['beyond', 'probes beyond'], ['lessonRows', 'lesson rows'], ['format', 'format']];
@@ -2407,8 +2409,8 @@ function refusalSloppy(source, facts) {
  */
 export function detectedSloppy(source, facts) {
   try {
-    if (!['spec-loop', 'review-loop', 'gate', 'build-note', 'spec-done', 'grill', 'verdict'].includes(source) || !isPlain(facts)) return [];
-    if (['spec-done', 'grill', 'verdict'].includes(source)) return refusalSloppy(source, facts);
+    if (![...DETECTOR_SOURCES, ...REFUSAL_SOURCES].includes(source) || !isPlain(facts)) return [];
+    if (REFUSAL_SOURCES.includes(source)) return refusalSloppy(source, facts);
     if (source === 'gate') return facts.rule === 'stall' ? [{ kind: 'gate-stall' }] : [];
     const list = source === 'build-note' ? facts.problems : facts.rules;
     if (!Array.isArray(list)) return [];
