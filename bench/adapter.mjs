@@ -21,6 +21,7 @@ import {
   decideReplacement,
   decideReroute,
   decideReviewRanges,
+  decideSpecScope,
   earlierGapAnswers,
   earlierGrillItems,
   failureSignature,
@@ -40,6 +41,7 @@ import {
   route,
   scanDiff,
   scanSecrets,
+  specSectionDiff,
   summarizeTestOutput,
   validatePrDescription,
 } from '../factory/lib/core.mjs';
@@ -177,13 +179,23 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
   return { signals, unsupported: [...UNSUPPORTED] };
 }
 
+/** The spec check's scope job.mjs passes to the brief, from `{ previous, current, designBefore, designNow }`; null for none. */
+export function specScope(job, specTexts, cfg = BENCH_CONFIG) {
+  return specTexts === null ? null : decideSpecScope({ job, ...specTexts }, cfg);
+}
+
+/** How many sections the current spec has, as the spec check's scope counts them. */
+export const specSectionCount = (previous, current) => specSectionDiff(previous, current).sections;
+
 /**
  * The brief an agent in `role` reads: its own role brief, or the full brief for the approver, which judges the whole job.
  * grillTexts: the earlier rounds' grill-<r>.md texts by round, read as job.mjs reads them for the brief; null lists none.
+ * specTexts: the spec and design texts specScope reads; null gives no scope.
  */
-export function briefFor(job, lessons, role, cfg = BENCH_CONFIG, grillTexts = null) {
+export function briefFor(job, lessons, role, cfg = BENCH_CONFIG, grillTexts = null, specTexts = null) {
   const earlier = grillTexts === null ? null : earlierGrillItems(job, grillTexts);
-  return renderBrief({ ...job, plan: planJob(job, cfg) }, lessons, cfg, [], BRIEF_ROLES.includes(role) ? role : null, earlier);
+  const plan = planJob(job, cfg);
+  return renderBrief({ ...job, plan }, lessons, cfg, [], BRIEF_ROLES.includes(role) ? role : null, earlier, specScope({ ...job, plan }, specTexts, cfg));
 }
 
 /** What a round-2 reviewer is told to read: the delta when it reviewed round 1 on a linear history, else the whole diff. */

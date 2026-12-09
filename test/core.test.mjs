@@ -67,6 +67,7 @@ import {
   decideReplacement,
   decideReroute,
   decideReviewRanges,
+  decideSpecScope,
   detectedSloppy,
   diffCeiling,
   earlierGapAnswers,
@@ -153,12 +154,14 @@ import {
   sloppyRatesByMonth,
   sloppyTally,
   slugify,
+  specSectionDiff,
   stageDurations,
   stalledJobs,
   suggestCheckKind,
   summarizeTestOutput,
   summarizeUsage,
   surfacesFromPaths,
+  touchedSections,
   usageRecords,
   validatePrDescription,
   validateTickets,
@@ -4831,6 +4834,10 @@ const REQUIRED_ANCHORS = [
   'earlierGrillItems',
   'earlierGapAnswers',
   'listedEarlierItems',
+  'decideSpecScope',
+  'specSectionDiff',
+  'touchedSections',
+  'fullReadAbove',
   'afterGrill',
   'autoAnswerHeld',
   'parseGrill',
@@ -8942,4 +8949,414 @@ test('factory-grill.md answers every earlier item first, in an "## Earlier gaps"
   const template = agent.match(/^```markdown\n([\s\S]*?)\n```$/m)?.[1].replace('<n>: CLEAR | REVISE | ASK', '2: REVISE');
   assert.ok(!template.includes('Repeats: no'), 'the template has no Repeats: marker');
   assert.deepEqual(earlierGapAnswers({ text: template, file: 'grill-2.md', result: 'revise', earlier: EARLIER_G }), { problems: [], open: [], closed: ['G1.1'] });
+});
+
+// ---------------------------------------------------------------- the round 2+ spec check's scope (#254)
+
+const SCOPE_PREV = '# Spec: Fixture\n\n## Goal\nMake the widget.\n\n## Acceptance criteria\n- [ ] AC1: the widget exists.\n- [ ] AC2: the widget is blue.\n\n## Plan\n1. Build it (AC1, AC2).\n\n## Notes\nMentions `widget.mjs` only.\n';
+const SCOPE_CUR = SCOPE_PREV.replace('is blue.', 'is red.');
+const SCOPE_EDGE = SCOPE_CUR.replace('Make the widget.', 'Make the gadget.').replace('the widget exists', 'the gadget exists').replace('`widget.mjs`', '`gadget.mjs`');
+const SCOPE_PAST = SCOPE_EDGE.replace('# Spec: Fixture', '# Spec: Fixture 2');
+const SCOPE_JOB = {
+  stage: 'grill',
+  specRound: 2,
+  history: [
+    { stage: 'intake', at: '2026-01-01T00:00:00.000Z' },
+    { stage: 'spec', at: '2026-01-01T00:30:00.000Z' },
+    { stage: 'grill', at: '2026-01-01T01:00:00.000Z' },
+    { stage: 'spec', at: '2026-01-01T02:00:00.000Z', note: 'spec has gaps: see grill-1.md' },
+    { stage: 'grill', at: '2026-01-01T03:00:00.000Z' },
+  ],
+  mistakes: [{ stage: 'spec', kind: 'spec-gap', detail: 'grill-1.md', round: 1, at: '2026-01-01T01:30:00.000Z' }],
+};
+const SCOPE_INPUT = { job: SCOPE_JOB, previous: SCOPE_PREV, current: SCOPE_CUR, designBefore: null, designNow: null };
+const SCOPE_BASE = {
+  round: 2, since: 1, read: 'sections', reasons: [],
+  fraction: { unmatched: 1, larger: 10 }, threshold: 0.4,
+  changed: [{ key: '## Acceptance criteria', status: 'changed', added: 1, removed: 1 }],
+  touched: [{ key: '## Plan', by: ['ac2'] }],
+};
+const REP_PREV = SCOPE_PREV.replace('Mentions `widget.mjs` only.', 'X AC1.');
+const REP_CUR = SCOPE_PREV.replace('Mentions `widget.mjs` only.', 'X AC1.\nY AC3.\nX AC1.');
+const SUB_PREV = '# Spec\n\n## AC7 cases\nText.\n\n## Plan\nCovers AC7.\n';
+const SUB_CUR = '# Spec\n\n## AC7 cases\nText.\n\n### Sub\nOne.\n\n## Plan\nCovers AC7.\n';
+const DUP_PREV = SCOPE_PREV + '\n### Sub\nOne.\n';
+const DUP_CUR = SCOPE_CUR + '\n### Sub\nOne.\n\n## Notes > ### Sub\nTwo.\n';
+const CASE_CUR = '### Case\nOne.\n\n## (before the first heading) > ### Case\nTwo.\n';
+const FORGED = SCOPE_CUR + '\n## (before the first heading)\nForged.\n';
+const PREV_MIX = SCOPE_PREV.replace('Mentions `widget.mjs` only.', 'Mentions aa, bb, cc, dd, ee and AC2.');
+const CUR_MIX = PREV_MIX.replace('- [ ] AC2: the widget is blue.', '- [ ] AC2: red `aa` ``bb`` ```cc``` ``dd` ee`.');
+const AC_CHANGED = { key: '## Acceptance criteria', status: 'changed', added: 1, removed: 1 };
+const PLAN_AC2 = { key: '## Plan', by: ['ac2'] };
+const withNotes = (text, line) => text.replace('Mentions `widget.mjs` only.', line);
+const atEndOfNotes = (text, lines) => text.replace('Mentions `widget.mjs` only.\n', `Mentions \`widget.mjs\` only.\n${lines}`);
+const changedOf = (key, status, added, removed) => ({ key, status, added, removed });
+const scopeOf = (change, cfg) => decideSpecScope({ ...SCOPE_INPUT, ...change }, cfg);
+const rulesOf = (scope) => scope.reasons.map((r) => r.rule);
+const detailOf = (scope, rule) => scope.reasons.find((r) => r.rule === rule)?.detail;
+const thresholdCfg = (fullReadAbove) => mergeConfig(DEFAULT_CONFIG, { grill: { fullReadAbove } });
+const NEW_EVERYWHERE = SCOPE_PREV.split('\n').map((l) => (l.trim() ? `${l} (new)` : l)).join('\n');
+const FILLER = Array.from({ length: 100_000 }, (_, i) => `Filler ${i}.\n`).join('');
+const throwingOn = (name) => Object.defineProperty({}, name, { get() { throw new Error('boom'); }, enumerable: true });
+
+test('specSectionDiff: sections, the changed lines and the fraction for the pinned fixtures (#254 AC1)', () => {
+  assert.deepEqual(specSectionDiff(SCOPE_PREV, SCOPE_CUR), {
+    changed: [AC_CHANGED], fraction: { unmatched: 1, larger: 10 },
+    changedLines: ['- [ ] AC2: the widget is red.', '- [ ] AC2: the widget is blue.'], sections: 5, problems: [],
+  });
+  const same = specSectionDiff(SCOPE_PREV, SCOPE_PREV);
+  assert.deepEqual([same.changed, same.fraction], [[], { unmatched: 0, larger: 10 }]);
+  const moved = SCOPE_PREV.replace('## Plan\n1. Build it (AC1, AC2).\n\n', '').concat('\n## Plan\n1. Build it (AC1, AC2).\n');
+  assert.deepEqual(specSectionDiff(SCOPE_PREV, moved).changed, []);
+  const renamed = specSectionDiff(SCOPE_PREV, SCOPE_CUR.replace('## Notes', '## Remarks'));
+  assert.deepEqual([renamed.changed, renamed.fraction], [[AC_CHANGED, changedOf('## Remarks', 'added', 2, 0), changedOf('## Notes', 'removed', 0, 2)], { unmatched: 2, larger: 10 }]);
+  const closing = specSectionDiff(SCOPE_PREV, SCOPE_CUR.replace('## Plan', '## Plan ##'));
+  assert.deepEqual([closing.changed, closing.fraction], [[AC_CHANGED], { unmatched: 2, larger: 10 }]);
+  const none = { changed: [], fraction: null, changedLines: [], sections: 0 };
+  assert.deepEqual(specSectionDiff('', SCOPE_CUR), { ...none, problems: ['empty-spec'] });
+  assert.deepEqual(specSectionDiff(null, SCOPE_CUR), { ...none, problems: ['unreadable'] });
+  assert.deepEqual(specSectionDiff(SCOPE_PREV, `${SCOPE_CUR}\n\`\`\`\nopen\n`), { ...none, problems: ['unclosed-fence'] });
+  const rep = specSectionDiff(REP_PREV, REP_CUR);
+  assert.deepEqual([rep.changed, rep.changedLines, rep.fraction], [[changedOf('## Notes', 'changed', 2, 0)], ['Y AC3.', 'X AC1.'], { unmatched: 2, larger: 12 }]);
+  const sub = specSectionDiff(SUB_PREV, SUB_CUR);
+  assert.deepEqual([sub.changed, sub.changedLines, sub.fraction], [[changedOf('## AC7 cases > ### Sub', 'added', 2, 0)], ['### Sub', 'One.'], { unmatched: 2, larger: 7 }]);
+  assert.deepEqual(specSectionDiff(DUP_PREV, DUP_CUR).problems, ['duplicate-heading']);
+  assert.deepEqual(specSectionDiff(SCOPE_PREV, CASE_CUR).problems, ['duplicate-heading']);
+  const forged = specSectionDiff(SCOPE_PREV, FORGED);
+  assert.deepEqual([forged.problems, forged.changed, forged.fraction], [[], [AC_CHANGED, changedOf('## (before the first heading)', 'added', 2, 0)], { unmatched: 3, larger: 12 }]);
+  for (const bad of [undefined, 1, {}, ['x']]) assert.deepEqual(specSectionDiff(SCOPE_PREV, bad).problems, ['unreadable']);
+  assert.deepEqual(specSectionDiff(throwingOn('x'), SCOPE_CUR).problems, ['unreadable']);
+});
+
+test('specSectionDiff: heading keys are normalised (#254 AC2)', () => {
+  const keysOf = (text) => specSectionDiff('x\n', `x\n${text}\n`).changed.map((c) => c.key);
+  assert.deepEqual(keysOf('##   Goal  \nA.'), ['## Goal']);
+  assert.deepEqual(keysOf('##Goal\n#### Goal'), ['(before the first heading)']);
+  assert.deepEqual(keysOf('   ## Goal\nA.'), ['## Goal']);
+  assert.deepEqual(keysOf('    ## Goal'), ['(before the first heading)']);
+  assert.deepEqual(keysOf('## C#\nA.'), ['## C#']);
+  assert.deepEqual(keysOf('## ##\nA.'), ['## ']);
+  assert.deepEqual(specSectionDiff('x\n', '### Case\nA.\n').changed.map((c) => c.key), ['## (before the first heading) > ### Case', '(before the first heading)']);
+  assert.deepEqual(keysOf(`## Go${String.fromCharCode(0x2028)}al\nA.`), ['## Go al']);
+});
+
+test('touchedSections: the unchanged sections naming an identifier the change added or changed (#254 AC3)', () => {
+  const touchedBy = (prev, cur) => touchedSections(specSectionDiff(prev, cur), cur);
+  assert.deepEqual(touchedBy(SCOPE_PREV, SCOPE_CUR), { touched: [PLAN_AC2], problems: [] });
+  assert.deepEqual(touchedBy(SCOPE_PREV, SCOPE_EDGE).touched, [{ key: '## Plan', by: ['ac1', 'ac2'] }]);
+  const near = (text) => withNotes(text, 'Mentions AC20 only.');
+  assert.deepEqual(touchedBy(near(SCOPE_PREV), near(SCOPE_CUR)).touched, [PLAN_AC2]);
+  const lower = (text) => withNotes(text, 'Mentions ac2 only.');
+  assert.deepEqual(touchedBy(lower(SCOPE_PREV), lower(SCOPE_CUR)).touched, [PLAN_AC2, { key: '## Notes', by: ['ac2'] }]);
+  assert.deepEqual(touchedBy(PREV_MIX, CUR_MIX).touched, [PLAN_AC2, { key: '## Notes', by: ['aa', 'bb', 'cc', 'ee', 'ac2'] }]);
+  assert.deepEqual(touchedSections({ changed: [], changedLines: ['| since=max | 0 | pass |'] }, '## Plan\nUses since=max.\n'), { touched: [], problems: [] });
+  assert.deepEqual(touchedSections({ changed: [], changedLines: ['| S1 missing | 0 | pass |'] }, '## Plan\nCovers S1.\n'), { touched: [{ key: '## Plan', by: ['s1'] }], problems: [] });
+  const dotted = (text) => withNotes(text, 'Mentions factory.lib.core.mjs only.');
+  const cited = dotted(SCOPE_CUR).replace('is red.', 'is red, see `factory/lib/core.mjs`.');
+  assert.deepEqual(touchedBy(dotted(SCOPE_PREV), cited).touched, [PLAN_AC2, { key: '## Notes', by: ['factory lib core mjs'] }]);
+  assert.deepEqual(touchedSections({ changed: [], changedLines: ['`|---|`'] }, '## Plan\n|---|\n'), { touched: [], problems: [] });
+  assert.deepEqual(touchedSections(null, SCOPE_CUR), { touched: [], problems: ['error'] });
+  for (const diff of [[], { changed: [], changedLines: [1] }, { changed: {}, changedLines: [] }, { changed: [] }, throwingOn('changed')]) {
+    assert.deepEqual(touchedSections(diff, SCOPE_CUR), { touched: [], problems: ['error'] });
+  }
+  assert.deepEqual(touchedSections({ changed: [], changedLines: [] }, null), { touched: [], problems: ['unreadable'] });
+  assert.deepEqual(touchedSections({ changed: [], changedLines: ['AC1'] }, DUP_CUR), { touched: [], problems: ['duplicate-heading'] });
+  assert.deepEqual(touchedBy(REP_PREV, REP_CUR).touched, [{ key: '## Acceptance criteria', by: ['ac1'] }, { key: '## Plan', by: ['ac1'] }]);
+  assert.deepEqual(touchedSections({ changed: [], changedLines: ['Y AC3.', 'X AC1.'] }, '## Plan\nCovers AC1 and AC3.\n'), { touched: [{ key: '## Plan', by: ['ac3', 'ac1'] }], problems: [] });
+  assert.deepEqual(touchedBy(SUB_PREV, SUB_CUR), { touched: [], problems: [] });
+  assert.deepEqual(touchedSections({ changed: [], changedLines: ['`one two three four five six seven eight nine`'] }, '## Plan\none two three four five six seven eight ten\n').touched, [{ key: '## Plan', by: ['one two three four five six seven eight'] }], 'an identifier keeps its first 8 tokens');
+});
+
+test('decideSpecScope: no scope outside a round 2+ spec check, and a throw becomes a full read (#254 AC4)', () => {
+  assert.deepEqual(decideSpecScope(SCOPE_INPUT), SCOPE_BASE);
+  for (const input of [null, undefined, [null], [], 'x', { ...SCOPE_INPUT, job: null }, { ...SCOPE_INPUT, job: [] }]) assert.equal(decideSpecScope(input), null);
+  for (const job of [{ stage: 'spec' }, { specRound: 1 }, { specRound: '2' }, { specRound: 2 ** 53 }, { specRound: 2.5 }]) assert.equal(scopeOf({ job: { ...SCOPE_JOB, ...job } }), null);
+  assert.equal(decideSpecScope(throwingOn('job')), null);
+  assert.equal(decideSpecScope({ job: throwingOn('stage') }), null);
+  assert.equal(decideSpecScope({ job: Object.defineProperty({ stage: 'grill' }, 'specRound', { get() { throw new Error('boom'); } }) }), null);
+  const input = Object.defineProperty({ job: SCOPE_JOB, current: SCOPE_CUR, designBefore: null, designNow: null }, 'previous', { get() { throw new Error('boom'); } });
+  assert.deepEqual(decideSpecScope(input), { round: 2, since: 1, read: 'full', reasons: [{ rule: 'error', detail: 'The factory could not work out what changed.' }], fraction: null, threshold: null, changed: [], touched: [] });
+  const scope = decideSpecScope(SCOPE_INPUT, null);
+  assert.deepEqual([scope.read, rulesOf(scope)], ['full', ['config']]);
+});
+
+test('decideSpecScope: every reason that applies is listed, in order (#254 AC5)', () => {
+  const both = scopeOf({ previous: null, designNow: false });
+  assert.deepEqual(rulesOf(both), ['no-snapshot', 'unreadable']);
+  assert.equal(detailOf(both, 'no-snapshot'), '`spec-1.md`, the spec as round 1 checked it, is missing, so the factory cannot tell what changed.');
+  assert.equal(detailOf(both, 'unreadable'), 'The factory could not read `design.md`.');
+  const current = scopeOf({ current: null });
+  assert.deepEqual([rulesOf(current), detailOf(current, 'unreadable')], [['unreadable'], 'The factory could not read `spec.md`.']);
+  assert.equal(detailOf(scopeOf({ previous: 1, current: false, designBefore: {}, designNow: [] }), 'unreadable'), 'The factory could not read `spec-1.md`, `spec.md`, `design-1.md`, `design.md`.');
+  const same = scopeOf({ current: SCOPE_PREV });
+  assert.deepEqual([rulesOf(same), same.fraction, same.changed, same.touched], [['unchanged'], { unmatched: 0, larger: 10 }, [], []]);
+  assert.equal(detailOf(same, 'unchanged'), 'No section changed since round 1: the spec is the same, or only its sections moved.');
+  const zero = scopeOf({ current: SCOPE_PREV }, thresholdCfg(0));
+  assert.deepEqual(rulesOf(zero), ['unchanged', 'over-threshold']);
+  assert.equal(detailOf(zero, 'over-threshold'), '`grill.fullReadAbove` is 0, so the whole spec is always read.');
+  assert.equal(detailOf(scopeOf({ current: '' }), 'empty-spec'), 'The spec or its round-1 copy has no text.');
+  assert.equal(detailOf(scopeOf({ current: `${SCOPE_CUR}\`\`\`\n` }), 'unclosed-fence'), 'The spec or its round-1 copy has a code fence that never closes, so its sections cannot be told apart.');
+  assert.equal(detailOf(scopeOf({ current: DUP_CUR }), 'duplicate-heading'), 'The spec or its round-1 copy has two sections under the same heading, so they cannot be told apart.');
+  assert.equal(detailOf(scopeOf({}, {}), 'config'), '`grill.fullReadAbove` is not a number from 0 to 1, so the factory cannot tell how much change is too much.');
+  const many = scopeOf({ current: '', designNow: 'x', job: { ...SCOPE_JOB, mistakes: null } }, {});
+  assert.deepEqual(rulesOf(many), ['empty-spec', 'config', 'design-changed', 'human-feedback']);
+  assert.deepEqual([many.fraction, many.threshold, many.changed, many.touched], [null, null, [], []]);
+});
+
+test('decideSpecScope: the share of changed lines is unmatched over the larger spec (#254 AC6)', () => {
+  const edge = scopeOf({ current: SCOPE_EDGE });
+  assert.equal(edge.read, 'sections');
+  assert.deepEqual(edge.fraction, { unmatched: 4, larger: 10 });
+  assert.deepEqual(edge.changed, [changedOf('## Goal', 'changed', 1, 1), changedOf('## Acceptance criteria', 'changed', 2, 2), changedOf('## Notes', 'changed', 1, 1)]);
+  assert.deepEqual(edge.touched, [{ key: '## Plan', by: ['ac1', 'ac2'] }]);
+  assert.equal(edge.changed.reduce((n, c) => n + c.added + c.removed, 0), 8, 'added plus removed would be 8 of 10, a full read');
+  const past = scopeOf({ current: SCOPE_PAST });
+  assert.deepEqual(rulesOf(past), ['over-threshold']);
+  assert.equal(detailOf(past, 'over-threshold'), '5 of 10 lines changed, more than `grill.fullReadAbove` (0.4) of the spec.');
+});
+
+test('decideSpecScope: human feedback since the previous spec check began reads the whole spec (#254 AC7)', () => {
+  const GAVE = "A human gave feedback since round 1's spec check began.";
+  const UNSURE = "The factory could not tell whether a human gave feedback since round 1's spec check began.";
+  const withJob = (job) => scopeOf({ job: { ...SCOPE_JOB, ...job } });
+  const mistakes = (...more) => ({ mistakes: [...SCOPE_JOB.mistakes, ...more] });
+  const feedback = (scope) => (scope.read === 'sections' ? null : detailOf(scope, 'human-feedback'));
+  const at = (time) => `2026-01-01T${time}:00.000Z`;
+  assert.equal(feedback(withJob(mistakes({ kind: 'human-correction', at: at('01:00') }))), GAVE);
+  assert.equal(feedback(withJob(mistakes({ kind: 'human-answer', at: at('00:10') }, { kind: 'human-answer', at: at('00:20') }))), null);
+  assert.equal(feedback(withJob(mistakes({ kind: 'human-answer', at: at('02:30'), detail: 'The human accepted every recommended answer in grill-1.md.' }))), GAVE);
+  const accepted = SCOPE_JOB.history.map((h, i) => (i === 3 ? { ...h, note: 'human accepted the recommended answers' } : h));
+  assert.equal(feedback(withJob({ history: accepted })), null);
+  assert.equal(feedback(withJob(mistakes({ kind: 'human-answer', at: 'not a date' }))), UNSURE);
+  assert.equal(feedback(withJob(mistakes({ kind: 'human-answer', at: 5 }))), UNSURE);
+  assert.equal(feedback(withJob(mistakes({ kind: 'human-answer', at: 'not a date' }, { kind: 'human-answer', at: at('02:30') }))), GAVE, 'the first variant wins');
+  assert.equal(feedback(withJob({ history: [SCOPE_JOB.history[4]] })), UNSURE);
+  assert.equal(feedback(withJob({ history: 'x' })), UNSURE);
+  assert.equal(feedback(withJob({ mistakes: null })), UNSURE);
+  assert.equal(feedback(withJob({ mistakes: undefined })), null);
+  assert.equal(feedback(withJob({ history: SCOPE_JOB.history.map((h, i) => (i === 2 ? { ...h, at: 'never' } : h)) })), UNSURE);
+  assert.deepEqual(withJob({ history: SCOPE_JOB.history.map((h, i) => (i === 4 ? { ...h, at: 'never' } : h)) }), SCOPE_BASE);
+  assert.deepEqual(withJob(mistakes('human-answer', null, { kind: 'spec-gap', at: 'never' })), SCOPE_BASE);
+});
+
+test('decideSpecScope: design.md changed since the previous round reads the whole spec (#254 AC8)', () => {
+  const design = (designBefore, designNow) => scopeOf({ designBefore, designNow });
+  const before = '# Design\nX.\n';
+  assert.equal(design(before, '# Design\n\n  X.   \n').read, 'sections');
+  assert.equal(detailOf(design(before, '# Design\nY.\n'), 'design-changed'), '`design.md` changed since round 1.');
+  assert.equal(detailOf(design(before, null), 'design-changed'), '`design.md` was removed since round 1.');
+  assert.equal(detailOf(design(null, '# Design\n'), 'design-changed'), '`design.md` has no copy from round 1 to compare (the round may predate design copies), so it counts as changed.');
+  assert.equal(design(null, null).read, 'sections');
+  assert.equal(design(before, before).read, 'sections');
+  const unreadable = design(before, false);
+  assert.deepEqual([rulesOf(unreadable), detailOf(unreadable, 'unreadable')], [['unreadable'], 'The factory could not read `design.md`.']);
+});
+
+test('decideSpecScope: grill.fullReadAbove is a number from 0 to 1, 0.4 by default (#254 AC9)', () => {
+  assert.deepEqual(DEFAULT_CONFIG.grill, { fullReadAbove: 0.4 });
+  for (const value of ['0.4', NaN, Infinity, -0.1, 1.5, null]) {
+    const scope = scopeOf({}, thresholdCfg(value));
+    assert.deepEqual([rulesOf(scope), scope.threshold], [['config'], null], String(value));
+  }
+  for (const cfg of [{}, { ...DEFAULT_CONFIG, grill: {}, fullReadAbove: 0.4 }]) assert.deepEqual(rulesOf(scopeOf({}, cfg)), ['config']);
+  const all = scopeOf({ current: NEW_EVERYWHERE }, thresholdCfg(1));
+  assert.deepEqual([all.read, all.fraction], ['sections', { unmatched: 10, larger: 10 }]);
+  const lines = { '## Goal': 2, '## Acceptance criteria': 3, '## Plan': 2, '## Notes': 2 };
+  assert.deepEqual(all.changed, [
+    changedOf('(before the first heading)', 'changed', 1, 1),
+    ...Object.entries(lines).map(([k, n]) => changedOf(`${k} (new)`, 'added', n, 0)),
+    ...Object.entries(lines).map(([k, n]) => changedOf(k, 'removed', 0, n)),
+  ]);
+  assert.equal(scopeOf({}, thresholdCfg(0.5)).threshold, 0.5);
+});
+
+// The scope section a brief carries: from its heading up to "## Lessons from earlier jobs"; null when it has none.
+const SCOPE_BRIEF_JOB = { title: 'Scoped', type: 'feature', surfaces: [] };
+const scopeBlock = (scope, role = 'grill') => {
+  const text = renderBrief(SCOPE_BRIEF_JOB, [], DEFAULT_CONFIG, [], role, null, scope);
+  const at = text.search(/^## (Spec changes since round|Read the whole spec)/m);
+  return at < 0 ? null : text.slice(at, text.indexOf('## Lessons from earlier jobs'));
+};
+const SCOPE_SENTENCE = "`spec-1.md` holds the spec as round 1's spec check read it. Raise new questions for a human, and new gaps you find by reading the spec, only in the sections listed here as changed or touched, and read the rest of the spec only to check them. The rest of the grill file is not limited by section: each item listed under \"## Earlier spec check items\" still needs its row in \"## Earlier gaps\", each row of \"## Lessons waiting for a check\" judges the whole spec and a gap it finds is raised wherever it sits, and \"## Probes beyond the spec\" and \"## Claims checked\" may cover any section.";
+const fullNotice = (...details) => ['## Read the whole spec', '', 'This round, read the whole spec, not only the sections that changed, because:', '', ...details.map((d) => `- ${d}`), '', ''].join('\n');
+const UNREADABLE_SCOPE = fullNotice('The factory could not work out what changed.');
+const fromChanged = (scope) => { const block = scopeBlock(scope); return block.slice(block.indexOf('Changed sections:')); };
+
+test('renderBrief: the full and grill briefs show the scope, and no scope changes nothing (#254 AC10)', () => {
+  assert.equal(scopeBlock(SCOPE_BASE), [
+    '## Spec changes since round 1', '', SCOPE_SENTENCE, '', 'Changed sections:', '', '- `## Acceptance criteria`: changed, 1 line added, 1 removed', '',
+    'Touched sections, unchanged but naming something the change added or changed:', '', '- `## Plan`, naming `ac2`', '',
+    '1 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '', '',
+  ].join('\n'));
+  assert.equal(scopeBlock(SCOPE_BASE, null), scopeBlock(SCOPE_BASE));
+  for (const role of BRIEF_ROLES.filter((r) => r !== 'grill')) assert.equal(scopeBlock(SCOPE_BASE, role), null, role);
+  for (const role of [null, ...BRIEF_ROLES]) {
+    const today = renderBrief(SCOPE_BRIEF_JOB, [], DEFAULT_CONFIG, [], role, null);
+    assert.equal(renderBrief(SCOPE_BRIEF_JOB, [], DEFAULT_CONFIG, [], role, null, null), today);
+    assert.equal(renderBrief(SCOPE_BRIEF_JOB, [], DEFAULT_CONFIG, [], role, null, undefined), today);
+  }
+  const files = renderBriefs(SCOPE_BRIEF_JOB, [], DEFAULT_CONFIG, [], null, SCOPE_BASE);
+  assert.equal(files['brief-grill.md'], renderBrief(SCOPE_BRIEF_JOB, [], DEFAULT_CONFIG, [], 'grill', null, SCOPE_BASE));
+  assert.equal(files['brief.md'], renderBrief(SCOPE_BRIEF_JOB, [], DEFAULT_CONFIG, [], null, null, SCOPE_BASE));
+  assert.equal(fromChanged(scopeOf({ current: SCOPE_EDGE })), [
+    'Changed sections:', '', '- `## Goal`: changed, 1 line added, 1 removed', '- `## Acceptance criteria`: changed, 2 lines added, 2 removed', '- `## Notes`: changed, 1 line added, 1 removed', '',
+    'Touched sections, unchanged but naming something the change added or changed:', '', '- `## Plan`, naming `ac1`, `ac2`', '',
+    '4 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '', '',
+  ].join('\n'));
+  const swapped = SCOPE_PREV.replace('- [ ] AC1: the widget exists.\n- [ ] AC2: the widget is blue.', '- [ ] AC2: the widget is blue.\n- [ ] AC1: the widget exists.');
+  assert.equal(fromChanged(scopeOf({ current: swapped })), [
+    'Changed sections:', '', '- `## Acceptance criteria`: changed, 0 lines added, 0 removed', '', 'Touched sections: none.', '',
+    '0 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '', '',
+  ].join('\n'));
+  const statuses = { ...SCOPE_BASE, changed: [changedOf('## A', 'added', 1, 0), changedOf('## B', 'removed', 0, 2)] };
+  assert.ok(scopeBlock(statuses).includes('\n- `## A`: added, 1 line\n- `## B`: removed, 2 lines\n'), scopeBlock(statuses));
+  assert.equal(scopeBlock(scopeOf({ previous: null, designNow: false })), fullNotice('`spec-1.md`, the spec as round 1 checked it, is missing, so the factory cannot tell what changed.', 'The factory could not read `design.md`.'));
+  const odd = { ...SCOPE_BASE, changed: [changedOf('## a`b', 'changed', 1, 1), changedOf('## c\x85d', 'changed', 1, 1), changedOf('`e', 'changed', 1, 1)] };
+  assert.ok(scopeBlock(odd).includes('\n- ``## a`b``: changed, 1 line added, 1 removed\n- `## c d`: changed, 1 line added, 1 removed\n- `` `e ``: changed'), scopeBlock(odd));
+  assert.equal(scopeBlock({ ...SCOPE_BASE, touched: [{ key: '## Plan', by: [] }] }), UNREADABLE_SCOPE);
+});
+
+test('renderBrief: a scope that is not readable renders the full notice and never throws (#254 AC10)', () => {
+  const throwing = Object.defineProperty({ ...SCOPE_BASE }, 'changed', { get() { throw new Error('boom'); }, enumerable: true });
+  const full = { ...SCOPE_BASE, read: 'full', reasons: [{ rule: 'unchanged', detail: 'x' }] };
+  const bad = [
+    'x', [], 1, throwing, { ...SCOPE_BASE, round: 1, since: 0 }, { ...SCOPE_BASE, since: 2 }, { ...SCOPE_BASE, read: 'some' },
+    { ...SCOPE_BASE, reasons: null }, { ...SCOPE_BASE, changed: {} }, { ...SCOPE_BASE, touched: 'x' },
+    { ...full, reasons: [{ rule: 'too-large', detail: 'x' }] }, { ...full, reasons: [{ rule: 'unchanged', detail: '' }] }, { ...full, reasons: [null] },
+    { ...SCOPE_BASE, changed: [{ ...AC_CHANGED, key: 1 }] }, { ...SCOPE_BASE, changed: [{ ...AC_CHANGED, status: 'moved' }] },
+    { ...SCOPE_BASE, changed: [{ ...AC_CHANGED, added: -1 }] }, { ...SCOPE_BASE, changed: [{ ...AC_CHANGED, removed: 1.5 }] },
+    { ...SCOPE_BASE, touched: [{ key: '## Plan', by: [''] }] }, { ...SCOPE_BASE, touched: [{ key: null, by: ['a'] }] }, { ...SCOPE_BASE, touched: [[]] },
+    { ...SCOPE_BASE, reasons: full.reasons }, { ...SCOPE_BASE, changed: [] }, { ...SCOPE_BASE, fraction: null }, { ...SCOPE_BASE, fraction: { unmatched: 2, larger: 1 } },
+    { ...SCOPE_BASE, fraction: { unmatched: 0, larger: 0 } }, { ...SCOPE_BASE, fraction: { unmatched: '1', larger: 10 } },
+    { ...SCOPE_BASE, threshold: null }, { ...SCOPE_BASE, threshold: 1.5 }, { ...full, reasons: [] },
+  ];
+  bad.forEach((scope, i) => assert.equal(scopeBlock(scope), UNREADABLE_SCOPE, `bad scope ${i}`));
+  assert.equal(scopeBlock(full), fullNotice('x'));
+  assert.equal(scopeBlock({ ...full, reasons: [{ rule: 'error', detail: 'a\nb' }] }), fullNotice('a b'));
+});
+
+test('renderBrief and renderBriefs document the scope (#254 AC11)', () => {
+  const source = readFileSync(new URL('../factory/lib/core.mjs', import.meta.url), 'utf8');
+  assert.ok(source.includes(" * scope: decideSpecScope's result, shown in the full and grill briefs; null adds nothing."));
+  assert.match(source, /\/\*\* Every brief file a job folder holds[^\n]* scope as renderBrief\. \*\/\r?\nexport function renderBriefs/);
+});
+
+test('decideSpecScope: Boundary probes (#254)', () => {
+  const [pass, hold] = ['sections', 'full'];
+  const fence = '```';
+  const IS_0 = '`grill.fullReadAbove` is 0, so the whole spec is always read.';
+  const at = (time) => `2026-01-01T${time}:00.000Z`;
+  const job = (more) => ({ job: { ...SCOPE_JOB, ...more } });
+  const grillAt = (index, when) => job({ history: SCOPE_JOB.history.map((h, i) => (i === index ? { ...h, at: when } : h)) });
+  const rows = [
+    ['S1 missing', { previous: '# Spec: Fixture\nLine one.\nLine two.\nLine three.\n', current: '# Spec: Fixture\nLine one.\nLine two.\nLine 3.\n' }, pass, { fraction: { unmatched: 1, larger: 4 }, changed: [changedOf('(before the first heading)', 'changed', 1, 1)], touched: [] }],
+    ['S1 twice', { current: `${SCOPE_CUR}\n## Goal\nAgain.\n` }, hold, { rules: ['duplicate-heading'], fraction: null }],
+    ['S1 stray', { current: atEndOfNotes(SCOPE_CUR, `${fence}\n## Goal\n${fence}\n`) }, pass, { changed: [AC_CHANGED, changedOf('## Notes', 'changed', 3, 0)], fraction: { unmatched: 4, larger: 13 }, touched: [PLAN_AC2] }],
+    ['renamed', { current: SCOPE_CUR.replace('## Notes', '## Remarks') }, pass, { changed: [AC_CHANGED, changedOf('## Remarks', 'added', 2, 0), changedOf('## Notes', 'removed', 0, 2)], fraction: { unmatched: 2, larger: 10 }, touched: [PLAN_AC2] }],
+    ['closing run', { current: SCOPE_CUR.replace('## Plan', '## Plan ##') }, pass, { changed: [AC_CHANGED], fraction: { unmatched: 2, larger: 10 } }],
+    ['unclosed', { current: `${SCOPE_CUR}\n${fence}\nopen\n` }, hold, { rules: ['unclosed-fence'] }],
+    ['moved', { current: SCOPE_PREV.replace('## Plan\n1. Build it (AC1, AC2).\n\n', '').concat('\n## Plan\n1. Build it (AC1, AC2).\n') }, hold, { rules: ['unchanged'], fraction: { unmatched: 0, larger: 10 } }],
+    ['near id', { previous: withNotes(SCOPE_PREV, 'Mentions AC20 only.'), current: withNotes(SCOPE_CUR, 'Mentions AC20 only.') }, pass, { touched: [PLAN_AC2] }],
+    ['lower-case id', { previous: withNotes(SCOPE_PREV, 'Mentions ac2 only.'), current: withNotes(SCOPE_CUR, 'Mentions ac2 only.') }, pass, { touched: [PLAN_AC2, { key: '## Notes', by: ['ac2'] }] }],
+    ['mixed runs', { previous: PREV_MIX, current: CUR_MIX }, pass, { fraction: { unmatched: 1, larger: 10 }, touched: [PLAN_AC2, { key: '## Notes', by: ['aa', 'bb', 'cc', 'ee', 'ac2'] }] }],
+    ['renamed parent', { previous: atEndOfNotes(SCOPE_PREV, '\n### Sub\nOne.\n'), current: atEndOfNotes(SCOPE_CUR, '\n### Sub\nOne.\n').replace('## Notes', '## Remarks') }, pass, {
+      changed: [AC_CHANGED, changedOf('## Remarks', 'added', 2, 0), changedOf('## Remarks > ### Sub', 'added', 2, 0), changedOf('## Notes', 'removed', 0, 2), changedOf('## Notes > ### Sub', 'removed', 0, 2)],
+      fraction: { unmatched: 2, larger: 12 }, touched: [PLAN_AC2],
+    }],
+    ['setext', { current: atEndOfNotes(SCOPE_CUR, 'Extra\n---\n') }, pass, { changed: [AC_CHANGED, changedOf('## Notes', 'changed', 2, 0)], fraction: { unmatched: 3, larger: 12 } }],
+    ['CRLF', { previous: SCOPE_PREV.replace(/\n/g, '\r\n') }, pass, { base: true }],
+    ['S2 missing, S5 missing, S6 missing', {}, pass, { base: true }],
+    ['S2 twice', { current: SCOPE_CUR.replace('Make the widget.\n', 'Make the widget.\n\n### Case\nTwo.\n').replace('only.\n', 'only.\n\n### Case\nOne.\n') }, pass, {
+      changed: [changedOf('## Goal > ### Case', 'added', 2, 0), AC_CHANGED, changedOf('## Notes > ### Case', 'added', 2, 0)], fraction: { unmatched: 5, larger: 14 },
+    }],
+    ['S2 stray', { current: atEndOfNotes(SCOPE_CUR, '#### Deep\nOne.\n') }, pass, { changed: [AC_CHANGED, changedOf('## Notes', 'changed', 2, 0)], fraction: { unmatched: 3, larger: 12 } }],
+    ['subheading twice', { current: atEndOfNotes(SCOPE_CUR, '\n### Case\nA.\n\n### Case\nB.\n') }, hold, { rules: ['duplicate-heading'] }],
+    ['S3 missing', { previous: null }, hold, { rules: ['no-snapshot'], fraction: null }],
+    ['S3 twice', { current: SCOPE_PREV }, hold, { rules: ['unchanged'], fraction: { unmatched: 0, larger: 10 } }],
+    ['S3 stray', { previous: false }, hold, { rules: ['unreadable'], detail: ['unreadable', 'The factory could not read `spec-1.md`.'] }],
+    ['current null', { current: null }, hold, { rules: ['unreadable'], detail: ['unreadable', 'The factory could not read `spec.md`.'] }],
+    ['since=0', job({ specRound: 1 }), null],
+    ['stage spec', job({ stage: 'spec' }), null],
+    ['since=max', job({ specRound: Number.MAX_SAFE_INTEGER }), pass, { round: Number.MAX_SAFE_INTEGER, since: Number.MAX_SAFE_INTEGER - 1 }],
+    ['since=max+1', job({ specRound: 2 ** 53 }), null],
+    ['round string', job({ specRound: '2' }), null],
+    ['unmatched=0', { current: SCOPE_PREV.replace('- [ ] AC1: the widget exists.\n- [ ] AC2: the widget is blue.', '- [ ] AC2: the widget is blue.\n- [ ] AC1: the widget exists.') }, pass, { changed: [changedOf('## Acceptance criteria', 'changed', 0, 0)], fraction: { unmatched: 0, larger: 10 }, touched: [] }],
+    ['unmatched=max', { current: NEW_EVERYWHERE, cfg: thresholdCfg(1) }, pass, { fraction: { unmatched: 10, larger: 10 }, changedCount: 9 }],
+    ['larger=0', { previous: '', current: '' }, hold, { rules: ['empty-spec'] }],
+    ['larger=max', { previous: atEndOfNotes(SCOPE_PREV, FILLER), current: atEndOfNotes(SCOPE_CUR, FILLER) }, pass, { changed: [AC_CHANGED], fraction: { unmatched: 1, larger: 100_010 }, touched: [PLAN_AC2] }],
+    ['R1 edge', { current: SCOPE_EDGE }, pass, { fraction: { unmatched: 4, larger: 10 }, touched: [{ key: '## Plan', by: ['ac1', 'ac2'] }] }],
+    ['R1 past', { current: SCOPE_PAST }, hold, { rules: ['over-threshold'] }],
+    ['S4 missing', { cfg: {} }, hold, { rules: ['config'], threshold: null }],
+    ['S4 twice', { cfg: thresholdCfg(0.5) }, pass, { threshold: 0.5 }],
+    ['S4 stray', { cfg: { ...DEFAULT_CONFIG, grill: {}, fullReadAbove: 0.4 } }, hold, { rules: ['config'] }],
+    ['threshold=0', { cfg: thresholdCfg(0) }, hold, { rules: ['over-threshold'], detail: ['over-threshold', IS_0] }],
+    ['threshold=max+1', { cfg: thresholdCfg(1.5) }, hold, { rules: ['config'] }],
+    ['threshold string', { cfg: thresholdCfg('0.4') }, hold, { rules: ['config'] }],
+    ['threshold -0', { cfg: thresholdCfg(-0) }, hold, { rules: ['over-threshold'], detail: ['over-threshold', IS_0] }],
+    ['threshold 1 unchanged', { current: SCOPE_PREV, cfg: thresholdCfg(1) }, hold, { rules: ['unchanged'], fraction: { unmatched: 0, larger: 10 } }],
+    ['S5 twice', { designBefore: '# Design\nX.\n', designNow: '# Design\nX.\n' }, pass],
+    ['S5 stray', { designNow: '# Design\n' }, hold, { rules: ['design-changed'], detail: ['design-changed', '`design.md` has no copy from round 1 to compare (the round may predate design copies), so it counts as changed.'] }],
+    ['design whitespace', { designBefore: '# Design\nX.\n', designNow: '# Design\n\n  X.  \n' }, pass],
+    ['design removed', { designBefore: '# Design\nX.\n', designNow: null }, hold, { rules: ['design-changed'], detail: ['design-changed', '`design.md` was removed since round 1.'] }],
+    ['design false', { designNow: false }, hold, { rules: ['unreadable'], detail: ['unreadable', 'The factory could not read `design.md`.'] }],
+    ['S6 twice', job({ mistakes: [...SCOPE_JOB.mistakes, { kind: 'human-answer', at: at('00:10') }, { kind: 'human-answer', at: at('00:20') }] }), pass],
+    ['S6 stray', job({ mistakes: [{ kind: 'human-answer', at: 'not a date' }] }), hold, { rules: ['human-feedback'], detail: ['human-feedback', "The factory could not tell whether a human gave feedback since round 1's spec check began."] }],
+    ['at start', job({ mistakes: [{ kind: 'human-correction', at: at('01:00') }] }), hold, { rules: ['human-feedback'] }],
+    ['acceptance text', job({ mistakes: [{ kind: 'human-answer', at: at('02:30'), detail: 'The human accepted every recommended answer in grill-1.md.' }] }), hold, { rules: ['human-feedback'] }],
+    ['one grill visit', job({ history: [SCOPE_JOB.history[4]] }), hold, { rules: ['human-feedback'] }],
+    ['mistakes null', job({ mistakes: null }), hold, { rules: ['human-feedback'] }],
+    ['first grill never', grillAt(2, 'never'), hold, { rules: ['human-feedback'] }],
+    ['last grill never', grillAt(4, 'never'), pass, { base: true }],
+    ['string mistake', job({ mistakes: [...SCOPE_JOB.mistakes, 'human-answer'] }), pass, { base: true }],
+    ['repeated line', { previous: REP_PREV, current: REP_CUR }, pass, { changed: [changedOf('## Notes', 'changed', 2, 0)], fraction: { unmatched: 2, larger: 12 }, touched: [{ key: '## Acceptance criteria', by: ['ac1'] }, { key: '## Plan', by: ['ac1'] }] }],
+    ['added subsection', { previous: SUB_PREV, current: SUB_CUR }, pass, { changed: [changedOf('## AC7 cases > ### Sub', 'added', 2, 0)], fraction: { unmatched: 2, larger: 7 }, touched: [] }],
+    ['forged', { current: FORGED }, pass, { changed: [AC_CHANGED, changedOf('## (before the first heading)', 'added', 2, 0)], fraction: { unmatched: 3, larger: 12 }, touched: [PLAN_AC2] }],
+    ['dup', { previous: DUP_PREV, current: DUP_CUR }, hold, { rules: ['duplicate-heading'], fraction: null }],
+    ['case', { current: CASE_CUR }, hold, { rules: ['duplicate-heading'], fraction: null }],
+    ['previous empty', { previous: '' }, hold, { rules: ['empty-spec'], fraction: null }],
+    ['previous blank', { previous: '\n\n\n' }, hold, { rules: ['empty-spec'], fraction: null }],
+  ];
+  for (const [name, { cfg, ...change }, expected, note = {}] of rows) {
+    const scope = scopeOf(change, cfg ?? DEFAULT_CONFIG);
+    assert.equal(scope?.read ?? null, expected, name);
+    if (expected === null) continue;
+    if (note.base) assert.deepEqual(scope, SCOPE_BASE, name);
+    if (expected === pass) assert.deepEqual(rulesOf(scope), [], name);
+    else assert.deepEqual([rulesOf(scope), scope.changed, scope.touched], [note.rules, [], []], name);
+    for (const key of ['fraction', 'changed', 'touched', 'threshold', 'round', 'since']) if (key in note) assert.deepEqual(scope[key], note[key], `${name}: ${key}`);
+    if ('changedCount' in note) assert.equal(scope.changed.length, note.changedCount, name);
+    if (note.detail) assert.equal(detailOf(scope, note.detail[0]), note.detail[1], name);
+  }
+});
+
+test('specSectionDiff and touchedSections run in linear time on hostile specs (#254 AC19)', () => {
+  const shapes = {
+    'a heading of spaces and a line separator': (n) => `## ${' '.repeat(n)}${String.fromCharCode(0x2028)}x`,
+    'a heading with a closing run': (n) => `## x${'#'.repeat(n)}y`,
+    'many code spans': (n) => '`a` '.repeat(n / 4),
+    'backtick runs of distinct lengths with no closer': (n) => {
+      const parts = [];
+      for (let k = 1, size = 0; size < n; size += k + 1, k++) parts.push('`'.repeat(k), 'x');
+      return parts.join('');
+    },
+    'many ids': (n) => Array.from({ length: n / 6 }, (_, i) => `AC${i}`).join(' '),
+    'many sections': (n) => Array.from({ length: n / 16 }, (_, i) => `## S${i}\nAC${i}.\n`).join('\n'),
+  };
+  // Each shape goes in Goal, which stays unchanged, and in Notes of the current spec only, so its lines are changed lines.
+  // Its headings are renamed in Notes, so no key repeats.
+  for (const [name, shape] of Object.entries(shapes)) {
+    assertLinear(`#254: ${name}`, (size) => {
+      const text = shape(size);
+      const inGoal = (spec) => spec.replace('Make the widget.', `Make the widget.\n${text}`);
+      const previous = inGoal(SCOPE_PREV);
+      const current = atEndOfNotes(inGoal(SCOPE_CUR), `${text.replace(/^## /gm, '## N')}\n`);
+      return () => touchedSections(specSectionDiff(previous, current), current);
+    });
+  }
+});
+
+test('the scope decision and its readers are anchors, right after listedEarlierItems (#254 AC16)', () => {
+  const { anchors } = DEFAULT_CONFIG.probes;
+  const at = anchors.indexOf('listedEarlierItems');
+  assert.deepEqual(anchors.slice(at + 1, at + 5), ['decideSpecScope', 'specSectionDiff', 'touchedSections', 'fullReadAbove']);
 });
