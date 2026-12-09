@@ -2693,7 +2693,7 @@ export function computeStats(jobs, pricing = {}) {
     for (const [stage, ms] of Object.entries(stageDurations(j))) { sums[stage] = (sums[stage] || 0) + ms; counts[stage] = (counts[stage] || 0) + 1; }
   }
   for (const s of Object.keys(sums)) stats.avgStageMs[s] = Math.round(sums[s] / counts[s]);
-  return { ...stats, ...usageStats(jobs, pricing), sloppyWork: sloppyRates(jobs) };
+  return { ...stats, ...usageStats(jobs, pricing), sloppyWork: sloppyRates(jobs), sloppyWorkByMonth: sloppyRatesByMonth(jobs) };
 }
 
 /**
@@ -2719,6 +2719,91 @@ export function sloppyRates(jobs) {
     return { byStage, byKind };
   } catch {
     return empty();
+  }
+}
+
+export const SLOPPY_MONTHS_MAX = 24;
+
+// The UTC month 'YYYY-MM' of a createdAt job.mjs could have written (exactly its own toISOString()), else null. NaN is
+// checked first: new Date(NaN).toISOString() throws.
+function creationMonth(createdAt) {
+  if (typeof createdAt !== 'string' || Number.isNaN(Date.parse(createdAt))) return null;
+  if (new Date(Date.parse(createdAt)).toISOString() !== createdAt || !/^\d{4}-\d{2}-/.test(createdAt)) return null;
+  return createdAt.slice(0, 7);
+}
+
+/**
+ * sloppyRates for each UTC month of job creation (a cohort: the whole job counts in its creation month), as
+ * { months: [{ month, jobs, byStage, byKind }], undated, dropped }. Months run oldest first without gaps, at most
+ * SLOPPY_MONTHS_MAX of them, ending at the latest job's month. undated counts jobs whose createdAt gives no month,
+ * dropped dated jobs older than the window; both still count in the pooled sloppyRates. Never throws: a throw while
+ * reading a job gives no months at all.
+ */
+export function sloppyRatesByMonth(jobs) {
+  const none = () => ({ months: [], undated: 0, dropped: 0 });
+  try {
+    if (!Array.isArray(jobs)) return none();
+    // Each field is read once, here, so a getter's throw reaches this catch and sloppyRates sees only snapshots.
+    const read = jobs.filter(isPlain).map((job) => ({ month: creationMonth(job.createdAt), snapshot: { history: job.history, sloppyWork: job.sloppyWork } }));
+    const dated = read.filter((r) => r.month !== null);
+    if (!dated.length) return { months: [], undated: read.length, dropped: 0 };
+    const index = (month) => Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1;
+    const spell = (i) => `${String(Math.floor(i / 12)).padStart(4, '0')}-${String((i % 12) + 1).padStart(2, '0')}`;
+    const indices = dated.map((r) => index(r.month));
+    const last = indices.reduce((a, b) => Math.max(a, b));
+    const first = Math.max(indices.reduce((a, b) => Math.min(a, b)), last - SLOPPY_MONTHS_MAX + 1);
+    const groups = new Map();
+    for (let i = first; i <= last; i++) groups.set(spell(i), []);
+    let dropped = 0;
+    for (const r of dated) {
+      if (groups.has(r.month)) groups.get(r.month).push(r.snapshot);
+      else dropped += 1;
+    }
+    const months = [...groups].map(([month, group]) => ({ month, jobs: group.length, ...sloppyRates(group) }));
+    return { months, undated: read.length - dated.length, dropped };
+  } catch {
+    return none();
+  }
+}
+
+/** A job's sloppy work as [{ kind, stage, count }], one row per table kind it has, in SLOPPY_WORK_KINDS order. Never throws. */
+export function sloppyTally(job) {
+  try {
+    if (!isPlain(job)) return [];
+    // sloppyRates owns which entries count, so this tally always agrees with the job's share of the pooled rate.
+    const { byKind } = sloppyRates([{ sloppyWork: job.sloppyWork }]);
+    return Object.keys(SLOPPY_WORK_KINDS).filter((kind) => Object.hasOwn(byKind, kind))
+      .map((kind) => ({ kind, stage: SLOPPY_WORK_KINDS[kind].stage, count: byKind[kind] }));
+  } catch {
+    return [];
+  }
+}
+
+const mistakeCount = (job) => (isPlain(job) && Array.isArray(job.mistakes) ? job.mistakes.length : 0);
+
+/**
+ * What job.learn becomes when a job reaches the terminal `stage`: 'pending' when it made mistakes or handed on sloppy
+ * work, or when it merged cleanly and sampled() picks it at `sampleRate`; otherwise 'none'.
+ */
+export function learnOnFinish(job, stage, sampleRate) {
+  if (!isPlain(job)) return 'none';
+  return mistakeCount(job) > 0 || sloppyTally(job).length > 0 || (stage === 'merged' && sampled(job.id, sampleRate)) ? 'pending' : 'none';
+}
+
+/** Why a finished job owes a retro, for its hand-off line: counts, table kinds and stages only. Never throws. */
+export function retroReason(job) {
+  try {
+    const made = mistakeCount(job);
+    const tally = sloppyTally(job);
+    const mistakes = `it made ${made} mistake(s) along the way`;
+    if (!tally.length) return made ? mistakes : 'it was picked for a routine retro';
+    const total = tally.reduce((n, row) => n + row.count, 0);
+    const list = tally.map((row) => `${row.kind} (${row.stage}) x${row.count}`).join(', ');
+    return made
+      ? `${mistakes}, and handed on ${total} piece(s) of sloppy work: ${list}`
+      : `it handed on ${total} piece(s) of sloppy work along the way: ${list}`;
+  } catch {
+    return 'it was picked for a routine retro';
   }
 }
 

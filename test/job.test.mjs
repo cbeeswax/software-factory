@@ -3002,6 +3002,41 @@ test('a clean merged job can be sampled for a routine retro', () => {
   } finally { r.cleanup(); }
 });
 
+test('a job that finishes with sloppy work and no mistakes owes a retro, and stats shows it by month (#242 AC14, AC16)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Sloppy only');
+    r.jobFile(id, 'spec.md', '# Spec\n');
+    assert.equal(r.job('spec-done', id).code, 1);
+    const stats = JSON.parse(r.job('stats').out);
+    assert.deepEqual(stats.sloppyWorkByMonth.months.map((m) => [m.month, m.byStage.spec.occurrences]), [[r.state(id).createdAt.slice(0, 7), 1]]);
+    assert.deepEqual([stats.sloppyWorkByMonth.undated, stats.sloppyWorkByMonth.dropped], [0, 0]);
+    assert.equal(stats.sloppyWork.byStage.spec.occurrences, 1);
+    const rejected = r.job('reject', id, '--reason', 'not needed');
+    assert.equal(rejected.code, 0);
+    const lines = rejected.out.split(/\r?\n/).map((l) => l.trim());
+    const done = lines.indexOf('DONE: job is rejected, and it handed on 1 piece(s) of sloppy work along the way: spec-no-criteria (spec) x1.');
+    assert.ok(done >= 0, rejected.out);
+    assert.match(lines[done + 1], /^NEXT: .*factory-retro/);
+    assert.deepEqual([r.state(id).learn, r.state(id).mistakes], ['pending', []]);
+    const row = JSON.parse(r.job('queue').out).toLearn.find((j) => j.id === id);
+    assert.deepEqual([row.id, row.mistakes, row.sloppy], [id, 0, 1]);
+    assert.equal(r.job('learned', id).code, 0);
+    assert.equal(r.state(id).learn, 'done');
+  } finally { r.cleanup(); }
+});
+
+test('a job rejected with no mistakes and no sloppy work owes no retro (#242 AC15)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Nothing wrong');
+    const rejected = r.job('reject', id, '--reason', 'not needed');
+    assert.equal(rejected.code, 0);
+    assert.deepEqual([r.state(id).learn, r.state(id).sloppyWork], ['none', []]);
+    assert.equal(rejected.out.trim().split(/\r?\n/).at(-1).trim(), 'DONE: job is rejected.');
+  } finally { r.cleanup(); }
+});
+
 // ---------------------------------------------------------------- usage and cost
 
 // Synthetic transcript lines; nothing is copied from a real transcript.
