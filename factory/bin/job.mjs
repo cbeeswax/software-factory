@@ -67,6 +67,7 @@ import {
   jobOnlyFindings,
   jobRules,
   lastReviewed,
+  learnOnFinish,
   lessonsToFile,
   lessonsToPromote,
   localSplitStatus,
@@ -98,14 +99,15 @@ import {
   renderReroute,
   renderResolvedConflicts,
   renderStall,
+  retroReason,
   reviewFindings,
   reviewRange,
   roundReviewers,
-  sampled,
   scanDiff,
   skippedCheckRows,
   sliceAfterMark,
   sloppyEntry,
+  sloppyTally,
   slugify,
   stageDurations,
   stalledJobs,
@@ -192,9 +194,9 @@ function transition(job, stage, note) {
   if (job.stage !== stage) job.prevStage = job.stage;
   job.stage = stage;
   job.history.push({ stage, at: new Date().toISOString(), ...(note ? { note } : {}) });
-  // A finished job that went wrong somewhere owes the factory a lesson.
+  // A finished job that went wrong somewhere (mistakes or sloppy work) owes the factory a lesson.
   // A merged job that went cleanly is still sampled now and then, to catch what every agent missed.
-  if (TERMINAL.includes(stage)) job.learn = (job.mistakes || []).length || (stage === 'merged' && sampled(job.id, cfg.memory.sampleCleanJobs)) ? 'pending' : 'none';
+  if (TERMINAL.includes(stage)) job.learn = learnOnFinish(job, stage, cfg.memory.sampleCleanJobs);
 }
 
 /** Every failure along the way is kept: this is the raw material the factory learns from. */
@@ -332,7 +334,7 @@ function nextHint(job) {
     case 'needs-human':
       return `WAITING ON HUMAN (${job.waitingFor || 'guidance'}): ${job.blockedReason || 'no reason recorded'}\n      human says go:      ${SELF} approve-human ${job.id}\n      human wants changes: ${SELF} feedback ${job.id} "<what they said>"\n      human says drop it:  ${SELF} reject ${job.id} --reason "<why>"`;
     default: {
-      const retro = job.learn === 'pending' ? `DONE: job is ${job.stage}, and ${job.mistakes.length ? `it made ${job.mistakes.length} mistake(s) along the way` : 'it was picked for a routine retro'}.\n      NEXT: delegate to agent "factory-retro" (model ${cfg.models.approver}). ${ctx}\n      then: ${SELF} learned ${job.id}` : null;
+      const retro = job.learn === 'pending' ? `DONE: job is ${job.stage}, and ${retroReason(job)}.\n      NEXT: delegate to agent "factory-retro" (model ${cfg.models.approver}). ${ctx}\n      then: ${SELF} learned ${job.id}` : null;
       // Only a local split parent reads every job, to say how far its children got.
       const local = job.stage === 'split' && Array.isArray(job.tickets) ? localSplitStatus(job, listJobs()) : null;
       if (!local) return retro || `DONE: job is ${job.stage}.`;
@@ -467,7 +469,7 @@ commands.queue = () => {
     concurrency: cfg.concurrency,
     freeSlots: slots,
     running: running.map((j) => ({ id: j.id, stage: j.stage, round: j.round, next: nextHint(j), stalled: Object.hasOwn(stalled, j.id) })),
-    toLearn: jobs.filter((j) => j.learn === 'pending').map((j) => ({ id: j.id, mistakes: j.mistakes.length, next: nextHint(j) })),
+    toLearn: jobs.filter((j) => j.learn === 'pending').map((j) => ({ id: j.id, mistakes: j.mistakes.length, sloppy: sloppyTally(j).reduce((n, row) => n + row.count, 0), next: nextHint(j) })),
     ...(unfiled.length ? { lessonsWithoutTicket: unfiled } : {}),
     needsHuman: active.filter((j) => j.stage === 'needs-human').map((j) => ({ id: j.id, title: j.title, reason: j.blockedReason })),
     pendingIssues: pending,
