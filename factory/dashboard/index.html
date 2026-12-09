@@ -141,18 +141,22 @@ dlg.addEventListener('close', () => { openId = null; });
 // throws, since a throw in refresh() would leave every later stat stale.
 function sloppyTrend(byMonth) {
   const plain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
-  const months = plain(byMonth) && Array.isArray(byMonth.months) ? byMonth.months.slice(-6) : [];
-  if (!months.length || !plain(months[0]) || !plain(months[0].byStage)) return '';
-  const stages = Object.keys(months[0].byStage);
   const entry = (m, stage) => (plain(m) && plain(m.byStage) && Object.hasOwn(m.byStage, stage) ? m.byStage[stage] : undefined);
   const occurred = (e) => plain(e) && typeof e.occurrences === 'number' && e.occurrences > 0;
-  if (!months.some((m) => stages.some((stage) => occurred(entry(m, stage))))) return '';
   const usable = (e) => plain(e) && typeof e.visits === 'number' && e.visits > 0 && Number.isFinite(e.rate);
   const cell = (m, stage) => { const e = entry(m, stage); return usable(e) ? Math.round(e.rate * 100) + '%' : '–'; };
   const label = (m) => (plain(m) && typeof m.month === 'string' ? m.month : '–');
-  const span = months.length > 1 ? label(months[0]) + ' to ' + label(months[months.length - 1]) : label(months[0]);
-  const parts = stages.map((stage) => (stage === 'grill' ? 'spec check' : stage) + ' ' + months.map((m) => cell(m, stage)).join(' '));
-  return span + ': ' + parts.join(' · ');
+  try {
+    const months = plain(byMonth) && Array.isArray(byMonth.months) ? byMonth.months.slice(-6) : [];
+    if (!months.length || !plain(months[0]) || !plain(months[0].byStage)) return '';
+    const stages = Object.keys(months[0].byStage);
+    if (!months.some((m) => stages.some((stage) => occurred(entry(m, stage))))) return '';
+    const span = months.length > 1 ? label(months[0]) + ' to ' + label(months[months.length - 1]) : label(months[0]);
+    const parts = stages.map((stage) => (stage === 'grill' ? 'spec check' : stage) + ' ' + months.map((m) => cell(m, stage)).join(' '));
+    return span + ': ' + parts.join(' · ');
+  } catch {
+    return '';
+  }
 }
 
 async function refresh() {

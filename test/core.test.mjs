@@ -8465,6 +8465,7 @@ test('sloppyTrend: the last six months per stage, a dash where a month has no vi
   const seven = Array.from({ length: 7 }, (_, i) => (i === 6 ? month('2026-07', counts(1, 1, 1)) : quiet(i)));
   assert.ok(sloppyTrend({ months: seven }).startsWith('2026-02 to 2026-07: '), sloppyTrend({ months: seven }));
   for (const byMonth of [undefined, null, 7, { months: 'x' }, { months: [] }]) assert.equal(sloppyTrend(byMonth), '', JSON.stringify(byMonth));
+  assert.equal(sloppyTrend({ get months() { throw new Error('x'); } }), '', 'a throwing read gives an empty stat, not a broken refresh');
   assert.equal(sloppyTrend({ months: [7, { month: '2026-12', jobs: 1, byStage: { spec: counts(1, 1, 1) } }] }), '');
   assert.equal(sloppyTrend({ months: [{ month: '2026-11', jobs: 1, byStage: null }] }), '');
   assert.equal(sloppyTrend({ months: [
