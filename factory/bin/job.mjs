@@ -214,11 +214,16 @@ function recordMistake(job, stage, kind, detail) {
   job.mistakes.push({ stage, kind, detail: String(detail || '').slice(0, 500), round: job.round, at: new Date().toISOString() });
 }
 
-/** Sloppy work a code check caught (detectedSloppy's items), kept for the per-stage rate in stats. Never posted; no save. */
-function recordSloppy(job, found) {
+/**
+ * Sloppy work a code check caught (detectedSloppy's items), kept for the per-stage rate in stats. Never posted; no save.
+ * With `oncePerRound`, an item whose kind already has an entry for job.round is dropped.
+ */
+function recordSloppy(job, found, { oncePerRound = false } = {}) {
   const at = new Date().toISOString();
-  const entries = found.map(({ kind, detail }) => sloppyEntry(kind, { round: job.round, at, detail }));
-  job.sloppyWork = [...(Array.isArray(job.sloppyWork) ? job.sloppyWork : []), ...entries];
+  const earlier = Array.isArray(job.sloppyWork) ? job.sloppyWork : [];
+  const seen = (kind) => oncePerRound && earlier.some((e) => e?.kind === kind && e.round === job.round);
+  const entries = found.filter(({ kind }) => !seen(kind)).map(({ kind, detail }) => sloppyEntry(kind, { round: job.round, at, detail }));
+  job.sloppyWork = [...earlier, ...entries];
 }
 
 /**
@@ -1247,12 +1252,6 @@ function reworkScopeFacts(job) {
   };
 }
 
-/** Records rework-untouched for this round when the rework touched no file a failed finding cited, at most once a round. */
-function recordReworkScope(job) {
-  const once = Array.isArray(job.sloppyWork) && job.sloppyWork.some((e) => e?.kind === 'rework-untouched' && e.round === job.round);
-  if (!once) recordSloppy(job, detectedSloppy('rework-scope', decideReworkScope(reworkScopeFacts(job))));
-}
-
 /**
  * Adds the surfaces and reviewers the diff touches but intake missed (decideReroute, add-only), records them in
  * job.reroutes, and says what was added under "## Re-route" in the gate file. Returns what was added.
@@ -1343,7 +1342,7 @@ commands.gate = ({ _ }) => {
   if (pass) {
     const added = applyReroute(job, file, files);
     recordPanel(job, file, target);
-    recordReworkScope(job);
+    recordSloppy(job, detectedSloppy('rework-scope', decideReworkScope(reworkScopeFacts(job))), { oncePerRound: true });
     job.verdicts[job.round] = {};
     job.gateSignatures = [];
     transition(job, 'review');
