@@ -23,6 +23,7 @@ import {
   decideReplacement,
   decideReroute,
   decideReviewRanges,
+  decideReworkScope,
   decideSpecScope,
   detectedSloppy,
   earlierGapAnswers,
@@ -187,11 +188,22 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     }
     if (Array.isArray(fixture.reviewRuns)) {
       // Review rounds of one job, each verdict stored as `verdict` stores it, then afterReviews: the first stall goes to a human.
+      // A run with `changed` (the paths its rework changed) and `files` (the tree at the run before) is first asked, as the
+      // gate asks, whether that rework touched any file the run before's failed findings cited.
       let reviewSignatures = [];
-      for (const [i, { commit, reviews }] of fixture.reviewRuns.entries()) {
+      let previous = null;
+      let texts = {};
+      for (const [i, run] of fixture.reviewRuns.entries()) {
+        const { commit, reviews } = run;
         const round = i + 1;
+        if (i > 0 && Array.isArray(run.changed)) {
+          const scope = decideReworkScope({ previous, head: commit, texts, files: Array.isArray(run.files) ? run.files : [], changed: run.changed, ancestor: true });
+          for (const found of detectedSloppy('rework-scope', scope)) signals.push({ probe: 'rework-scope', outcome: 'count', rule: found.kind });
+        }
         const entry = ({ verdict, text }) => ({ verdict, commit, ...(verdict === 'fail' ? { repeated: reviewFindings(text).filter((f) => f.repeats === true).map((f) => f.n) } : {}) });
         const verdicts = { [round]: Object.fromEntries(reviews.map((r) => [r.name, entry(r)])) };
+        previous = verdicts[round];
+        texts = Object.fromEntries(reviews.map((r) => [r.name, r.text]));
         const result = afterReviews({ ...job, round, baseRounds: 0, reviewers: reviews.map(({ name }) => ({ name })), verdicts, reviewSignatures }, cfg);
         if (result.stall) { signals.push({ probe: 'stall', outcome: 'human', rule: 'review-stall' }); break; }
         if (result.record) reviewSignatures = [...reviewSignatures, result.record];
