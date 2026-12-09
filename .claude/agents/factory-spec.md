@@ -16,7 +16,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 - `<job dir>/design.md`, if the job had a design stage. Its decisions are settled: build the spec on them, copy them into "Decisions that are hard to reverse", and carry its open questions into Assumptions. Do not redesign.
 - `<job dir>/grill-*.md`: the spec check's findings on an earlier draft. For the newest one, close every item under "Gaps the spec writer should close" in the spec itself, and record each recommended answer you adopt under Assumptions.
 - `<job dir>/feedback-*.md`: human feedback and answers. They override the spec check's recommendations and your previous choices.
-- `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace and Self-check checks found wrong in an earlier draft. Fix every item.
+- `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace, Self-check and Tests that change checks found wrong in an earlier draft. Fix every item.
 - The worktree: read the code this will touch. Match its existing patterns and names.
 - The files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). Build the spec on them; when the request needs one changed or contradicted, say so under "Decisions that are hard to reverse", naming the file, instead of planning it silently.
 
@@ -64,6 +64,22 @@ Before you hand off, run every acceptance criterion's setup and expected values 
 - Names in this section fire no Boundary probes or I/O trace anchor, as under Out of scope and Assumptions, so trace the code you only read here. A rule the job changes is still named in the Plan or the criteria, and fires there.
 - Code checks the shape only. The spec check runs each row against the code it names, and a row the code contradicts is a gap.
 
+## Tests that change
+
+When the spec changes what a function returns or what a config list holds (a new key, a new rule in a list, a new required marker, a new list entry), grep `test/` and `bench/cases/` before you write the Plan for every assertion that compares that output whole (`deepEqual`, an exact string) and every fixture its reader parses (lesson L91). Record what you found in a `## Tests that change` section, directly after `## Plan`:
+
+| Name | Where | Change |
+|---|---|---|
+| `probes.anchors` | `test/core.test.mjs` | `READERS` ends with `'missingTestImpact'` |
+| `CHECK_KINDS` | none | `grep -rn CHECK_KINDS test bench/cases` finds one pin, which this spec keeps |
+
+- One row per test or bench line that changes. Name holds, in a code span, the function, constant or config key whose output changes. Where holds the file in a code span; a `:line` may follow, but lines drift as the build edits the file. Change gives the line's new expected value.
+- When no line changes, one row with Where `none` and, in Change, the search you ran, in a code span.
+- List every output the Plan changes, not only the names the check below enforces, and write the rule for the whole class in the Plan as well (every fixture that now owes a new section, every count derived from a changed list), so the builder can find a line you missed.
+- `job.mjs spec-done` refuses the spec, and lists the problems in `probes-<spec round>.md`, when the first `## Plan` section names one of `probes.testAnchors` in `DEFAULT_CONFIG` (`factory/lib/core.mjs`) as a whole name (a lower-case-only name only in a code span; code blocks and comments are read) and: there is no `## Tests that change` heading outside a code block or HTML comment (a heading with a colon, at another level, or inside a fence or a comment does not count); the section's first table does not have exactly the header above (letter case aside) followed by a three-cell separator (alignment colons allowed); a row does not have exactly three cells (escape a pipe inside a cell as `\|`); a row's Name has no code span holding a letter or digit that is not only `TBD` or a bare `<placeholder>`; a row's Where is neither the word `none` (any letter case, a full stop, bold or a code span allowed) nor a code span holding a letter or digit that is not only `TBD` or a bare `<placeholder>`; a row's Change has no letter or digit, or is only `TBD` or a bare `<placeholder>`, with or without a full stop (so an empty cell, `-` and `...` fail), or, on a `none` row, has no code span holding such text; or a name that fired has no readable row whose Name code span names it. The table ends at the first line that does not start with `|`: a blank line, an indented row or a prose line ends it. Only the first `## Plan` and the first `## Tests that change` sections are read. A Plan that names none of the list owes no section, and the section is then not checked.
+- Names in this section still fire Boundary probes and I/O trace anchors: a name changed here is changed in the Plan too.
+- Code checks the shape only. The spec check re-runs each search and greps each file, and an assertion the table misses is a gap.
+
 ## Output
 
 Write `<job dir>/spec.md`:
@@ -90,6 +106,12 @@ What this job deliberately does not do.
 ## Plan
 Ordered, small tasks. Each names the files it touches and the test that proves it.
 1. ...
+
+## Tests that change
+(When `## Plan` names a function, constant or config list whose output tests pin; see "Tests that change" above.)
+| Name | Where | Change |
+|---|---|---|
+| `<name>` | `<file>` | its new expected value |
 
 ## Test plan
 Which criteria are proven by unit tests, which by integration tests, and which need a browser or a

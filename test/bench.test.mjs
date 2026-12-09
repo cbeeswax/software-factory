@@ -86,6 +86,15 @@ test('each untraced-criterion case blocks only for its Self-check rule, and the 
     [['spec:block:self-check-missing'], ['spec:block:self-check-row-missing'], ['spec:block:self-check-row-unreadable'], [], []]);
 });
 
+test('each untested-change case blocks only for its Tests that change rules, and the clean twins fire nothing', () => {
+  const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `untested-change/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
+  assert.deepEqual(fired('no-section'), ['spec:block:tests-change-missing', 'spec:block:tests-change-row-missing']);
+  assert.deepEqual(fired('wrong-header'), ['spec:block:tests-change-table-unreadable', 'spec:block:tests-change-row-missing']);
+  for (const id of ['empty-change', 'none-without-search']) assert.deepEqual(fired(id), ['spec:block:tests-change-row-unreadable', 'spec:block:tests-change-row-missing'], id);
+  assert.deepEqual(fired('other-name-only'), ['spec:block:tests-change-row-missing']);
+  for (const id of ['clean-file-row', 'clean-none-row', 'clean-outside-plan']) assert.deepEqual(fired(id), [], id);
+});
+
 test('each unasked-question case keeps the job for a human, and the clean twin fires nothing', () => {
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `unasked-question/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   for (const id of ['bare-protected-name', 'windows-path', 'loose-marker']) assert.deepEqual(fired(id), ['grill:human:auto-answer-held'], id);

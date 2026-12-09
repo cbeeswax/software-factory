@@ -2312,6 +2312,53 @@ test('Self-check: spec-done names two or three failed checks in one sentence and
   } finally { r.cleanup(); }
 });
 
+// The two messages missingTestImpact gives a spec whose Plan names probes.anchors and that has no Tests that change section.
+const TESTS_CHANGE_MISSING = 'Lesson L91: the Plan changes probes.anchors, whose whole value or order tests pin. Add a "## Tests that change" section: a table with the header | Name | Where | Change |, then |---|---|---|, and for each name the Plan changes, one row per test or bench line that asserts on it (a file in a code span, then its new expected value), or one row with Where none and the search you ran in a code span. See "Tests that change" in .claude/agents/factory-spec.md.';
+const TESTS_CHANGE_ROW_MISSING = 'Plan changes probes.anchors but ## Tests that change lists no assertion on it; grep test/ and bench/cases/ for deepEqual and fixtures on probes.anchors and give each line its new value. See "Tests that change" in .claude/agents/factory-spec.md.';
+
+test('Tests that change: spec-done refuses a Plan naming probes.anchors without the section, writes probes-1.md, and a listed spec moves on (#256 AC12)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Untested change', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const before = readFileSync(join(dir, 'job.json'), 'utf8');
+    const plan = ['# Spec', '', '## Plan', 'Append a name to `probes.anchors`.', ''];
+    r.jobFile(id, 'spec.md', `${plan.join('\n')}${CRITERIA}`);
+    const refused = r.job('spec-done', id);
+    assert.deepEqual([refused.code, unrecorded(dir)], [1, unrecorded(before)], 'refused, no state change but the record');
+    assert.equal(r.state(id).stage, 'spec');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L91']]);
+    assert.ok(refused.out.includes(`spec.md does not pass the Tests that change check (lesson L91). Fix these, listed in probes-1.md:\n- ${TESTS_CHANGE_MISSING}\n- ${TESTS_CHANGE_ROW_MISSING}`), refused.out);
+    assert.equal(readFileSync(join(dir, 'probes-1.md'), 'utf8'), [
+      '# Tests that change, spec round 1: FAIL', '', 'Anchors that fired: probes.anchors.', '', '## Problems', '',
+      `- ${TESTS_CHANGE_MISSING}`, `- ${TESTS_CHANGE_ROW_MISSING}`, '', 'The format is under "Tests that change" in `.claude/agents/factory-spec.md`.', '',
+    ].join('\n'));
+    const section = ['', '## Tests that change', '', '| Name | Where | Change |', '|---|---|---|', '| `probes.anchors` | none | `grep -rn probes.anchors test` |', ''];
+    r.jobFile(id, 'spec.md', `${[...plan, ...section].join('\n')}${CRITERIA}`);
+    assert.equal(r.job('spec-done', id).code, 0);
+    assert.equal(r.state(id).stage, 'grill', 'moves on as today');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L91']], 'a passing spec-done records nothing');
+  } finally { r.cleanup(); }
+});
+
+test('Tests that change: spec-done names all four failed checks in one sentence and one probes file (#256 AC13)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Four failed checks', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const trace = DEFAULT_CONFIG.probes.traceAnchors[0];
+    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`${trace}\` and \`afterGrill\`, and list it in \`probes.anchors\`.\n${BARE_CRITERIA}`);
+    const four = r.job('spec-done', id);
+    assert.equal(four.code, 1);
+    assert.ok(four.out.includes('spec.md does not pass the Boundary probes check (lesson L10), the I/O trace check (lesson L14), the Self-check check (lesson L39) and the Tests that change check (lesson L91). Fix these, listed in probes-1.md:'), four.out);
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L10, L14, L39, L91']]);
+    const blocks = readFileSync(join(dir, 'probes-1.md'), 'utf8').split(/\n(?=# )/);
+    assert.deepEqual(blocks.map((b) => b.split('\n')[0]), ['# Boundary probes, spec round 1: FAIL', '# I/O trace, spec round 1: FAIL', '# Self-check, spec round 1: FAIL', '# Tests that change, spec round 1: FAIL']);
+    assert.equal(blocks[3].split('\n').filter(Boolean)[1], 'Anchors that fired: probes.anchors.');
+    assert.ok(blocks[2].endsWith('`.claude/agents/factory-spec.md`.\n'), 'blocks are joined by a blank line');
+  } finally { r.cleanup(); }
+});
+
 test('spec-done still refuses when its sloppy-work record cannot be saved, and leaves job.json as it was', () => {
   const r = makeRepo();
   try {
