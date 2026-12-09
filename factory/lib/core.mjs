@@ -257,6 +257,9 @@ export const DEFAULT_CONFIG = {
       'specSectionDiff',
       'touchedSections',
       'fullReadAbove',
+      'unbackedRunClaims',
+      'RUNNER_WORDS',
+      'RUN_EVIDENCE',
       'specCriteria',
       'noteItems',
       'itemEvidence',
@@ -2349,10 +2352,13 @@ export const SLOPPY_WORK_KINDS = Object.freeze({
   'grill-refused': Object.freeze({ stage: 'grill', label: 'grill refused the spec check file' }),
   'review-missing': Object.freeze({ stage: 'review', label: 'review file missing' }),
   'review-refused': Object.freeze({ stage: 'review', label: 'verdict refused the review file' }),
+  'run-claim-unbacked': Object.freeze({ stage: 'build', label: 'build note claims a run the gate record does not show' }),
+  'review-run-claim-unbacked': Object.freeze({ stage: 'review', label: 'review claims a run the gate record does not show' }),
 });
 
-// The kinds the build note may record: the seven checkBuildNote raises that the table owns. Kept by hand: a new
-// checkBuildNote rule that is sloppy work joins both. Any other rule (a later row such as 'gate-stall') is left out.
+// The kinds checkBuildNote's problems may record (detectedSloppy's 'build-note' source): the seven it raises that the
+// table owns. Kept by hand: a new checkBuildNote rule that is sloppy work joins both. Any other rule (a later row such
+// as 'gate-stall' or 'run-claim-unbacked') is left out.
 export const BUILD_NOTE_SLOPPY_KINDS = Object.freeze([
   'build-note-missing', 'criteria-section-missing', 'criterion-unaccounted', 'cited-file-missing',
   'no-evidence', 'unknown-criterion', 'probes-beyond-missing',
@@ -2384,7 +2390,7 @@ export function sloppyEntry(kind, opts) {
 const SPEC_LOOP_KINDS = { repeated: 'spec-repeated', unchanged: 'spec-unchanged', 'same-failure': 'spec-same-failure' };
 const REVIEW_LOOP_KINDS = { repeated: 'rework-repeated', unchanged: 'rework-unchanged' };
 
-const DETECTOR_SOURCES = ['spec-loop', 'review-loop', 'gate', 'build-note'];
+const DETECTOR_SOURCES = ['spec-loop', 'review-loop', 'gate', 'build-note', 'run-claims'];
 const REFUSAL_SOURCES = ['spec-done', 'grill', 'verdict'];
 const SPEC_DONE_KINDS = { 'spec-missing': 'spec-missing', 'no-criteria': 'spec-no-criteria' };
 // grill's four checks of a spec check file, as the facts key that holds its problems and the name its detail uses.
@@ -2413,18 +2419,36 @@ function refusalSloppy(source, facts) {
   return one('review-refused', [reviewer && `${reviewer}: ${listed}`, listed].find((d) => d && SLOPPY_DETAIL.test(d)));
 }
 
+/** The one entry for a file's unbacked run claims (unbackedRunClaims), or []: the count, then the lines if they fit. */
+function runClaimSloppy(facts) {
+  const review = facts.document === 'review';
+  if (!review && facts.document !== 'build-note') return [];
+  const lines = Array.isArray(facts.claims)
+    ? facts.claims.filter((c) => isPlain(c) && Number.isSafeInteger(c.line) && c.line >= 1 && (c.kind === 'command' || c.kind === 'tests')).map((c) => c.line)
+    : [];
+  if (!lines.length) return [];
+  const count = lines.length === 1 ? '1 claim' : `${lines.length} claims`;
+  const where = `${count}, ${lines.length === 1 ? 'line' : 'lines'} ${lines.join(', ')}`;
+  const who = review && typeof facts.reviewer === 'string' && facts.reviewer ? `${facts.reviewer}: ` : '';
+  const detail = [who && `${who}${where}`, who && `${who}${count}`, where, count].find((d) => d && SLOPPY_DETAIL.test(d));
+  return [{ kind: review ? 'review-run-claim-unbacked' : 'run-claim-unbacked', detail }];
+}
+
 /**
  * The sloppy work a detector saw, as [{ kind, detail? }] in input order, duplicates kept. `source` is 'spec-loop' or
  * 'review-loop' (facts.rules from decideLoopStall), 'gate' (facts.rule from decideGateFailure) or 'build-note'
  * (facts.problems from checkBuildNote). The write-time refusals give at most one item: 'spec-done' (facts.rule,
  * 'spec-missing' or checkSpecCriteria's 'no-criteria'), 'grill' (facts.missing and specRound, or the problem lists
  * beyond, lessonRows, earlierGaps and format) and 'verdict' (facts.missing and reviewer, or reviewer and checkReview's problems).
+ * 'run-claims' (facts.document 'build-note' or 'review', facts.claims from unbackedRunClaims, facts.reviewer for a review)
+ * gives at most one item, run-claim-unbacked or review-run-claim-unbacked, whose detail counts the claims and lists their lines.
  * A rule that is not sloppy work is left out. Every detail passes SLOPPY_DETAIL. Never throws.
  */
 export function detectedSloppy(source, facts) {
   try {
     if (![...DETECTOR_SOURCES, ...REFUSAL_SOURCES].includes(source) || !isPlain(facts)) return [];
     if (REFUSAL_SOURCES.includes(source)) return refusalSloppy(source, facts);
+    if (source === 'run-claims') return runClaimSloppy(facts);
     if (source === 'gate') return facts.rule === 'stall' ? [{ kind: 'gate-stall' }] : [];
     const list = source === 'build-note' ? facts.problems : facts.rules;
     if (!Array.isArray(list)) return [];
@@ -3920,6 +3944,196 @@ function spanBodies(line) {
     i = closer + 1;
   }
   return bodies;
+}
+
+// ---------------------------------------------------------------- run claims (#243)
+
+/** The first words of a command a gate could run. A code span that starts with one, after a run verb, is a run claim. */
+export const RUNNER_WORDS = Object.freeze([
+  'node', 'npm', 'npx', 'pnpm', 'yarn', 'bun', 'deno', 'python', 'python3', 'pytest', 'go', 'cargo', 'make', 'bash', 'sh',
+  'dotnet', 'mvn', 'gradle', 'jest', 'vitest',
+]);
+
+/** What in a claim's own unit shows that the run happened: an exit code, test counts, n of m, or quoted output. */
+export const RUN_EVIDENCE = Object.freeze([
+  /\bexit(?:ed)?(?: with)?(?: code| status)?:? ?-?\d+\b/i,
+  /\b\d+ (?:tests?|passed|passing|pass|failed|failing|fail|run|ran|ok)\b/i,
+  /\b(?:tests?|pass|passed|fail|failed|ok)(?:[:=] ?| )\d+\b/i,
+  /\b\d+(?: of |\/)\d+\b/,
+  /\b(?:printed|prints|output|outputs|reported|reports|showed|shows)\b:? ?[`"“]/i,
+]);
+
+const RUN_VERBS = new Set(['ran', 'reran', 're-ran', 'executed']);
+const OUTCOME_VERBS = new Set(['passes', 'passed', 'pass', 'fails', 'failed', 'fail', 'exited', 'gave', 'printed', 'prints', 'ran']);
+const TEST_NOUNS = new Set(['test', 'tests', 'suite']);
+// Negators and non-assertive words: either one before a verb in its sentence means the verb claims no run.
+const UNASSERTED = new Set(['not', 'never', 'no', 'cannot', 'if', 'unless', 'whether', 'should', 'must', 'will', 'would', 'could', 'can', 'may', 'might', 'shall']);
+const unasserts = (w) => UNASSERTED.has(w) || w.endsWith("n't") || w.endsWith('n’t');
+const RUN_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+const RUN_LIST_ITEM = /^[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
+
+/** spanBodies' pairing, with where each span starts (`at`, its opening run) and ends (`end`, after its closing run). */
+function spanRanges(line) {
+  const runs = [...line.matchAll(/`+/g)].map((m) => ({ at: m.index, end: m.index + m[0].length }));
+  const byLength = new Map();
+  runs.forEach((r, i) => {
+    const length = r.end - r.at;
+    if (!byLength.has(length)) byLength.set(length, { list: [], next: 0 });
+    byLength.get(length).list.push(i);
+  });
+  const spans = [];
+  for (let i = 0; i < runs.length;) {
+    const same = byLength.get(runs[i].end - runs[i].at);
+    while (same.next < same.list.length && same.list[same.next] <= i) same.next++;
+    if (same.next === same.list.length) { i++; continue; }
+    const closer = same.list[same.next];
+    spans.push({ at: runs[i].at, end: runs[closer].end, body: line.slice(runs[i].end, runs[closer].at) });
+    i = closer + 1;
+  }
+  return spans;
+}
+
+const collapse = (s) => s.trim().split(/\s+/).join(' ');
+
+/** What the gate's checks back: their collapsed commands, the string names and each command's first word. */
+function gateRuns(checks) {
+  const cmds = new Set();
+  const names = new Set();
+  const firsts = new Set();
+  for (const c of checks) {
+    if (!isPlain(c) || typeof c.cmd !== 'string' || !/\S/.test(c.cmd)) continue;
+    const cmd = collapse(c.cmd);
+    cmds.add(cmd);
+    firsts.add(cmd.split(' ')[0]);
+    if (typeof c.name === 'string') names.add(c.name);
+  }
+  return { cmds, names, firsts };
+}
+
+/** A span body's row in the command table: null (no command), 'backed' (the gate ran it) or 'unbacked'. */
+function commandRow(body, gate) {
+  const text = collapse(body);
+  if (!text) return null;
+  if (gate.cmds.has(text)) return 'backed';
+  const w = text.split(' ');
+  const viaRunner = ['npm', 'pnpm', 'yarn'].includes(w[0])
+    && ((w.length === 2 && w[1] === 'test' && gate.names.has('test')) || (w.length === 3 && w[1] === 'run' && gate.names.has(w[2])));
+  if (viaRunner || (w[0] === 'node' && w[1] === 'factory/bin/checks.mjs' && gate.cmds.size > 0)) return 'backed';
+  return RUNNER_WORDS.includes(w[0]) || gate.firsts.has(w[0]) ? 'unbacked' : null;
+}
+
+/** A line's tokens, left to right: each span `{ span }` and each kept word `{ word }`, with its sentence number. */
+function runTokens(line, spans) {
+  const tokens = [];
+  let sentence = 0;
+  const words = (from, to) => {
+    for (const raw of line.slice(from, to).split(/\s+/)) {
+      if (!raw) continue;
+      const word = raw.toLowerCase().replace(/[^a-z0-9'’-]/g, '');
+      if (word) tokens.push({ word, sentence });
+      if ('.!?;'.includes(raw.at(-1))) sentence++;
+    }
+  };
+  let from = 0;
+  for (const s of spans) {
+    words(from, s.at);
+    tokens.push({ span: s.body, sentence });
+    from = s.end;
+  }
+  words(from, line.length);
+  return tokens;
+}
+
+/** The unbacked claim a line makes before its unit's evidence is read: 'command', 'tests' or null. */
+function lineClaim(line, spans, gate) {
+  const tokens = runTokens(line, spans);
+  const unasserted = []; // whether a negator or non-assertive word sits before each token in its sentence
+  let seen = false;
+  tokens.forEach((t, i) => {
+    if (i && t.sentence !== tokens[i - 1].sentence) seen = false;
+    unasserted.push(seen);
+    if (t.word !== undefined && unasserts(t.word)) seen = true;
+  });
+  const word = (i) => tokens[i]?.word;
+  const wasWere = (i) => word(i) === 'was' || word(i) === 'were';
+  const runVerb = (j) => RUN_VERBS.has(word(j)) || (word(j) === 'run' && wasWere(j - 1));
+  const outcomeVerb = (k) => OUTCOME_VERBS.has(word(k)) || (wasWere(k) && word(k + 1) === 'run');
+  const claims = (at, verb, from, to) => {
+    for (let v = Math.max(from, 0); v <= Math.min(to, tokens.length - 1); v++) {
+      if (tokens[v].sentence === tokens[at].sentence && verb(v) && !unasserted[v]) return true;
+    }
+    return false;
+  };
+  let commandSpan = false;
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].span === undefined) continue;
+    const row = commandRow(tokens[i].span, gate);
+    if (!row) continue;
+    commandSpan = true;
+    if (row === 'unbacked' && (claims(i, runVerb, i - 4, i - 1) || claims(i, outcomeVerb, i + 1, i + 2))) return 'command';
+  }
+  if (commandSpan || gate.cmds.size > 0) return null;
+  for (let k = 0; k < tokens.length; k++) {
+    if (TEST_NOUNS.has(word(k)) && (claims(k, runVerb, k - 4, k - 1) || claims(k, outcomeVerb, k + 1, k + 1))) return 'tests';
+  }
+  return null;
+}
+
+/**
+ * The lines of a build note (document 'build-note', every line) or a review ('review', its first `## What I checked`
+ * section) that claim a test or command ran when nothing backs the claim: not the gate's checks (`checks`, the gate
+ * record's checks array; [] when the gate ran none, null when it stopped before its checks and nothing can be compared),
+ * and not the claim's own unit (a paragraph, list item or table row), through RUN_EVIDENCE or a fenced block of output
+ * straight after it. Returns [{ line, kind }] in line order, `line` 1-based in the whole text and `kind` 'command' or
+ * 'tests', at most one per line. Headings, `RESULT:` lines, fenced and HTML-commented lines are never claims. Linear in
+ * the text; never throws.
+ */
+export function unbackedRunClaims(arg) {
+  try {
+    if (!isPlain(arg) || (arg.document !== 'build-note' && arg.document !== 'review')) return [];
+    const review = arg.document === 'review';
+    const { text, checks } = arg;
+    if (typeof text !== 'string' || !Array.isArray(checks)) return [];
+    const gate = gateRuns(checks);
+    const all = fenced(text, !review);
+    const read = review ? sectionLines(all, 'What I checked') : all;
+    if (!read?.length) return [];
+    const first = all.indexOf(read[0]) + 1;
+    const units = [];
+    let current = null; // the unit the next plain line continues
+    let attach = null; // the unit a fence opening now would belong to
+    let comment = false;
+    const start = () => { current = attach = { claims: [], lines: [], fence: false }; units.push(current); };
+    read.forEach(({ line, inFence, opens }, i) => {
+      if (inFence) {
+        if (opens && attach) attach.fence = true;
+        if (opens) current = attach = null;
+        return;
+      }
+      const spans = spanRanges(line);
+      let commented = comment;
+      const markers = /<!--|-->/g;
+      let s = 0;
+      for (let m = markers.exec(line); m; m = markers.exec(line)) {
+        while (s < spans.length && spans[s].end <= m.index) s++;
+        if (s < spans.length && spans[s].at <= m.index) { markers.lastIndex = spans[s].end; continue; }
+        comment = m[0] === '<!--';
+        commented ||= comment;
+      }
+      if (commented || RUN_HEADING.test(line) || line.startsWith('RESULT:')) { current = attach = null; return; }
+      if (/^\s*$/.test(line)) { current = null; return; }
+      const row = /^[ \t]*\|/.test(line);
+      if (row || RUN_LIST_ITEM.test(line) || !current) start();
+      current.lines.push(line);
+      const kind = lineClaim(line, spans, gate);
+      if (kind) current.claims.push({ line: first + i, kind });
+      if (row) current = null;
+    });
+    const backed = (u) => u.fence || RUN_EVIDENCE.some((re) => re.test(u.lines.join('\n')));
+    return units.flatMap((u) => (u.claims.length && !backed(u) ? u.claims : []));
+  } catch {
+    return [];
+  }
 }
 
 // ---------------------------------------------------------------- the round 2+ spec check's scope (#254)

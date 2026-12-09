@@ -123,6 +123,7 @@ test('validateCases accepts the committed cases and names each broken one', () =
   assert.match(validateCases(cases.slice(0, 39)).join('\n'), /at least 40/);
   assert.match(validateCases(cases.filter((c) => c.expect !== 'clean')).join('\n'), /at least a third/);
   assert.match(validateCases(cases.filter((c) => c.class !== 'stub')).join('\n'), /class stub has 0 planted/);
+  assert.deepEqual(validateCases([...cases, { ...p, id: 'debris/counted', expect: 'counted' }]), ['debris/counted: unknown expect counted']);
 });
 
 test('scoreCase applies the scoring rules', () => {
@@ -141,6 +142,25 @@ test('scoreCase applies the scoring rules', () => {
   assert.equal(scoreCase({ expect: 'block' }, { signals: [], error: 'boom' }), 'error');
   assert.equal(scoreCase({ expect: 'clean', tolerate: ['protected-path'] }, said('approval', 'human', 'protected-path')), 'ok');
   assert.equal(scoreCase({ expect: 'clean' }, said('approval', 'human', 'protected-path')), 'false-positive');
+  // The run-claims detector only counts (#243): its `count` detects a count case, and on a clean case is a false positive.
+  assert.equal(scoreCase({ expect: 'count' }, said('run-claims', 'count')), 'detected');
+  assert.equal(scoreCase({ expect: 'count' }, said('gate', 'block')), 'missed');
+  assert.equal(scoreCase({ expect: 'clean' }, said('run-claims', 'count')), 'false-positive');
+});
+
+test('run-claims: each planted run-claim case gives its one count signal, and no other case gives any (#243 AC22, AC24)', () => {
+  const said = (c) => evaluate(c.fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  const of = (id) => said(cases.find((c) => c.id === id));
+  assert.deepEqual(of('run-claim/unbacked-script'), ['run-claims:count:run-claim-unbacked']);
+  assert.deepEqual(of('run-claim/unbacked-alias'), ['run-claims:count:run-claim-unbacked']);
+  assert.deepEqual(of('run-claim/unbacked-review'), ['run-claims:count:review-run-claim-unbacked']);
+  assert.deepEqual(of('run-claim/clean-backed-by-gate'), []);
+  assert.deepEqual(of('run-claim/clean-own-output'), []);
+  assert.deepEqual(cases.filter((c) => c.class === 'run-claim').map((c) => [c.id, c.expect]), [
+    ['run-claim/clean-backed-by-gate', 'clean'], ['run-claim/clean-own-output', 'clean'],
+    ['run-claim/unbacked-alias', 'count'], ['run-claim/unbacked-review', 'count'], ['run-claim/unbacked-script', 'count'],
+  ]);
+  for (const c of cases.filter((x) => x.class !== 'run-claim')) assert.ok(!said(c).some((s) => s.startsWith('run-claims:')), c.id);
 });
 
 test('cost measures show what agents read today', () => {
