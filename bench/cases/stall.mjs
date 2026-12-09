@@ -28,12 +28,14 @@ const lint = (root, shift, errors = 3) => ({
 // case trips exactly one rule of decideLoopStall; everything else differs between its rounds.
 const SPEC_A = '# Spec\n\n## Goal\nReturn the first row.\n\n## Acceptance criteria\n- [ ] AC1: an empty list gives null.\n';
 const SPEC_B = SPEC_A.replace('null.', 'null.\n- [ ] AC2: a list of one gives its row.');
-const gap = (text, repeats) => `- **Gap:** ${text}\n  **Answer:** decide it in the spec.\n  **Repeats:** ${repeats}\n  **Needs a human:** no\n`;
-const grillFile = ({ result = 'REVISE', questions = 'None.\n', gaps = 'None.\n' }) =>
-  `# Spec check, round 1: ${result}\n\n## Verdict\nv.\n\n## Questions for a human\n${questions}\n## Gaps the spec writer should close\n${gaps}\n## Claims checked\nc.\n`;
-const revise = (spec, repeats, text = 'what an empty list returns.') => ({ spec, result: 'revise', grill: grillFile({ gaps: gap(text, repeats) }) });
-const question = (repeats) => `1. **Which row comes first?**\n   - Recommended: the oldest.\n   - Repeats: ${repeats}\n   - Needs a human: no\n`;
-const asked = (spec, repeats) => ({ spec, result: 'ask', grill: grillFile({ result: 'ASK', questions: question(repeats) }) });
+const gap = (text) => `- **Gap:** ${text}\n  **Answer:** decide it in the spec.\n  **Needs a human:** no\n`;
+// `earlier`: the rows of the "## Earlier gaps" table (#253), written after the Verdict; none writes no table.
+const earlierGaps = (rows) => (rows.length ? `## Earlier gaps\n| Gap | Closed | Where |\n|---|---|---|\n${rows.map((r) => `${r}\n`).join('')}\n` : '');
+const grillFile = ({ result = 'REVISE', questions = 'None.\n', gaps = 'None.\n', earlier = [] }) =>
+  `# Spec check, round 1: ${result}\n\n## Verdict\nv.\n\n${earlierGaps(earlier)}## Questions for a human\n${questions}\n## Gaps the spec writer should close\n${gaps}\n## Claims checked\nc.\n`;
+const revise = (spec, earlier = [], text = 'what an empty list returns.') => ({ spec, result: 'revise', grill: grillFile({ gaps: gap(text), earlier }) });
+const QUESTION = '1. **Which row comes first?**\n   - Recommended: the oldest.\n   - Needs a human: no\n';
+const asked = (spec, earlier = []) => ({ spec, result: 'ask', grill: grillFile({ result: 'ASK', questions: QUESTION, earlier }) });
 const PROBE = [{ message: 'The Boundary probes table has no row for `n=0`.' }];
 const probed = (spec) => ({ spec, result: 'clear', grill: grillFile({ result: 'CLEAR' }), probes: PROBE });
 const reviewFile = (verdict, ...markers) => `# Review, round 1: ${verdict.toUpperCase()}\n\n## Findings\n${markers.map((m, i) => `### [major] finding ${i + 1}\n- **Repeats:** ${m}\n`).join('')}\n## What I checked\nThe diff.\n`;
@@ -61,20 +63,24 @@ export default [
     runs(check('3 problems', 'npx tsc'), check('2 problems', 'npx tsc'))),
   c('stall/clean-new-base', 'clean', 'The same file conflicts again, but with a new base tip',
     runs(conflict('a'), conflict('b'))),
-  c('stall/spec-gap-repeated', 'human', 'The spec check raises the same gap again, marked Repeats: yes, on a revised spec (issue #151)',
-    specRuns(revise(SPEC_A, 'no'), revise(SPEC_B, 'yes, the spec still does not say'))),
+  c('stall/spec-gap-repeated', 'human', 'The spec check marks round 1\'s gap not closed in its Earlier gaps table, on a revised spec (issues #151, #253)',
+    specRuns(revise(SPEC_A), revise(SPEC_B, ['| G1.1 | no | |']))),
   c('stall/spec-unchanged', 'human', 'A second spec check on the same spec, with only line endings and trailing spaces changed',
-    specRuns(revise(SPEC_A, 'no'), revise(SPEC_A.replace(/\n/g, '  \r\n'), 'no'))),
+    specRuns(revise(SPEC_A), revise(SPEC_A.replace(/\n/g, '  \r\n'), ['| G1.1 | yes | AC1 |']))),
   c('stall/spec-same-probe-failure', 'human', 'The same Boundary-probe failure twice, though the spec\'s Goal was reworded',
     specRuns(probed(SPEC_A), probed(SPEC_A.replace('Return the first row.', 'Return the first row of a list.')))),
   c('stall/spec-ask-repeated', 'human', 'An ask round whose question needs no human but repeats is not answered by the factory',
-    specRuns(asked(SPEC_A, 'no'), asked(SPEC_B, 'yes'))),
+    specRuns(asked(SPEC_A), asked(SPEC_B, ['| Q1.1 | no | |']))),
+  c('stall/spec-earlier-gap-unanswered', 'block', 'Round 2 raises a new gap but has no Earlier gaps table for round 1\'s gap (issue #253)',
+    specRuns(revise(SPEC_A), revise(SPEC_B, [], 'what a list of one returns.'))),
   c('stall/review-finding-repeated', 'human', 'A reviewer marks its finding as not fixed on a new commit',
     reviewRuns(reviewed('a', ['code', 'fail', 'no']), reviewed('b', ['code', 'fail', 'yes, still unquoted']))),
   c('stall/review-same-commit', 'human', 'The reviewers see the same commit again and fail it on a new finding',
     reviewRuns(reviewed('a', ['code', 'fail', 'no']), reviewed('a', ['code', 'fail', 'no']))),
-  c('stall/spec-new-gap', 'clean', 'Round 2 raises a different gap, marked no, on a revised spec',
-    specRuns(revise(SPEC_A, 'no'), revise(SPEC_B, 'no', 'what a list of one returns.'))),
+  c('stall/spec-new-gap', 'clean', 'Round 2 closes round 1\'s gap and raises a different one, on a revised spec',
+    specRuns(revise(SPEC_A), revise(SPEC_B, ['| G1.1 | yes | AC1 now says an empty list gives null |'], 'what a list of one returns.'))),
+  c('stall/spec-earlier-gaps-closed', 'clean', 'Round 2 answers round 1\'s question as closed, its id and answer in bold and another case',
+    specRuns(asked(SPEC_A), revise(SPEC_B, ['| **q1.1** | Yes | AC2 |']))),
   c('stall/review-other-reviewer', 'clean', 'Another reviewer fails round 2 on a new commit, its finding marked no',
     reviewRuns(reviewed('a', ['code', 'fail', 'no'], ['security', 'pass']), reviewed('b', ['code', 'pass'], ['security', 'fail', 'no']))),
   c('stall/review-two-reasons', 'clean', 'One reviewer fails twice for different reasons, all marked no, on new commits',

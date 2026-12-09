@@ -21,6 +21,7 @@ import {
   decideReplacement,
   decideReroute,
   decideReviewRanges,
+  earlierGapAnswers,
   earlierGrillItems,
   failureSignature,
   grillFormatProblems,
@@ -143,10 +144,16 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
       }
     }
     if (Array.isArray(fixture.specRuns)) {
-      // Spec-check rounds of one job, each through parseGrill and afterGrill as `grill` runs them: the first stall goes to a human.
+      // Spec-check rounds of one job, each through earlierGapAnswers, parseGrill and afterGrill as `grill` runs them: a
+      // round that leaves an earlier item unanswered is refused, and the first stall goes to a human.
       let specSignatures = [];
+      const texts = {};
       for (const [i, { spec, grill, result, probes }] of fixture.specRuns.entries()) {
-        const next = afterGrill({ ...job, specRound: i + 1, specSignatures, history: [] }, result, cfg, parseGrill(grill), probes ?? [], files, spec);
+        const runJob = { ...job, specRound: i + 1, specSignatures, history: [] };
+        const answers = earlierGapAnswers({ text: grill, file: `grill-${i + 1}.md`, result, earlier: earlierGrillItems(runJob, texts) });
+        if (answers.problems.length) { signals.push({ probe: 'grill', outcome: 'block', rule: 'earlier-gaps' }); break; }
+        texts[i + 1] = grill;
+        const next = afterGrill(runJob, result, cfg, parseGrill(grill), probes ?? [], files, spec, answers.open);
         if (next.stall) { signals.push({ probe: 'stall', outcome: 'human', rule: 'spec-stall' }); break; }
         if (next.record) specSignatures = [...specSignatures, next.record];
       }

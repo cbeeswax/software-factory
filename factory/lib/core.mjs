@@ -4209,8 +4209,9 @@ export function earlierGapAnswers(arg) {
         problems.push(probe('earlier-gap-row-unknown', `${file} has a row in its "## Earlier gaps" table for an id brief-grill.md does not list: ${mine[0].line}. The ids it lists are ${required.join(', ') || 'none'}.`));
         continue;
       }
+      // Only a required id can have no rows: an accepted one exists because of its row.
       if (!mine.length) {
-        if (required.includes(id)) problems.push(probe('earlier-gap-row-missing', `${file} has no row for ${id} in its "## Earlier gaps" table (header | Gap | Closed | Where |, then |---|---|---|). Add "| ${id} | yes or no | the spec line or section that closes it |": brief-grill.md lists ${id} under "## Earlier spec check items".`));
+        problems.push(probe('earlier-gap-row-missing', `${file} has no row for ${id} in its "## Earlier gaps" table (header | Gap | Closed | Where |, then |---|---|---|). Add "| ${id} | yes or no | the spec line or section that closes it |": brief-grill.md lists ${id} under "## Earlier spec check items".`));
         continue;
       }
       if (mine.length > 1) {
