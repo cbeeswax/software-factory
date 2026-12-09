@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 81,
+  "detected": 84,
   "falsePositivesMax": 0,
   "replayFindingsMax": 1,
   "byClass": {
@@ -14,6 +14,7 @@
     "oversized-diff": { "detected": 3 },
     "pr-diagram": { "detected": 7 },
     "recurring-lesson": { "detected": 4 },
+    "run-claim": { "detected": 3 },
     "stale-base": { "detected": 7 },
     "stall": { "detected": 11 },
     "stub": { "detected": 3 },

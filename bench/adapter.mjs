@@ -22,6 +22,7 @@ import {
   decideReroute,
   decideReviewRanges,
   decideSpecScope,
+  detectedSloppy,
   earlierGapAnswers,
   earlierGrillItems,
   failureSignature,
@@ -43,6 +44,7 @@ import {
   scanSecrets,
   specSectionDiff,
   summarizeTestOutput,
+  unbackedRunClaims,
   validatePrDescription,
 } from '../factory/lib/core.mjs';
 
@@ -82,10 +84,10 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     const files = rows.map((row) => row.split('\t').at(-1));
     // Approval sees both sides of a rename, as touchedPaths gives it in job.mjs.
     const touched = rows.flatMap((row) => row.split('\t').slice(1));
-    const evidence = [];
-    if (fixture.spec !== undefined || fixture.build !== undefined) {
-      evidence.push(...checkBuildNote({ spec: fixture.spec ?? null, note: fixture.build ?? null, files: fixture.files ?? files, round: 1, diff: fixture.diff }, cfg).problems);
-    }
+    const noteProblems = fixture.spec !== undefined || fixture.build !== undefined
+      ? checkBuildNote({ spec: fixture.spec ?? null, note: fixture.build ?? null, files: fixture.files ?? files, round: 1, diff: fixture.diff }, cfg).problems
+      : [];
+    const evidence = [...noteProblems];
     if (fixture.spec !== undefined) {
       for (const p of [...missingBoundaryProbes(fixture.spec, cfg).problems, ...missingIoTrace(fixture.spec, cfg).problems]) signals.push({ probe: 'spec', outcome: 'block', rule: p.rule });
     }
@@ -95,6 +97,13 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     for (const p of evidence) signals.push({ probe: 'evidence', outcome: 'block', rule: p.rule });
     // A fixture without a gate record is about something else, so its gate counts as one that ran checks.
     const job = { id: 'bench', title: 'bench', ...fixture.job, lastGate: fixture.checkSwap ? swapGate(fixture.checkSwap, cfg) : fixture.gate ?? { none: false, checks: [] }, plan: { autoMerge: true } };
+    // Run claims (#243), as the gate and verdict judge them: the detector only counts, so each item is a `count` signal.
+    // The gate judges the build note only when it reached its checks, and verdict only an accepted review.
+    const checks = job.lastGate.checks ?? null;
+    const runClaims = (document, text, reviewer) => detectedSloppy('run-claims', { document, reviewer, claims: unbackedRunClaims({ document, text, checks }) })
+      .map((f) => ({ probe: 'run-claims', outcome: 'count', rule: f.kind }));
+    if (typeof fixture.build === 'string' && !noteProblems.length) signals.push(...runClaims('build-note', fixture.build));
+    for (const r of fixture.reviews ?? []) if (!checkReview(r.text, r.verdict).length) signals.push(...runClaims('review', r.text, r.name));
     // The spec check's write-time refusal: a grill fixture is a REVISE file unless it says clear, as `grill` reads no format for clear.
     if (fixture.grill !== undefined && fixture.grillResult !== 'clear') signals.push(...grillFormatProblems(parseGrill(fixture.grill)).map(() => ({ probe: 'grill', outcome: 'block', rule: 'grill-format' })));
     // Lessons waiting for a check: `grill` refuses the file, for every result, without a readable row for each.
