@@ -11,6 +11,8 @@ import {
   changedPaths,
   checkBuildNote,
   checkReview,
+  citationBlobPaths,
+  contradictedCitations,
   decideApproval,
   decideBaseCheck,
   decideGateBase,
@@ -104,6 +106,20 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
       .map((f) => ({ probe: 'run-claims', outcome: 'count', rule: f.kind }));
     if (typeof fixture.build === 'string' && !noteProblems.length) signals.push(...runClaims('build-note', fixture.build));
     for (const r of fixture.reviews ?? []) if (!checkReview(r.text, r.verdict).length) signals.push(...runClaims('review', r.text, r.name));
+    // Citations (#244), judged as the gate and verdict judge them and only counted: the tree, the branch diff (both
+    // rename sides for a review) and the text of the files the reader asks for, from the fixture's `blobs`.
+    const tree = fixture.files ?? files;
+    const citations = (document, text, changed, reviewer) => {
+      const blobs = Object.create(null);
+      for (const path of citationBlobPaths({ document, text, files: tree })) {
+        const blob = fixture.blobs && typeof fixture.blobs === 'object' && Object.hasOwn(fixture.blobs, path) ? fixture.blobs[path] : undefined;
+        if (typeof blob === 'string') blobs[path] = blob;
+      }
+      const contradicted = contradictedCitations({ document, text, files: tree, changed, blobs });
+      return detectedSloppy('citations', { document, reviewer, contradicted }).map((f) => ({ probe: 'citations', outcome: 'count', rule: f.kind }));
+    };
+    if (typeof fixture.build === 'string' && !noteProblems.length) signals.push(...citations('build-note', fixture.build, changedPaths(fixture.nameStatus)));
+    for (const r of fixture.reviews ?? []) if (!checkReview(r.text, r.verdict).length) signals.push(...citations('review', r.text, touched, r.name));
     // The spec check's write-time refusal: a grill fixture is a REVISE file unless it says clear, as `grill` reads no format for clear.
     if (fixture.grill !== undefined && fixture.grillResult !== 'clear') signals.push(...grillFormatProblems(parseGrill(fixture.grill)).map(() => ({ probe: 'grill', outcome: 'block', rule: 'grill-format' })));
     // Lessons waiting for a check: `grill` refuses the file, for every result, without a readable row for each.

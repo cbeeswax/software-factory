@@ -146,6 +146,9 @@ test('scoreCase applies the scoring rules', () => {
   assert.equal(scoreCase({ expect: 'count' }, said('run-claims', 'count')), 'detected');
   assert.equal(scoreCase({ expect: 'count' }, said('gate', 'block')), 'missed');
   assert.equal(scoreCase({ expect: 'clean' }, said('run-claims', 'count')), 'false-positive');
+  // So does the citations detector (#244 AC20).
+  assert.equal(scoreCase({ expect: 'count' }, said('citations', 'count')), 'detected');
+  assert.equal(scoreCase({ expect: 'clean' }, said('citations', 'count')), 'false-positive');
 });
 
 test('run-claims: each planted run-claim case gives its one count signal, and no other case gives any (#243 AC22, AC24)', () => {
@@ -161,6 +164,22 @@ test('run-claims: each planted run-claim case gives its one count signal, and no
     ['run-claim/unbacked-alias', 'count'], ['run-claim/unbacked-review', 'count'], ['run-claim/unbacked-script', 'count'],
   ]);
   for (const c of cases.filter((x) => x.class !== 'run-claim')) assert.ok(!said(c).some((s) => s.startsWith('run-claims:')), c.id);
+});
+
+test('citations: each planted citation case gives its one count signal, and no other case gives any (#244 AC19)', () => {
+  const said = (c) => evaluate(c.fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  const of = (id) => said(cases.find((c) => c.id === id));
+  assert.deepEqual(of('citation/review-missing-path'), ['citations:count:review-citation-contradicted']);
+  assert.deepEqual(of('citation/review-line-past-end'), ['citations:count:review-citation-contradicted']);
+  assert.deepEqual(of('citation/note-change-not-in-diff'), ['citations:count:citation-contradicted']);
+  assert.deepEqual(of('citation/note-test-not-in-file'), ['citations:count:citation-contradicted']);
+  assert.deepEqual(cases.filter((c) => c.class === 'citation').map((c) => [c.id, c.expect]), [
+    ['citation/clean-deleted-file', 'clean'], ['citation/clean-examples', 'clean'], ['citation/clean-real-citations', 'clean'],
+    ['citation/note-change-not-in-diff', 'count'], ['citation/note-test-not-in-file', 'count'], ['citation/review-line-past-end', 'count'],
+    ['citation/review-missing-path', 'count'],
+  ]);
+  for (const c of cases.filter((x) => x.class === 'citation' && x.expect === 'clean')) assert.deepEqual(said(c), [], c.id);
+  for (const c of cases.filter((x) => x.class !== 'citation')) assert.ok(!said(c).some((s) => s.startsWith('citations:')), c.id);
 });
 
 test('cost measures show what agents read today', () => {
