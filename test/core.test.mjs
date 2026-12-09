@@ -22,6 +22,7 @@ import {
   MECHANICAL_KINDS,
   MERGE_LOCK_MAX_MS,
   PR_SECTIONS,
+  REVIEW_SLOPPY_RULES,
   SCAN_PATTERNS,
   SLOPPY_WORK_KINDS,
   STAGES,
@@ -7867,10 +7868,16 @@ const SLOPPY_TABLE = [
   ['no-evidence', 'build', 'criterion has no evidence'],
   ['unknown-criterion', 'build', 'build note names a criterion the spec does not have'],
   ['probes-beyond-missing', 'build', 'build note has no new hostile probe'],
+  ['spec-missing', 'spec', 'spec-done found no spec.md'],
+  ['spec-no-criteria', 'spec', 'spec.md has no numbered acceptance criteria'],
+  ['grill-missing', 'grill', 'spec check file missing'],
+  ['grill-refused', 'grill', 'grill refused the spec check file'],
+  ['review-missing', 'review', 'review file missing'],
+  ['review-refused', 'review', 'verdict refused the review file'],
 ];
 const NOTE_KINDS = ['build-note-missing', 'criteria-section-missing', 'criterion-unaccounted', 'cited-file-missing', 'no-evidence', 'unknown-criterion', 'probes-beyond-missing'];
 
-test('SLOPPY_WORK_KINDS: fourteen frozen kinds, each charged to a stage a transition can write (AC1)', () => {
+test('SLOPPY_WORK_KINDS: twenty frozen kinds, each charged to a stage a transition can write (AC1)', () => {
   assert.deepEqual(Object.entries(SLOPPY_WORK_KINDS).map(([kind, row]) => [kind, row.stage, row.label]), SLOPPY_TABLE);
   assert.ok(Object.isFrozen(SLOPPY_WORK_KINDS));
   const breaker = new RegExp(LINE_BREAKERS.source);
@@ -7884,6 +7891,32 @@ test('SLOPPY_WORK_KINDS: fourteen frozen kinds, each charged to a stage a transi
   assert.deepEqual(BUILD_NOTE_SLOPPY_KINDS, NOTE_KINDS);
   assert.ok(Object.isFrozen(BUILD_NOTE_SLOPPY_KINDS));
   for (const kind of BUILD_NOTE_SLOPPY_KINDS) assert.equal(Object.hasOwn(SLOPPY_WORK_KINDS, kind) && SLOPPY_WORK_KINDS[kind].stage, 'build', kind);
+});
+
+const REVIEW_RULES = ['heading-without-verdict', 'verdict-contradicts-heading', 'nothing-checked', 'fail-without-findings', 'finding-without-repeats'];
+
+test('REVIEW_SLOPPY_RULES: the five frozen rules checkReview can raise, each raised by some review (#241 AC1 a)', () => {
+  assert.deepEqual(REVIEW_SLOPPY_RULES, REVIEW_RULES);
+  assert.ok(Object.isFrozen(REVIEW_SLOPPY_RULES));
+  const checked = '\n\n## What I checked\n- read the diff\n';
+  const raised = (text, verdict) => checkReview(text, verdict).map((p) => p.rule);
+  const cases = {
+    'heading-without-verdict': raised(`# Review${checked}`, 'pass'),
+    'verdict-contradicts-heading': raised(`# Review: FAIL${checked}`, 'pass'),
+    'nothing-checked': raised('# Review: PASS\n', 'pass'),
+    'fail-without-findings': raised(`# Review: FAIL${checked}`, 'fail'),
+    'finding-without-repeats': raised(`# Review: FAIL${checked}\n## Findings\n\n### One\nBroken.\n`, 'fail'),
+  };
+  for (const rule of REVIEW_SLOPPY_RULES) assert.ok(cases[rule].includes(rule), `${rule}: ${cases[rule]}`);
+});
+
+test('REVIEW_SLOPPY_RULES: holds every rule literal in checkReview, so a verdict refusal always records (#241 AC1 b)', () => {
+  const lines = readFileSync(new URL('../factory/lib/core.mjs', import.meta.url), 'utf8').split(/\r?\n/);
+  const start = lines.findIndex((l) => l.startsWith('export function checkReview('));
+  assert.ok(start >= 0, 'checkReview not found');
+  const end = start + lines.slice(start).findIndex((l) => l === '}');
+  const rules = [...lines.slice(start, end + 1).join('\n').matchAll(/rule: '([a-z-]+)'/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(rules)].sort(), [...REVIEW_SLOPPY_RULES].sort());
 });
 
 const BARE_STALL = { kind: 'gate-stall', stage: 'build', round: null, at: null };
@@ -7929,6 +7962,92 @@ test('detectedSloppy: maps each loop rule, gate stall and build-note problem to 
   const hostile = { get rules() { throw new Error('boom'); } };
   assert.deepEqual(detectedSloppy('spec-loop', hostile), []);
 });
+// The three write-time refusal sources (#241): AC2 to AC4 and every row of its Boundary probes, as
+// [label, source, facts, expected items]. AC6 round-trips every item these give.
+const P = { rule: 'x', message: 'm' };
+const ALL_FIVE = REVIEW_RULES.map((rule) => ({ rule }));
+const THREE = ['verdict-contradicts-heading', 'nothing-checked', 'fail-without-findings'].map((rule) => ({ rule }));
+const REFUSAL_CASES = [
+  ['AC2 spec-missing', 'spec-done', { rule: 'spec-missing' }, [{ kind: 'spec-missing' }]],
+  ['AC2 no-criteria', 'spec-done', { rule: 'no-criteria' }, [{ kind: 'spec-no-criteria' }]],
+  ...['spec-no-criteria', 'gate-stall', 'spec-repeated', 'NO-CRITERIA', 'constructor', undefined, 7, ['no-criteria']]
+    .map((rule) => [`AC2 rule ${JSON.stringify(rule)}`, 'spec-done', { rule }, []]),
+  ['S1 missing', 'spec-done', {}, []],
+  ['S1 twice', 'spec-done', { rule: ['spec-missing', 'no-criteria'] }, []],
+  ['S1 stray', 'spec-done', { rule: 'no-criteria', note: 'x' }, [{ kind: 'spec-no-criteria' }]],
+  ['AC3 missing with round', 'grill', { missing: true, specRound: 3 }, [{ kind: 'grill-missing', detail: 'spec round 3' }]],
+  ...[0, -1, 1.5, '2', null, undefined, 2 ** 53, 'two']
+    .map((specRound) => [`AC3 specRound ${String(specRound)}`, 'grill', { missing: true, specRound }, [{ kind: 'grill-missing' }]]),
+  ...['true', 1, [true]].map((missing) => [`AC3 missing ${JSON.stringify(missing)}`, 'grill', { missing, specRound: 2 }, []]),
+  ['S2 missing', 'grill', { specRound: 2 }, []],
+  ['S2 twice', 'grill', { missing: [true, true], specRound: 2 }, []],
+  ['S2 stray: missing wins', 'grill', { missing: true, specRound: 2, beyond: [P], format: ['x'] }, [{ kind: 'grill-missing', detail: 'spec round 2' }]],
+  ['round=max', 'grill', { missing: true, specRound: 9007199254740991 }, [{ kind: 'grill-missing', detail: 'spec round 9007199254740991' }]],
+  ['round=max+1', 'grill', { missing: true, specRound: 9007199254740992 }, [{ kind: 'grill-missing' }]],
+  ['S3 missing', 'grill', { beyond: [], lessonRows: [], format: [] }, []],
+  ['S3 twice', 'grill', { beyond: [P, P], lessonRows: [P, P], format: ['a', 'b'] }, [{ kind: 'grill-refused', detail: 'probes beyond, lesson rows, format' }]],
+  ['S3 stray: not arrays', 'grill', { beyond: 'x', lessonRows: {}, format: null }, []],
+  ['S3 stray: key order', 'grill', { format: ['x'], beyond: [P] }, [{ kind: 'grill-refused', detail: 'probes beyond, format' }]],
+  ['AC3 specRound not read when refused', 'grill', { lessonRows: [P], specRound: 2 }, [{ kind: 'grill-refused', detail: 'lesson rows' }]],
+  ['beyond any', 'grill', { beyond: [P] }, [{ kind: 'grill-refused', detail: 'probes beyond' }]],
+  ['lesson any', 'grill', { lessonRows: [P] }, [{ kind: 'grill-refused', detail: 'lesson rows' }]],
+  ['format any', 'grill', { format: ['x'] }, [{ kind: 'grill-refused', detail: 'format' }]],
+  ['S4 missing', 'verdict', {}, []],
+  ['S4 twice: missing wins', 'verdict', { missing: true, reviewer: 'code', problems: [{ rule: 'nothing-checked' }] }, [{ kind: 'review-missing', detail: 'code' }]],
+  ['S4 stray', 'verdict', { missing: 1, reviewer: 'code' }, []],
+  ['name any: code', 'verdict', { missing: true, reviewer: 'code' }, [{ kind: 'review-missing', detail: 'code' }]],
+  ...['', 7, 'a/b', undefined].map((reviewer) => [`name any: ${JSON.stringify(reviewer)}`, 'verdict', { missing: true, reviewer }, [{ kind: 'review-missing' }]]),
+  ['S5 missing: empty', 'verdict', { reviewer: 'code', problems: [] }, []],
+  ['S5 missing: none', 'verdict', { reviewer: 'code' }, []],
+  ['S5 twice', 'verdict', { reviewer: 'code', problems: [{ rule: 'finding-without-repeats' }, { rule: 'finding-without-repeats' }] }, [{ kind: 'review-refused', detail: 'code: finding-without-repeats' }]],
+  ['S5 stray: not items', 'verdict', { reviewer: 'code', problems: [null, 'nothing-checked', { rule: 7 }, { rule: 'nothing-checked' }] }, [{ kind: 'review-refused', detail: 'code: nothing-checked' }]],
+  ['S5 stray: an object', 'verdict', { reviewer: 'code', problems: {} }, []],
+  ['S5 stray: first-seen order', 'verdict', { reviewer: 'code', problems: [{ rule: 'nothing-checked' }, { rule: 'heading-without-verdict' }] }, [{ kind: 'review-refused', detail: 'code: nothing-checked, heading-without-verdict' }]],
+  ['who any: line feed', 'verdict', { reviewer: 'code' + String.fromCharCode(10), problems: [{ rule: 'nothing-checked' }] }, [{ kind: 'review-refused', detail: 'nothing-checked' }]],
+  ['who any: none', 'verdict', { problems: [{ rule: 'nothing-checked' }] }, [{ kind: 'review-refused', detail: 'nothing-checked' }]],
+  ['who any: slash', 'verdict', { reviewer: 'a/b', problems: [{ rule: 'nothing-checked' }] }, [{ kind: 'review-refused', detail: 'nothing-checked' }]],
+  ['who any: empty', 'verdict', { reviewer: '', problems: [{ rule: 'nothing-checked' }] }, [{ kind: 'review-refused', detail: 'nothing-checked' }]],
+  ...REVIEW_RULES.map((rule) => [`check any: ${rule}`, 'verdict', { reviewer: 'code', problems: [{ rule }] }, [{ kind: 'review-refused', detail: `code: ${rule}` }]]),
+  ...['gate-stall', 'spec-repeated', 'criterion-not-met', 'constructor']
+    .map((rule) => [`check any: ${rule}`, 'verdict', { reviewer: 'code', problems: [{ rule }] }, []]),
+  ['check any: all five', 'verdict', { reviewer: 'code', problems: ALL_FIVE }, [{ kind: 'review-refused' }]],
+  ['who any: exactly 80', 'verdict', { reviewer: 'abcdefghijk', problems: THREE }, [{ kind: 'review-refused', detail: 'abcdefghijk: verdict-contradicts-heading, nothing-checked, fail-without-findings' }]],
+  ['who any: 81', 'verdict', { reviewer: 'abcdefghijkl', problems: THREE }, [{ kind: 'review-refused', detail: 'verdict-contradicts-heading, nothing-checked, fail-without-findings' }]],
+  ['AC4 one entry where an entry per problem gives four', 'verdict', { reviewer: 'code', problems: [
+    { rule: 'verdict-contradicts-heading' }, { rule: 'nothing-checked' }, { rule: 'finding-without-repeats' }, { rule: 'finding-without-repeats' },
+  ] }, [{ kind: 'review-refused', detail: 'code: verdict-contradicts-heading, nothing-checked, finding-without-repeats' }]],
+];
+
+test('detectedSloppy: spec-done, grill and verdict refusals give at most one item each (#241 AC2 to AC4, Boundary probes)', () => {
+  for (const [label, source, facts, want] of REFUSAL_CASES) assert.deepEqual(detectedSloppy(source, facts), want, label);
+  const longest = 'code: verdict-contradicts-heading, nothing-checked, finding-without-repeats';
+  assert.equal(longest.length, 75);
+  assert.equal('probes beyond, lesson rows, format'.length, 34);
+  assert.equal('abcdefghijk: verdict-contradicts-heading, nothing-checked, fail-without-findings'.length, 80);
+});
+
+test('detectedSloppy: the new sources never throw, and the old ones never emit their kinds (#241 AC5)', () => {
+  const throwing = (key) => ({ get [key]() { throw new Error('boom'); } });
+  for (const source of ['spec-done', 'grill', 'verdict']) {
+    for (const facts of [null, undefined, [null], 'x', 7, throwing('rule'), throwing('missing'), throwing('problems')]) {
+      assert.deepEqual(detectedSloppy(source, facts), [], `${source} ${String(facts)}`);
+    }
+  }
+  assert.deepEqual(detectedSloppy('build-note', { problems: [{ rule: 'spec-missing' }, { rule: 'review-refused' }, { rule: 'grill-refused' }] }), []);
+  assert.deepEqual(detectedSloppy('spec-loop', { rules: ['spec-missing', 'grill-missing'] }), []);
+});
+
+test('detectedSloppy: every refusal item round-trips through sloppyEntry and counts once in sloppyRates (#241 AC6)', () => {
+  for (const [label, , , want] of REFUSAL_CASES) {
+    for (const item of want) {
+      const { stage } = SLOPPY_WORK_KINDS[item.kind];
+      const entry = sloppyEntry(item.kind, { round: 1, at: 'T', detail: item.detail });
+      assert.deepEqual(entry, { kind: item.kind, stage, round: 1, at: 'T', ...(item.detail === undefined ? {} : { detail: item.detail }) }, label);
+      const r = sloppyRates([{ history: [{ stage }], sloppyWork: [entry] }]);
+      assert.deepEqual([r.byStage[stage].occurrences, r.byStage[stage].visits, r.byKind], [1, 1, { [item.kind]: 1 }], label);
+    }
+  }
+});
 
 test('checkBuildNote: problems about one criterion name it; rule, message and everything else stay as they were (AC4)', () => {
   const r = evidenceOf(SPEC, note('- AC1: met. Proven by `src/missing.js`.', '- AC9: met. Proven by `./README.md`.'));
@@ -7959,14 +8078,17 @@ const rated = (jobs) => {
   for (const s of Object.values(r.byStage)) for (const n of Object.values(s)) assert.ok(Number.isFinite(n), JSON.stringify(r));
   return r;
 };
-const rates = (spec, build, byKind = {}) => ({ byStage: { spec, build }, byKind });
+const rates = (spec, build, byKind = {}, grill = counts(), review = counts()) => ({ byStage: { spec, build, grill, review }, byKind });
 const stall = (more = {}) => ({ kind: 'gate-stall', stage: 'build', round: 1, at: 'T', ...more });
 const visits = (...stages) => stages.map((stage) => ({ stage, at: 'T' }));
 
 test('sloppyRates: occurrences over visits per stage, pooled across jobs, never throwing (AC5, AC20)', () => {
   const none = rates(counts(), counts());
   for (const jobs of [null, undefined, [null], 'x', [], [7, 'x', []], {}]) assert.deepEqual(rated(jobs), none, JSON.stringify(jobs));
-  assert.deepEqual(Object.keys(rated([]).byStage), ['spec', 'build']);
+  assert.deepEqual(Object.keys(rated([]).byStage), ['spec', 'build', 'grill', 'review']);
+  for (const jobs of [null, [null]]) assert.deepEqual(Object.keys(rated(jobs).byStage), ['spec', 'build', 'grill', 'review'], JSON.stringify(jobs));
+  const twice = [{ history: [{ stage: 'review' }], sloppyWork: [sloppyEntry('review-refused'), sloppyEntry('review-refused')] }];
+  assert.deepEqual(rated(twice).byStage.review, { occurrences: 2, visits: 1, rate: 2 }, 'a review rate may pass 1 (#241 AC7)');
   for (const sloppyWork of [undefined, null, {}, 'x']) {
     assert.deepEqual(rated([{ history: visits('build'), sloppyWork }]), rates(counts(), counts(0, 1, 0)), JSON.stringify(sloppyWork));
   }
@@ -8023,7 +8145,7 @@ const RATE_PROBES = [
   ['S3 twice', [{ history: visits('spec', 'spec'), sloppyWork: [] }], rates(counts(0, 2, 0), counts())],
   ['S3 stray: not visits', [{ history: [null, 'spec', { stage: 7 }] }], rates(counts(), counts())],
   ['S3 stray: an object', [{ history: {} }], rates(counts(), counts())],
-  ['visited any: grill', [{ history: visits('grill') }], rates(counts(), counts())],
+  ['visited any: grill', [{ history: visits('grill') }], rates(counts(), counts(), {}, counts(0, 1, 0))],
   ['visited any: build', [{ history: visits('build') }], rates(counts(), counts(0, 1, 0))],
   ['when any', [{ history: [{ stage: 'build', at: 'garbage' }] }], rates(counts(), counts(0, 1, 0))],
   ['rate edge: 1 in 1', [{ history: visits('build'), sloppyWork: [stall()] }], rates(counts(), counts(1, 1, 1), { 'gate-stall': 1 })],
