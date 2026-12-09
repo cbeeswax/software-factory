@@ -257,6 +257,9 @@ export const DEFAULT_CONFIG = {
       'specSectionDiff',
       'touchedSections',
       'fullReadAbove',
+      'documentCitations',
+      'citationBlobPaths',
+      'contradictedCitations',
       'unbackedRunClaims',
       'RUNNER_WORDS',
       'RUN_EVIDENCE',
@@ -2354,11 +2357,13 @@ export const SLOPPY_WORK_KINDS = Object.freeze({
   'review-refused': Object.freeze({ stage: 'review', label: 'verdict refused the review file' }),
   'run-claim-unbacked': Object.freeze({ stage: 'build', label: 'build note claims a run the gate record does not show' }),
   'review-run-claim-unbacked': Object.freeze({ stage: 'review', label: 'review claims a run the gate record does not show' }),
+  'citation-contradicted': Object.freeze({ stage: 'build', label: 'build note cites a change or test the commit does not have' }),
+  'review-citation-contradicted': Object.freeze({ stage: 'review', label: 'review cites a file or line the gated commit does not have' }),
 });
 
 // The kinds checkBuildNote's problems may record (detectedSloppy's 'build-note' source): the seven it raises that the
 // table owns. Kept by hand: a new checkBuildNote rule that is sloppy work joins both. Any other rule (a later row such
-// as 'gate-stall' or 'run-claim-unbacked') is left out.
+// as 'gate-stall', 'run-claim-unbacked' or 'citation-contradicted') is left out.
 export const BUILD_NOTE_SLOPPY_KINDS = Object.freeze([
   'build-note-missing', 'criteria-section-missing', 'criterion-unaccounted', 'cited-file-missing',
   'no-evidence', 'unknown-criterion', 'probes-beyond-missing',
@@ -2390,7 +2395,7 @@ export function sloppyEntry(kind, opts) {
 const SPEC_LOOP_KINDS = { repeated: 'spec-repeated', unchanged: 'spec-unchanged', 'same-failure': 'spec-same-failure' };
 const REVIEW_LOOP_KINDS = { repeated: 'rework-repeated', unchanged: 'rework-unchanged' };
 
-const DETECTOR_SOURCES = ['spec-loop', 'review-loop', 'gate', 'build-note', 'run-claims'];
+const DETECTOR_SOURCES = ['spec-loop', 'review-loop', 'gate', 'build-note', 'run-claims', 'citations'];
 const REFUSAL_SOURCES = ['spec-done', 'grill', 'verdict'];
 const SPEC_DONE_KINDS = { 'spec-missing': 'spec-missing', 'no-criteria': 'spec-no-criteria' };
 // grill's four checks of a spec check file, as the facts key that holds its problems and the name its detail uses.
@@ -2419,20 +2424,36 @@ function refusalSloppy(source, facts) {
   return one('review-refused', [reviewer && `${reviewer}: ${listed}`, listed].find((d) => d && SLOPPY_DETAIL.test(d)));
 }
 
-/** The one entry for a file's unbacked run claims (unbackedRunClaims), or []: the count, then the lines if they fit. */
-function runClaimSloppy(facts) {
+/**
+ * The one entry for one file's detections, or []: the plain items of `list` with a line of at least 1 that `counts`,
+ * as the number of `noun`s, then their lines if they fit, the reviewer first for a review. `kinds` is [build note, review].
+ */
+function fileSloppy(facts, list, counts, noun, kinds) {
   const review = facts.document === 'review';
   if (!review && facts.document !== 'build-note') return [];
-  const lines = Array.isArray(facts.claims)
-    ? facts.claims.filter((c) => isPlain(c) && Number.isSafeInteger(c.line) && c.line >= 1 && (c.kind === 'command' || c.kind === 'tests')).map((c) => c.line)
+  const lines = Array.isArray(list)
+    ? list.filter((x) => isPlain(x) && Number.isSafeInteger(x.line) && x.line >= 1 && counts(x, review)).map((x) => x.line)
     : [];
   if (!lines.length) return [];
-  const count = lines.length === 1 ? '1 claim' : `${lines.length} claims`;
+  const count = lines.length === 1 ? `1 ${noun}` : `${lines.length} ${noun}s`;
   const where = `${count}, ${lines.length === 1 ? 'line' : 'lines'} ${lines.join(', ')}`;
   const who = review && typeof facts.reviewer === 'string' && facts.reviewer ? `${facts.reviewer}: ` : '';
   const detail = [who && `${who}${where}`, who && `${who}${count}`, where, count].find((d) => d && SLOPPY_DETAIL.test(d));
-  return [{ kind: review ? 'review-run-claim-unbacked' : 'run-claim-unbacked', detail }];
+  return [{ kind: kinds[review ? 1 : 0], detail }];
 }
+
+/** The one entry for a file's unbacked run claims (unbackedRunClaims), or []. */
+const runClaimSloppy = (facts) => fileSloppy(facts, facts.claims, (c) => c.kind === 'command' || c.kind === 'tests', 'claim',
+  ['run-claim-unbacked', 'review-run-claim-unbacked']);
+
+// The rules contradictedCitations gives for a build note and for a review.
+const NOTE_CITATION_RULES = ['change-not-in-diff', 'test-not-in-file'];
+const REVIEW_CITATION_RULES = ['path-missing', 'line-out-of-range'];
+
+/** The one entry for a file's contradicted citations (contradictedCitations), or []. */
+const citationSloppy = (facts) => fileSloppy(facts, facts.contradicted,
+  (c, review) => (review ? REVIEW_CITATION_RULES : NOTE_CITATION_RULES).includes(c.rule), 'citation',
+  ['citation-contradicted', 'review-citation-contradicted']);
 
 /**
  * The sloppy work a detector saw, as [{ kind, detail? }] in input order, duplicates kept. `source` is 'spec-loop' or
@@ -2442,6 +2463,8 @@ function runClaimSloppy(facts) {
  * beyond, lessonRows, earlierGaps and format) and 'verdict' (facts.missing and reviewer, or reviewer and checkReview's problems).
  * 'run-claims' (facts.document 'build-note' or 'review', facts.claims from unbackedRunClaims, facts.reviewer for a review)
  * gives at most one item, run-claim-unbacked or review-run-claim-unbacked, whose detail counts the claims and lists their lines.
+ * 'citations' (facts.document 'build-note' or 'review', facts.contradicted from contradictedCitations, facts.reviewer for a review)
+ * gives at most one item, citation-contradicted or review-citation-contradicted, whose detail counts the contradicted citations and lists their lines.
  * A rule that is not sloppy work is left out. Every detail passes SLOPPY_DETAIL. Never throws.
  */
 export function detectedSloppy(source, facts) {
@@ -2449,6 +2472,7 @@ export function detectedSloppy(source, facts) {
     if (![...DETECTOR_SOURCES, ...REFUSAL_SOURCES].includes(source) || !isPlain(facts)) return [];
     if (REFUSAL_SOURCES.includes(source)) return refusalSloppy(source, facts);
     if (source === 'run-claims') return runClaimSloppy(facts);
+    if (source === 'citations') return citationSloppy(facts);
     if (source === 'gate') return facts.rule === 'stall' ? [{ kind: 'gate-stall' }] : [];
     const list = source === 'build-note' ? facts.problems : facts.rules;
     if (!Array.isArray(list)) return [];
@@ -4131,6 +4155,219 @@ export function unbackedRunClaims(arg) {
     });
     const backed = (u) => u.fence || RUN_EVIDENCE.some((re) => re.test(u.lines.join('\n')));
     return units.flatMap((u) => (u.claims.length && !backed(u) ? u.claims : []));
+  } catch {
+    return [];
+  }
+}
+
+// ---------------------------------------------------------------- citations a review or build note makes (#244)
+
+/** What job.mjs reads to judge one document's citations: at most `blobs` files, each at most `bytes` long. */
+export const CITATION_LIMITS = Object.freeze({ blobs: 20, bytes: 1048576 });
+
+// A finding's location line (REVIEW_CONTRACT.md), shaped as REPEATS_LINE; [\s\S] because a lone CR stays inside its line.
+const WHERE_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*Where:\*\*|\*\*Where\*\*:|Where:)([\s\S]*)$/i;
+// An optional ./, segments joined by /, then an optional :line or :from-to. A segment holds neither / nor :, so no two
+// quantifiers compete for a character.
+const CITATION = /^(\.\/)?([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*)(?::(\d{1,9})(?:-(\d{1,9}))?)?$/;
+const CITED_EXTENSION = /^[A-Za-z][A-Za-z0-9]*$/;
+const LEAD_MARKS = '(["\'*';
+const TRAIL_MARKS = ')]},.;:"\'*';
+// A build note's quoted test names straight after a cited file: ("a"), ("a", "b" and "c"), straight or curly quotes.
+const TEST_NAMES = / ?\((["“][^"“”]{1,200}["”](?:(?:, and |, | and )["“][^"“”]{1,200}["”])*)\)/y;
+const TEST_NAME = /["“]([^"“”]{1,200})["”]/g;
+
+/** A candidate's citation, `{ path, from?, to? }`, or null: a repository path with a folder (or ./) and a file extension. */
+function citationPath(candidate) {
+  const m = CITATION.exec(candidate.replaceAll('\\', '/'));
+  if (!m) return null;
+  const path = m[2];
+  const segments = path.split('/');
+  const last = segments.at(-1);
+  const dot = last.lastIndexOf('.');
+  if ((!m[1] && segments.length < 2) || segments.some((s) => s === '.' || s === '..') || dot < 0 || !CITED_EXTENSION.test(last.slice(dot + 1))) return null;
+  const lower = path.toLowerCase();
+  if (lower.startsWith('factory/jobs/') || lower.startsWith('.factory/')) return null;
+  if (m[3] === undefined) return { path };
+  const from = Number.parseInt(m[3], 10);
+  return { path, from, to: m[4] === undefined ? from : Number.parseInt(m[4], 10) };
+}
+
+/** A bare word without the brackets, quotes and emphasis around it, found by scanning in from each end. */
+function stripMarks(word) {
+  let from = 0;
+  let to = word.length;
+  while (from < to && LEAD_MARKS.includes(word[from])) from++;
+  while (to > from && TRAIL_MARKS.includes(word[to - 1])) to--;
+  return word.slice(from, to);
+}
+
+/** The citations in a piece of text, left to right: whole code spans, and the words between them cut at whitespace. */
+function textCitations(text) {
+  const found = [];
+  const words = (from, to) => {
+    for (const word of text.slice(from, to).split(/\s+/)) {
+      const c = word && citationPath(stripMarks(word));
+      if (c) found.push(c);
+    }
+  };
+  let from = 0;
+  for (const s of spanRanges(text)) {
+    words(from, s.at);
+    const c = citationPath(s.body.trim());
+    if (c) found.push(c);
+    from = s.end;
+  }
+  words(from, text.length);
+  return found;
+}
+
+/** The lines of a document's first `## <name>` section, each with `n`, its 1-based number in the whole text. */
+const numberedSection = (lines, name) => sectionLines(lines.map((l, i) => ({ ...l, n: i + 1 })), name) || [];
+
+/** A review's citations: the `Where:` lines below a `### ` finding heading in its first `## Findings` section. */
+function reviewCitations(text) {
+  const found = [];
+  let finding = false;
+  for (const { line, inFence, n } of numberedSection(fenced(text), 'Findings')) {
+    if (inFence) continue;
+    if (line.startsWith('### ')) finding = true;
+    const m = finding ? WHERE_LINE.exec(line) : null;
+    if (m) for (const c of textCitations(m[1])) found.push({ line: n, claim: 'path', ...c });
+  }
+  return found;
+}
+
+/** A build note's claims: each `## What changed` list item's lead span, and the quoted test names after an Acceptance criteria citation. */
+function noteCitations(text) {
+  const lines = fenced(text, true);
+  const found = [];
+  for (const { line, inFence, n } of numberedSection(lines, 'What changed')) {
+    const item = inFence ? null : LIST_ITEM.exec(line);
+    const lead = item && spanRanges(line)[0];
+    const c = lead && /^[ \t*]*$/.test(line.slice(item[0].length, lead.at)) && citationPath(lead.body.trim());
+    if (c) found.push({ line: n, claim: 'change', path: c.path });
+  }
+  for (const { line, inFence, n } of numberedSection(lines, 'Acceptance criteria')) {
+    if (inFence) continue;
+    for (const s of spanRanges(line)) {
+      const c = citationPath(s.body.trim());
+      if (!c) continue;
+      TEST_NAMES.lastIndex = s.end;
+      const m = TEST_NAMES.exec(line);
+      if (m) for (const [, test] of m[1].matchAll(TEST_NAME)) found.push({ line: n, claim: 'test', path: c.path, test });
+    }
+  }
+  return found;
+}
+
+/**
+ * The citations a document makes, in line order and left to right. `document` 'review' gives `{ line, claim: 'path',
+ * path, from?, to? }` for each path on a finding's `Where:` line; 'build-note' gives `{ line, claim: 'change', path }`
+ * for each `## What changed` list item that starts with a cited path, and `{ line, claim: 'test', path, test }` for each
+ * quoted name after an Acceptance criteria citation. `line` is 1-based. Linear in the text; never throws; [] on odd arguments.
+ */
+export function documentCitations(arg) {
+  try {
+    if (!isPlain(arg)) return [];
+    const { document, text } = arg;
+    if (typeof text !== 'string') return [];
+    if (document === 'review') return reviewCitations(text);
+    return document === 'build-note' ? noteCitations(text) : [];
+  } catch {
+    return [];
+  }
+}
+
+// A cited path as written, then without a leading a/ or b/ diff prefix.
+const pathCandidates = (path) => (path.startsWith('a/') || path.startsWith('b/') ? [path, path.slice(2)] : [path]);
+const stringSet = (value) => (Array.isArray(value) ? new Set(value.filter((s) => typeof s === 'string')) : null);
+
+/** A text's line count: 0 when empty, else its LF count plus one, less one when it ends in LF. */
+function lineCount(text) {
+  if (text === '') return 0;
+  let count = 1;
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) count++;
+  return text.endsWith('\n') ? count - 1 : count;
+}
+
+/**
+ * The files whose text at the gated commit judges a document's citations (`files`, the commit's tree): for a review,
+ * each cited path with a line, as the tree holds it; for a build note, each file a test name is quoted after. Distinct,
+ * in first-citation order, at most CITATION_LIMITS.blobs. Never throws; [] on odd arguments or when `files` is not an array.
+ */
+export function citationBlobPaths(arg) {
+  try {
+    if (!isPlain(arg)) return [];
+    const files = stringSet(arg.files);
+    if (!files) return [];
+    const review = arg.document === 'review';
+    const paths = new Set();
+    for (const c of documentCitations(arg)) {
+      if (paths.size === CITATION_LIMITS.blobs) break;
+      const path = review
+        ? c.from !== undefined && pathCandidates(c.path).find((p) => files.has(p))
+        : c.claim === 'test' && files.has(c.path) && c.path;
+      if (path) paths.add(path);
+    }
+    return [...paths];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The citations of documentCitations that the facts contradict, as [{ line, rule }] in its order, repeats kept.
+ * A review: `files` (the gated commit's tree; when not an array nothing is judged) and `changed` (the branch diff's
+ * paths, both rename sides) give 'path-missing' for a path neither holds, and a cited line or range not inside the
+ * file's text in `blobs` gives 'line-out-of-range'. A build note: a `## What changed` path the `changed` array lacks
+ * gives 'change-not-in-diff', and a quoted name the file's text in `blobs` lacks, as written or with backslashes
+ * removed, 'test-not-in-file'. A path whose text `blobs` lacks is not judged. Pure; never throws.
+ */
+export function contradictedCitations(arg) {
+  try {
+    const citations = documentCitations(arg);
+    if (!citations.length) return [];
+    const review = arg.document === 'review';
+    const files = review ? stringSet(arg.files) : null;
+    if (review && !files) return [];
+    const changed = stringSet(arg.changed) ?? (review ? new Set() : null);
+    const blobs = isPlain(arg.blobs) ? arg.blobs : null;
+    const known = new Map();
+    const blob = (path) => {
+      if (!known.has(path)) {
+        const text = blobs && Object.hasOwn(blobs, path) ? blobs[path] : undefined;
+        known.set(path, typeof text === 'string' ? { text, names: new Map() } : null);
+      }
+      return known.get(path);
+    };
+    const pathRule = (c, paths) => {
+      const tree = paths.find((p) => files.has(p));
+      if (tree === undefined) return paths.some((p) => changed.has(p)) ? null : 'path-missing';
+      const b = c.from === undefined ? null : blob(tree);
+      if (!b) return null;
+      b.count ??= lineCount(b.text);
+      return c.from < 1 || c.from > c.to || c.to > b.count ? 'line-out-of-range' : null;
+    };
+    const testRule = (c) => {
+      const b = blob(c.path);
+      if (!b) return null;
+      if (!b.names.has(c.test)) {
+        b.bare ??= b.text.replaceAll('\\', '');
+        b.names.set(c.test, b.text.includes(c.test) || b.bare.includes(c.test));
+      }
+      return b.names.get(c.test) ? null : 'test-not-in-file';
+    };
+    const rule = (c) => {
+      const paths = pathCandidates(c.path);
+      if (review) return pathRule(c, paths);
+      if (c.claim === 'test') return testRule(c);
+      return changed && !paths.some((p) => changed.has(p)) ? 'change-not-in-diff' : null;
+    };
+    return citations.flatMap((c) => {
+      const r = rule(c);
+      return r ? [{ line: c.line, rule: r }] : [];
+    });
   } catch {
     return [];
   }

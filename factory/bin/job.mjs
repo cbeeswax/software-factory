@@ -12,6 +12,7 @@ import {
   BENCH_MARKERS,
   BENCH_OUTPUTS,
   BRIEF_ROLES,
+  CITATION_LIMITS,
   HOST_NEXT_STEP,
   HOST_POLL_MS,
   HOST_WATCH_SLICE_MS,
@@ -38,9 +39,11 @@ import {
   checkLogNames,
   checkReview,
   checkSpecCriteria,
+  citationBlobPaths,
   combineRuleSets,
   completeRegeneration,
   computeStats,
+  contradictedCitations,
   countedSpecRounds,
   countsAsRunning,
   decideApproval,
@@ -848,11 +851,28 @@ function manifestTexts(wt, nameStatus) {
 }
 
 /**
+ * The text at `sha` of each path a document cites (citationBlobPaths), read in `cwd`: an Object.create(null) map. A path
+ * git cannot show, or whose blob is over CITATION_LIMITS.bytes, is left out, so its citations are not judged.
+ */
+function citedBlobs(sha, paths, cwd) {
+  const out = Object.create(null);
+  for (const path of paths) {
+    const size = gitRaw(['cat-file', '-s', `${sha}:${path}`], cwd);
+    if (!size.ok || !(Number(size.out.trim()) <= CITATION_LIMITS.bytes)) continue;
+    const blob = gitRaw(['cat-file', 'blob', `${sha}:${path}`], cwd);
+    if (blob.ok) out[path] = blob.out;
+  }
+  return out;
+}
+
+/**
  * The whole gate on the worktree's HEAD, written to `file`. No transition and no accounting: the caller decides.
  * `base` names the sha a base check merged in; without it, the gate records where `job.baseRef` is after the fetch.
  * `sections` go first among the gate file's sections.
  * It also returns `runClaims`: unbackedRunClaims of build-<round>.md against this run's checks (record.checks, [] when
  * none is configured), or [] when the gate stopped before its checks.
+ * It also returns `citations`: contradictedCitations of build-<round>.md against the branch diff and the cited files' text
+ * at the gated commit, or [] when the gate stopped before its checks.
  */
 function runGate(job, file, title, { intro = '', base, sections: first = [] } = {}) {
   const wt = job.worktree;
@@ -970,6 +990,10 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
   };
   const record = { round: job.round, stats: scan.stats, none: checks.none, checks: [...checks.results, ...ownChecks.results].map((r) => ({ name: r.name, cmd: r.cmd, set: r.set, pass: r.pass, code: r.code, ms: r.ms, tests: testCounts(r.out) })), skipped, base: baseSha, head: gated };
   const runClaims = unbackedRunClaims({ document: 'build-note', text: noteText, checks: ranChecks ? record.checks : null });
+  const cited = { document: 'build-note', text: noteText ?? '', files: tracked };
+  const citations = ranChecks
+    ? contradictedCitations({ ...cited, changed: changedPaths(nameStatus), blobs: citedBlobs(gated, citationBlobPaths(cited), wt) })
+    : [];
   // What made the gate fail, for the stall brake: the full check output, and no local path from the gate file.
   const failure = {
     roots: [wt, ROOT, tmpdir()], dirty: dirty ? dirty.split(/\r?\n/) : [], noCommits: !ahead, conflict: mt.code === 1 ? { base: baseSha, files: [] } : null,
@@ -977,7 +1001,7 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
     findings: [...scan.findings.map((f) => ({ ...f, set: 'main' })), ...ownFindings.map((f) => ({ ...f, set: 'job' }))],
     jobConfigError: ownError || null, checks: [...checks.results, ...ownChecks.results],
   };
-  return { pass, problems, record, specProblem, files: changedPaths(nameStatus), failure, runClaims };
+  return { pass, problems, record, specProblem, files: changedPaths(nameStatus), failure, runClaims, citations };
 }
 
 /** What the gate needs to know about the base before its checks. An odd git error throws, and the job stays in gate. */
@@ -1278,13 +1302,14 @@ commands.gate = ({ _ }) => {
     : 'lists the factory resolves itself, so the gate resolved them;';
   const intro = `The base moved: the factory merged ${job.baseRef} at ${target.slice(0, 7)} into the branch before the gate.\n\n${resolved ? `Its conflicts lay only in ${how} they are listed under "Base conflicts the gate resolved".\n\n` : ''}`;
   const sections = resolved ? [renderResolvedConflicts(resolved)] : [];
-  const { pass, problems, record, specProblem, files, failure, runClaims } = runGate(job, file, 'Gate', merged ? { intro, base: target, sections } : {});
+  const { pass, problems, record, specProblem, files, failure, runClaims, citations } = runGate(job, file, 'Gate', merged ? { intro, base: target, sections } : {});
   const recordOf = (f) => (f.how === 'regenerate' ? { path: f.path, kind: f.kind, regenerated: true, conflicted: f.conflicted }
     : f.how === 'headline' ? { path: f.path, kind: f.kind, blocks: f.blocks.map(({ start, end }) => ({ start, end })), rewritten: f.rewritten.map((w) => w.line), headline: f.headline }
       : { path: f.path, kind: f.kind, blocks: f.blocks.map(({ start, end, resolved: names }) => ({ start, end, resolved: names })) });
   const resolvedRecord = resolved && { resolved: resolved.map(recordOf) };
   job.lastGate = merged ? { ...record, merged: { base: target, commit: record.head, ...resolvedRecord } } : record;
   recordSloppy(job, detectedSloppy('run-claims', { document: 'build-note', claims: runClaims }));
+  recordSloppy(job, detectedSloppy('citations', { document: 'build-note', contradicted: citations }));
   if (pass) {
     const added = applyReroute(job, file, files);
     recordPanel(job, file, target);
@@ -1375,6 +1400,13 @@ commands.verdict = ({ _, flags }) => {
   if (!Object.hasOwn(job.verdicts?.[job.round] ?? {}, name)) {
     const claims = unbackedRunClaims({ document: 'review', text, checks: job.lastGate?.checks ?? null });
     recordSloppy(job, detectedSloppy('run-claims', { document: 'review', reviewer: name, claims }));
+    const head = job.lastGate?.head;
+    if (typeof head === 'string' && !job.lastGate.conflict) {
+      const tree = gitRaw(['ls-tree', '-r', '-z', '--full-tree', '--name-only', head]);
+      const cited = { document: 'review', text, files: tree.ok ? tree.out.split('\0').filter(Boolean) : null };
+      const contradicted = contradictedCitations({ ...cited, changed: touchedPaths(job), blobs: citedBlobs(head, citationBlobPaths(cited), ROOT) });
+      recordSloppy(job, detectedSloppy('citations', { document: 'review', reviewer: name, contradicted }));
+    }
   }
   job.verdicts[job.round] = { ...(job.verdicts[job.round] || {}), [name]: { verdict, at: new Date().toISOString(), summary: flags.summary === true ? '' : flags.summary || '', commit: job.lastGate?.head ?? null, ...(verdict === 'fail' ? { repeated: reviewFindings(text).filter((f) => f.repeats === true).map((f) => f.n) } : {}) } };
 

@@ -120,6 +120,7 @@ The gate reads the Acceptance criteria section and fails the build unless it fol
 - A docs or config criterion cites the file it changed (`./README.md`, `factory/DESIGN.md`); a heading in backticks is not a citation.
 - With no file to cite, write `Verified by hand: <how>`. "Met by reading the diff" is not evidence; write `Verified by hand: <what you read and what you saw>`.
 - Only lines indented by two spaces or a tab continue an item, and no blank lines inside an item.
+- Two more claims are compared with the branch, and each one that does not hold is counted as sloppy work, though the gate does not fail on it. A `## What changed` list item that starts with a path in backticks (`` - `factory/lib/core.mjs`: why ``) claims the branch changes or deletes that file, so start an item with a path only for such a file and name any other file later in the line. A quoted name in parentheses straight after a cited file (`` `test/export.test.js` ("exports csv") ``) claims that file's text at the gated commit holds that name, so quote each test's name exactly as the file writes it.
 
 ## The pull request description
 
