@@ -58,6 +58,7 @@ import {
   decideReviewRanges,
   decideReworkScope,
   decideSpecScope,
+  defersLessonTickets,
   detectedSloppy,
   earlierGapAnswers,
   earlierGrillItems,
@@ -78,6 +79,7 @@ import {
   learnOnFinish,
   lessonsToFile,
   lessonsToPromote,
+  lessonsToRefresh,
   localSplitStatus,
   markSeen,
   mergeLockHeld,
@@ -108,6 +110,7 @@ import {
   renderResolvedConflicts,
   renderStall,
   restatedSettledItems,
+  retroBatch,
   retroReason,
   reviewFindings,
   reviewRange,
@@ -311,10 +314,35 @@ function blockJob(job, reason, waitingFor = null) {
   comment(job, `needs a human. ${reason}`);
 }
 
-/** What the orchestrator should do next for this job. This is what makes the factory resumable. */
-function nextHint(job) {
-  const dir = jobDir(job.id);
-  const ctx = `Job dir: ${dir} | Worktree: ${job.worktree} | Round: ${job.round}`;
+const jobContext = (job) => `Job dir: ${jobDir(job.id)} | Worktree: ${job.worktree} | Round: ${job.round}`;
+
+/**
+ * The retro hand-off for jobs waiting to be learned: for one job, its own lines as before batches existed; for more,
+ * one retro over the batch, whose RESULT line names the jobs it covered. `jobs` holds the one job's record.
+ */
+function retroHandoff(ids, jobs) {
+  const agent = `NEXT: delegate to agent "factory-retro" (model ${cfg.models.approver})`;
+  if (ids.length === 1) {
+    const job = jobs.find((j) => j.id === ids[0]);
+    return `${agent}. ${jobContext(job)}\n      then: ${SELF} learned ${job.id}`;
+  }
+  return `${agent} for a batch of ${ids.length} jobs. Jobs dir: ${JOBS_DIR} | Jobs: ${ids.join(' ')}\n      then: ${SELF} learned <each id after jobs= in the retro's RESULT line, separated by spaces>`;
+}
+
+/** What a finished job waiting to be learned shows: that it waits for a batch, or the hand-off once one is due. */
+function retroHint(job, batch) {
+  if (!batch) {
+    // The job is saved before its hint is shown, so an unreadable job list must not fail the command now.
+    try { batch = retroBatch(listJobs(), cfg); } catch { batch = retroBatch([job], cfg); }
+  }
+  const done = `DONE: job is ${job.stage}, and ${retroReason(job)}.`;
+  if (!batch.due) return `${done} It waits for a retro batch (${batch.pending} of ${batch.size} pending; /factory learn runs one now).`;
+  return `${done}\n      ${batch.size === 1 ? retroHandoff([job.id], [job]) : retroHandoff(batch.ids, [])}`;
+}
+
+/** What the orchestrator should do next for this job. This is what makes the factory resumable. `batch` is retroBatch's, if known. */
+function nextHint(job, batch) {
+  const ctx = jobContext(job);
   switch (job.stage) {
     case 'intake':
       return `NEXT: delegate to agent "factory-intake" (model ${cfg.models.intake}). ${ctx}\n      then: ${SELF} intake ${job.id} --decision <accept|reject|needs-info|split> --risk <low|medium|high> --type <${TYPES.join('|')}> --pain <low|high> --surfaces <csv of ${SURFACES.join(',')}> --reason "<one line>"`;
@@ -349,7 +377,7 @@ function nextHint(job) {
     case 'needs-human':
       return `WAITING ON HUMAN (${job.waitingFor || 'guidance'}): ${job.blockedReason || 'no reason recorded'}\n      human says go:      ${SELF} approve-human ${job.id}\n      human wants changes: ${SELF} feedback ${job.id} "<what they said>"\n      human says drop it:  ${SELF} reject ${job.id} --reason "<why>"`;
     default: {
-      const retro = job.learn === 'pending' ? `DONE: job is ${job.stage}, and ${retroReason(job)}.\n      NEXT: delegate to agent "factory-retro" (model ${cfg.models.approver}). ${ctx}\n      then: ${SELF} learned ${job.id}` : null;
+      const retro = job.learn === 'pending' ? retroHint(job, batch) : null;
       // Only a local split parent reads every job, to say how far its children got.
       const local = job.stage === 'split' && Array.isArray(job.tickets) ? localSplitStatus(job, listJobs()) : null;
       if (!local) return retro || `DONE: job is ${job.stage}.`;
@@ -543,11 +571,14 @@ commands.queue = () => {
   const plan = planStarts({ readyTickets: ticketCandidates, pendingIssues: issueCandidates, slots, running: runningFiles });
   const stalled = stalledJobs(jobs);
   const unfiled = lessonsWithoutTicket();
+  const batch = retroBatch(jobs, cfg);
+  const learnBatch = { pending: batch.pending, size: batch.size, cap: batch.cap, due: batch.due, next: batch.due ? retroHandoff(batch.size === 1 ? batch.ids.slice(0, 1) : batch.ids, jobs) : null };
   say(JSON.stringify({
     concurrency: cfg.concurrency,
     freeSlots: slots,
     running: running.map((j) => ({ id: j.id, stage: j.stage, round: j.round, next: nextHint(j), stalled: Object.hasOwn(stalled, j.id) })),
-    toLearn: jobs.filter((j) => j.learn === 'pending').map((j) => ({ id: j.id, mistakes: j.mistakes.length, sloppy: sloppyTally(j).reduce((n, row) => n + row.count, 0), next: nextHint(j) })),
+    ...(batch.pending ? { learnBatch } : {}),
+    toLearn: jobs.filter((j) => j.learn === 'pending').map((j) => ({ id: j.id, mistakes: j.mistakes.length, sloppy: sloppyTally(j).reduce((n, row) => n + row.count, 0), next: nextHint(j, batch) })),
     ...(unfiled.length ? { lessonsWithoutTicket: unfiled } : {}),
     needsHuman: active.filter((j) => j.stage === 'needs-human').map((j) => ({ id: j.id, title: j.title, reason: j.blockedReason })),
     pendingIssues: pending,
@@ -2161,20 +2192,25 @@ function fileLessonTickets(lessons) {
   }
 }
 
-/** After a draft or kind change, the lesson's filed ticket shows the new draft. A failure is one line; it never throws. */
+/** The lesson's filed ticket shows its current draft and count. A failure is one line; it never throws. */
 function updateLessonTicket(lesson) {
   const issue = promotionOf(lesson, cfg)?.issue;
   if (!issue || !GH_ENABLED || !hasOrigin()) return;
-  const t = trackerTicket(lesson);
-  const r = ghTry(['issue', 'edit', String(issue), '--title', t.title, '--body-file', '-'], { input: t.body });
-  if (!r.ok) say(`Could not update ticket #${issue} for lesson ${lesson.id}: ${firstLine(r.err)}.`);
+  const failed = (why) => say(`Could not update ticket #${issue} for lesson ${lesson.id}: ${firstLine(why)}.`);
+  try {
+    const t = trackerTicket(lesson);
+    const r = ghTry(['issue', 'edit', String(issue), '--title', t.title, '--body-file', '-'], { input: t.body });
+    if (!r.ok) failed(r.err);
+  } catch (e) {
+    failed(e);
+  }
 }
 
 commands.lesson = ({ _, flags }) => {
   const [action, id] = _;
   if (action === 'edit') return editLessonCommand(id, flags);
   let lessons = loadLessons();
-  const job = flags.job && flags.job !== true ? loadJob(flags.job).id : undefined;
+  const job = flags.job && flags.job !== true ? loadJob(flags.job) : undefined;
   for (const flag of Object.hasOwn(LESSON_VALUE_FLAGS, action) ? LESSON_VALUE_FLAGS[action] : []) if (flags[flag] === true) fail(`--${flag} needs a value.`);
   const find = (lessonId) => lessons.find((l) => l.id === lessonId);
   if (action === 'list') return say(lessons.length ? lessons.map((l) => `${l.id}  seen=${l.seen}  [${l.agents.join(',')}]${l.types.length ? ` types=${l.types.join(',')}` : ''}${l.surfaces.length ? ` surfaces=${l.surfaces.join(',')}` : ''}${promotionNote(l)}\n     ${l.text}`).join('\n') : 'No lessons yet.');
@@ -2184,16 +2220,22 @@ commands.lesson = ({ _, flags }) => {
     let duplicate = false;
     if (action === 'add') {
       const agents = csv(flags.agents);
-      const r = addLesson(lessons, { text: flags.text, agents: agents.length ? agents : ['all'], types: csv(flags.types), surfaces: csv(flags.surfaces), job });
+      const r = addLesson(lessons, { text: flags.text, agents: agents.length ? agents : ['all'], types: csv(flags.types), surfaces: csv(flags.surfaces), job: job?.id });
       ({ lessons, duplicate } = r);
       lessonId = r.lesson.id;
-    } else lessons = markSeen(lessons, id, job).lessons;
+    } else lessons = markSeen(lessons, id, job?.id).lessons;
     if (change) lessons = sightingDraft(lessons, lessonId, change);
     saveMemory(lessons);
     const lesson = find(lessonId);
     if (action === 'seen') say(sightingLine(lesson));
     else if (!duplicate) say(`Added lesson ${lessonId}.`);
     else say([`That lesson already exists as ${lessonId}; counted it as happening again.`, ...(promotionOf(lesson, cfg) ? [sightingLine(lesson)] : [])].join('\n'));
+    // A job still waiting to be learned has its tickets filed and edited once, by its `learned`.
+    if (defersLessonTickets(job)) {
+      const owed = lessonsToFile(lessons, cfg).length > 0 || Boolean(change && promotionOf(lesson, cfg)?.issue);
+      if (owed && GH_ENABLED && hasOrigin()) say(`Ticket filing for lesson(s) waits for learned (job ${job.id} is waiting to be learned).`);
+      return;
+    }
     if (change) updateLessonTicket(lesson);
     return fileLessonTickets(lessons);
   }
@@ -2231,19 +2273,51 @@ commands.lesson = ({ _, flags }) => {
   fail(LESSON_USAGE);
 };
 
-commands.learned = ({ _ }) => {
-  const job = loadJob(_[0]);
-  if (job.learn !== 'pending') fail(`Job ${job.id} has nothing waiting to be learned (learn=${job.learn}).`);
-  job.learn = 'done';
-  saveJob(job);
-  say(`Recorded: the factory has learned from ${job.id}. Commit factory/memory and factory/LESSONS.md so the lessons are shared.`);
-  // The job is saved: a broken memory only means no lesson tickets are filed this time.
+/** `/factory learn`: the retro hand-off over the oldest jobs waiting to be learned, below the batch size too. Writes nothing. */
+commands.learn = ({ _ }) => {
+  if (_.length) fail('Usage: learn');
+  const jobs = listJobs();
+  const { ids } = retroBatch(jobs, cfg, true);
+  say(ids.length ? retroHandoff(ids, jobs) : 'Nothing waiting to be learned.');
+};
+
+const LEARNED_USAGE = 'Usage: learned <job> [<job> ...]  |  learned --pending';
+
+/** The jobs `learned` marks: the ones named, each once, or with --pending the batch `learn` offers. Refuses all or none. */
+function jobsToMarkLearned(_, flags, jobs) {
+  if (Object.hasOwn(flags, 'pending')) {
+    if (_.length || flags.pending !== true) fail(LEARNED_USAGE);
+    const { ids } = retroBatch(jobs, cfg, true);
+    if (!ids.length) fail('Nothing waiting to be learned.');
+    return ids.map((id) => jobs.find((j) => j.id === id));
+  }
+  if (!_.length) fail(LEARNED_USAGE);
+  // loadJob returns the listed record itself, so a job named twice (by id or by issue number) is one entry here.
+  const named = [...new Set(_.map((ref) => loadJob(ref, jobs)))];
+  const notPending = named.filter((j) => j.learn !== 'pending');
+  if (notPending.length) fail(notPending.map((j) => `Job ${j.id} has nothing waiting to be learned (learn=${j.learn}).`).join('\n'));
+  return named;
+}
+
+commands.learned = ({ _, flags }) => {
+  // Read before the arguments, so an unreadable job list is reported even for a usage error.
+  const jobs = listJobs();
+  const learned = jobsToMarkLearned(_, flags, jobs);
+  for (const job of learned) {
+    job.learn = 'done';
+    saveJob(job);
+  }
+  const ids = learned.map((j) => j.id);
+  say(`Recorded: the factory has learned from ${ids.join(', ')}. Commit factory/memory and factory/LESSONS.md so the lessons are shared.`);
+  // The jobs are saved: a broken memory only means no lesson tickets are filed this time.
   let lessons;
   try {
     lessons = loadLessons();
   } catch (e) {
     return say(`Could not read factory/memory/lessons.json, so no lesson tickets were filed: ${firstLine(e)}.`);
   }
+  // Lesson commands for these jobs edited no ticket, so each one sighted in them is re-written once here.
+  for (const lesson of lessonsToRefresh(lessons, ids, cfg)) updateLessonTicket(lesson);
   fileLessonTickets(lessons);
 };
 
@@ -2267,7 +2341,8 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   reject <job> --reason "..."             Drop the job
   usage <job> --stage --transcript <f>    Record an agent run's or the session's spend (--tokens <n> [--model] if no transcript)
   lesson add|seen|edit|draft|landed|file|remove|list  The factory's memory of its own mistakes
-  learned <job>                           The retro for a finished job is done
+  learn                                   Offer the retro now over the oldest jobs waiting to be learned, at most max(memory.retroBatch, 15)
+  learned <job> [<job> ...] | --pending   The retro over finished jobs is done; files lesson tickets once
   pr-preview <job>                        Check pr.md and print the pull request description as it will be posted
   brief <job> [--role <role>]             Print the job's brief, or one stage's (intake, design, spec, grill, builder, reviewers)
   next <job> | status [job] | list | stats`);

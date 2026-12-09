@@ -62,8 +62,9 @@ function buildTemplate(config) {
     writeFileSync(join(root, 'factory', 'factory.config.json'), JSON.stringify({
       checks: [{ name: 'check', cmd: 'node check.js' }],
       approval: { auditRate: 0, autoMerge: true },
-      memory: { sampleCleanJobs: 0 },
       ...config,
+      // A test learns from each finished job on its own unless it sets memory.retroBatch (#268).
+      memory: { sampleCleanJobs: 0, retroBatch: 1, ...config.memory },
     }));
     writeFileSync(join(root, 'check.js'), 'process.exit(require("fs").existsSync("BROKEN") ? 1 : 0);\n');
     g('add', '-A');
@@ -4235,6 +4236,326 @@ test('memory: learned saves the job and warns, with exit 0, when lessons.json ca
     const queue = r.job('queue');
     assert.equal(queue.code, 0, 'queue tolerates a memory it cannot read');
     assert.equal(JSON.parse(queue.out).lessonsWithoutTicket, undefined);
+  } finally { r.cleanup(); }
+});
+
+// ---------------------------------------------------------------- learning in batches (#268)
+
+// Creates `count` local jobs, rejects each, and records one mistake on it so it waits to be learned.
+function pendingJobs(r, count, from = 1) {
+  const ids = [];
+  for (let i = from; i < from + count; i++) {
+    assert.equal(r.job('create', '--title', `Batch job ${i}`, '--no-setup').code, 0);
+    const id = JSON.parse(r.job('list', '--json').out).at(-1).id;
+    assert.equal(r.job('reject', id, '--reason', 'not needed').code, 0);
+    const s = r.state(id);
+    s.learn = 'pending';
+    s.mistakes = [{ stage: 'gate', kind: 'gate-failure', detail: 'a check failed', round: s.round, at: s.createdAt }];
+    writeFileSync(join(r.root, 'factory', 'jobs', id, 'job.json'), JSON.stringify(s));
+    ids.push(id);
+  }
+  return ids;
+}
+
+// Copies pending job `from` into `count` new jobs, each created one second after the one before.
+function clonePending(r, from, count) {
+  const base = r.state(from);
+  const ids = [];
+  for (let k = 1; k <= count; k++) {
+    const id = `${from}-copy-${String(k).padStart(2, '0')}`;
+    const dir = join(r.root, 'factory', 'jobs', id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'job.json'), JSON.stringify({ ...base, id, createdAt: new Date(Date.parse(base.createdAt) + k * 1000).toISOString() }));
+    ids.push(id);
+  }
+  return ids;
+}
+
+// Every job.json and every memory file, as one string, to prove a command wrote nothing.
+function savedState(r) {
+  const dir = (name) => join(r.root, 'factory', name);
+  const files = (name) => (existsSync(dir(name)) ? readdirSync(dir(name)) : []);
+  const jobs = files('jobs').filter((id) => existsSync(join(dir('jobs'), id, 'job.json'))).map((id) => [id, readFileSync(join(dir('jobs'), id, 'job.json'), 'utf8')]);
+  const memory = files('memory').map((f) => [f, readFileSync(join(dir('memory'), f), 'utf8')]);
+  return JSON.stringify({ jobs, memory });
+}
+
+const MISTAKE_DONE = 'DONE: job is rejected, and it made 1 mistake(s) along the way.';
+const WAITS_FOR_BATCH = (n, size) => `${MISTAKE_DONE} It waits for a retro batch (${n} of ${size} pending; /factory learn runs one now).`;
+const BATCH_THEN = "then: node factory/bin/job.mjs learned <each id after jobs= in the retro's RESULT line, separated by spaces>";
+const BATCH_START = (n) => `NEXT: delegate to agent "factory-retro" (model opus) for a batch of ${n} jobs. Jobs dir: `;
+// One job's own hand-off, as before batches existed, without its DONE line.
+const SINGLE_HANDOFF = (r, id) => {
+  const s = r.state(id);
+  return `NEXT: delegate to agent "factory-retro" (model opus). Job dir: ${join(r.root, 'factory', 'jobs', id)} | Worktree: ${s.worktree} | Round: ${s.round}\n      then: node factory/bin/job.mjs learned ${id}`;
+};
+// Asserts `text` is the batch hand-off over exactly `ids`, reading the jobs dir as any text.
+function assertBatchHandoff(text, ids) {
+  const [next, then, ...rest] = text.split('\n');
+  assert.ok(next.startsWith(BATCH_START(ids.length)), next);
+  assert.ok(next.endsWith(` | Jobs: ${ids.join(' ')}`), next);
+  assert.deepEqual([then, rest], [`      ${BATCH_THEN}`, []]);
+}
+
+test('learn in batches: below the batch size a finished job waits, and queue counts it (#268 AC8)', () => {
+  const r = makeRepo({ memory: { retroBatch: 10 } });
+  try {
+    const ids = pendingJobs(r, 9);
+    const out = r.job('queue').out;
+    const queue = JSON.parse(out);
+    assert.deepEqual(queue.learnBatch, { pending: 9, size: 10, cap: 15, due: false, next: null });
+    const keys = Object.keys(queue);
+    assert.equal(keys[keys.indexOf('toLearn') - 1], 'learnBatch');
+    assert.deepEqual(queue.toLearn.map((e) => e.id), ids);
+    for (const entry of queue.toLearn) assert.equal(entry.next, WAITS_FOR_BATCH(9, 10));
+    assert.ok(!out.includes('factory-retro'), out);
+    for (const id of ids) assert.equal(r.job('next', id).out.trim(), `[${id}] stage=rejected round=${r.state(id).round}\n${WAITS_FOR_BATCH(9, 10)}`);
+  } finally { r.cleanup(); }
+});
+
+test('learn in batches: the job that fills the batch hands the batch to one retro (#268 AC9)', () => {
+  const r = makeRepo({ memory: { retroBatch: 10 } });
+  try {
+    const ids = pendingJobs(r, 9);
+    const tenth = toBuild(r, 'Tenth job');
+    r.jobFile(tenth, 'spec.md', '# Spec\n');
+    assert.equal(r.job('spec-done', tenth).code, 1);
+    const rejected = r.job('reject', tenth, '--reason', 'not needed');
+    assert.equal(rejected.code, 0, rejected.out);
+    const all = [...ids, tenth];
+    const sloppyDone = 'DONE: job is rejected, and it handed on 1 piece(s) of sloppy work along the way: spec-no-criteria (spec) x1.';
+    const lines = rejected.out.split('\n').map((l) => l.trim());
+    const at = lines.indexOf(sloppyDone);
+    assert.ok(at >= 0, rejected.out);
+    const handoff = `${lines[at + 1]}\n      ${lines[at + 2]}`;
+    assertBatchHandoff(handoff, all);
+    const queue = JSON.parse(r.job('queue').out);
+    assert.deepEqual(queue.learnBatch, { pending: 10, size: 10, cap: 15, due: true, next: handoff });
+    for (const entry of queue.toLearn) assert.equal(entry.next, `${entry.id === tenth ? sloppyDone : MISTAKE_DONE}\n      ${handoff}`, entry.id);
+  } finally { r.cleanup(); }
+});
+
+test('learn in batches: learn offers the retro now and writes nothing (#268 AC10)', () => {
+  const r = makeRepo({ memory: { retroBatch: 10 } });
+  const learn = () => {
+    const before = savedState(r);
+    const out = r.job('learn');
+    assert.equal(savedState(r), before, 'learn writes nothing');
+    return out;
+  };
+  try {
+    assert.deepEqual(learn(), { code: 0, out: 'Nothing waiting to be learned.\n' });
+    const [one] = pendingJobs(r, 1);
+    assert.deepEqual(learn(), { code: 0, out: `${SINGLE_HANDOFF(r, one)}\n` });
+    const three = [one, ...pendingJobs(r, 2, 2)];
+    const forced = learn();
+    assert.equal(forced.code, 0);
+    assertBatchHandoff(forced.out.trimEnd(), three);
+    const extra = r.job('learn', 'extra');
+    assert.equal(extra.code, 1);
+    assert.equal(extra.out.trim(), 'ERROR: Usage: learn');
+    pendingJobs(r, 7, 4);
+    assert.equal(learn().out.trimEnd(), JSON.parse(r.job('queue').out).learnBatch.next);
+  } finally { r.cleanup(); }
+});
+
+test('learn in batches: at retroBatch 1 each job keeps its own hand-off (#268 AC11)', () => {
+  const r = makeRepo();
+  try {
+    const [a, b] = pendingJobs(r, 2);
+    for (const id of [a, b]) {
+      assert.equal(r.job('next', id).out.trim(), `[${id}] stage=rejected round=${r.state(id).round}\n${MISTAKE_DONE}\n      ${SINGLE_HANDOFF(r, id)}`);
+    }
+    assert.deepEqual(JSON.parse(r.job('queue').out).learnBatch, { pending: 2, size: 1, cap: 15, due: true, next: SINGLE_HANDOFF(r, a) });
+    assertBatchHandoff(r.job('learn').out.trimEnd(), [a, b]);
+  } finally { r.cleanup(); }
+});
+
+test('learn in batches: learned marks a list or the pending batch, and refuses all or nothing (#268 AC12)', () => {
+  const r = makeRepo({ memory: { retroBatch: 10 } });
+  const usage = 'ERROR: Usage: learned <job> [<job> ...]  |  learned --pending';
+  const recorded = (ids) => `Recorded: the factory has learned from ${ids.join(', ')}. Commit factory/memory and factory/LESSONS.md so the lessons are shared.`;
+  const refused = (args, message) => {
+    const before = savedState(r);
+    const out = r.job('learned', ...args);
+    assert.deepEqual([out.code, out.out.trim()], [1, message], args.join(' '));
+    assert.equal(savedState(r), before, `${args.join(' ')} changes no file`);
+  };
+  try {
+    const [a, b] = pendingJobs(r, 2);
+    refused([], usage);
+    refused([a, '--pending'], usage);
+    refused(['--pending=yes'], usage);
+    assert.deepEqual(r.job('learned', a, a), { code: 0, out: `${recorded([a])}\n` });
+    assert.equal(r.job('learned', b).code, 0);
+    refused([a, b], `ERROR: Job ${a} has nothing waiting to be learned (learn=done).\nJob ${b} has nothing waiting to be learned (learn=done).`);
+    refused(['no-such-job', a], 'ERROR: No job matches "no-such-job". Run: node factory/bin/job.mjs list');
+    const [c, d] = pendingJobs(r, 2, 3);
+    assert.deepEqual(r.job('learned', '--pending'), { code: 0, out: `${recorded([c, d])}\n` });
+    assert.deepEqual([c, d].map((id) => r.state(id).learn), ['done', 'done']);
+    refused(['--pending'], 'ERROR: Nothing waiting to be learned.');
+  } finally { r.cleanup(); }
+});
+
+test('learn in batches: learned reports an unreadable job list before anything else (#268 AC12 row 0)', () => {
+  const r = makeRepo({ memory: { retroBatch: 10 } });
+  try {
+    const [a, broken] = pendingJobs(r, 2);
+    writeFileSync(join(r.root, 'factory', 'jobs', broken, 'job.json'), '{');
+    const before = readFileSync(join(r.root, 'factory', 'jobs', a, 'job.json'), 'utf8');
+    for (const args of [[], ['--pending'], [a]]) {
+      const out = r.job('learned', ...args);
+      assert.equal(out.code, 1, args.join(' '));
+      assert.ok(out.out.startsWith('ERROR: ') && !out.out.includes('Usage:') && !out.out.includes('No job matches'), out.out);
+    }
+    assert.equal(readFileSync(join(r.root, 'factory', 'jobs', a, 'job.json'), 'utf8'), before);
+  } finally { r.cleanup(); }
+});
+
+test('learn in batches: lesson tickets are filed and edited once per batch, by learned (#268 AC13)', () => {
+  const r = makeRepo({ memory: { retroBatch: 10 } });
+  const h = makeHost(r);
+  const calls = (name) => [...h.log().matchAll(new RegExp(`${name} [^\\n]*`, 'g'))].map((m) => m[0]);
+  const deferral = (id) => `Ticket filing for lesson(s) waits for learned (job ${id} is waiting to be learned).`;
+  try {
+    const [a, b] = pendingJobs(r, 2);
+    assert.equal(r.job('lesson', 'add', '--job', a, '--agents', 'builder', '--text', FORMAT_LESSON).code, 0);
+    assert.equal(r.job('lesson', 'seen', 'L1', '--job', a).code, 0);
+    const third = r.job('lesson', 'seen', 'L1', '--job', b);
+    assert.ok(third.out.trimEnd().endsWith(deferral(b)), third.out);
+    assert.deepEqual([calls('issue create'), calls('issue list')], [[], []]);
+
+    const learned = r.job('learned', '--pending');
+    assert.equal(learned.code, 0, learned.out);
+    assert.ok(learned.out.includes(`Recorded: the factory has learned from ${a}, ${b}. `) && learned.out.trimEnd().endsWith('Filed ticket #101 for lesson L1.'), learned.out);
+    assert.equal(calls('issue create').length, 1);
+
+    const [c] = pendingJobs(r, 1, 3);
+    const drafted = r.job('lesson', 'seen', 'L1', '--job', c, '--kind', 'spec-done', '--draft', 'Refuse a spec that adds a second date formatter.');
+    assert.ok(drafted.out.includes(deferral(c)), drafted.out);
+    assert.equal(calls('issue edit').length, 0);
+    assert.equal(r.job('learned', c).code, 0);
+    assert.equal(calls('issue edit 101').length, 1);
+    assert.equal(calls('issue create').length, 1);
+
+    // A plain sighting defers nothing, yet learned still re-writes the ticket; before batches it edited nothing.
+    const [d] = pendingJobs(r, 1, 4);
+    const sighted = r.job('lesson', 'seen', 'L1', '--job', d);
+    assert.equal(sighted.out.trim(), WAITS('L1', 5, 'spec-done'));
+    assert.equal(r.job('learned', d).code, 0);
+    assert.equal(calls('issue edit 101').length, 2);
+
+    // Control: without --job, filing is not deferred at retroBatch 10.
+    r.job('lesson', 'add', '--text', PARSE_LESSON);
+    r.job('lesson', 'seen', 'L2');
+    assert.ok(r.job('lesson', 'seen', 'L2').out.includes('Filed ticket #102 for lesson L2.'));
+    assert.equal(calls('issue create').length, 2);
+
+    // Control: --job naming a job that is no longer pending files at once.
+    r.job('lesson', 'add', '--text', 'Every gh call passes its arguments as an array, never one string.');
+    r.job('lesson', 'seen', 'L3');
+    const done = r.job('lesson', 'seen', 'L3', '--job', a);
+    assert.ok(done.out.includes('Filed ticket #103 for lesson L3.') && !done.out.includes('waits for learned'), done.out);
+  } finally { r.cleanup(); }
+});
+
+test('learn in batches: tickets wait for learned at retroBatch 1 too (#268 AC14)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  const creates = () => [...h.log().matchAll(/issue create [^\n]*/g)].length;
+  try {
+    const [a] = pendingJobs(r, 1);
+    r.job('lesson', 'add', '--job', a, '--text', FORMAT_LESSON);
+    r.job('lesson', 'seen', 'L1', '--job', a);
+    r.job('lesson', 'seen', 'L1', '--job', a);
+    // The rejected size rule ("never defer at retroBatch 1") would have filed on this third sighting.
+    assert.equal(creates(), 0);
+    assert.ok(r.job('learned', a).out.includes('Filed ticket #101 for lesson L1.'));
+    assert.equal(creates(), 1);
+  } finally { r.cleanup(); }
+});
+
+test('learn in batches: with GitHub off a deferred sighting prints what it printed before (#268 AC15)', () => {
+  const r = makeRepo({ memory: { retroBatch: 10 } });
+  try {
+    const [a] = pendingJobs(r, 1);
+    r.job('lesson', 'add', '--job', a, '--text', FORMAT_LESSON);
+    r.job('lesson', 'add', '--text', PARSE_LESSON);
+    r.job('lesson', 'seen', 'L1', '--job', a);
+    r.job('lesson', 'seen', 'L2');
+    const deferred = r.job('lesson', 'seen', 'L1', '--job', a);
+    assert.equal(deferred.out, `${WAITS('L1', 3, 'gate-check')}\n`);
+    assert.equal(deferred.out.replaceAll('L1', 'L2'), r.job('lesson', 'seen', 'L2').out);
+  } finally { r.cleanup(); }
+});
+
+test('learn in batches: learned never fails once the jobs are saved (#268 AC16)', () => {
+  const r = makeRepo({ memory: { retroBatch: 10 } });
+  try {
+    const ids = pendingJobs(r, 2);
+    mkdirSync(join(r.root, 'factory', 'memory'), { recursive: true });
+    writeFileSync(join(r.root, 'factory', 'memory', 'lessons.json'), '{');
+    const out = r.job('learned', '--pending');
+    assert.equal(out.code, 0, out.out);
+    assert.match(out.out, /^Could not read factory\/memory\/lessons\.json, so no lesson tickets were filed: .+\.$/m);
+    assert.deepEqual(ids.map((id) => r.state(id).learn), ['done', 'done']);
+  } finally { r.cleanup(); }
+
+  const r2 = makeRepo({ memory: { retroBatch: 10 } });
+  const h = makeHost(r2);
+  try {
+    r2.job('lesson', 'add', '--text', FORMAT_LESSON);
+    r2.job('lesson', 'seen', 'L1');
+    assert.ok(r2.job('lesson', 'seen', 'L1').out.includes('Filed ticket #101 for lesson L1.'));
+    const [a] = pendingJobs(r2, 1);
+    r2.job('lesson', 'seen', 'L1', '--job', a);
+    h.host({ edit: { code: 1 } });
+    const out = r2.job('learned', a);
+    assert.equal(out.code, 0, out.out);
+    assert.ok(out.out.includes('Could not update ticket #101 for lesson L1: edit refused.'), out.out);
+    assert.equal(r2.state(a).learn, 'done');
+  } finally { r2.cleanup(); }
+});
+
+test('learn in batches: one retro covers at most the larger of retroBatch and 15 jobs, oldest first (#268 AC25)', () => {
+  const r = makeRepo({ memory: { retroBatch: 10 } });
+  try {
+    const [a] = pendingJobs(r, 1);
+    const copies = clonePending(r, a, 15);
+    const batch = [a, ...copies.slice(0, 14)];
+    const left = copies[14];
+    const queue = JSON.parse(r.job('queue').out);
+    const { next, ...counts } = queue.learnBatch;
+    assert.deepEqual(counts, { pending: 16, size: 10, cap: 15, due: true });
+    // With no cap the hand-off would name all 16 jobs.
+    assertBatchHandoff(next, batch);
+    assert.ok(!next.includes(left));
+    assert.equal(queue.toLearn.length, 16);
+    assert.equal(queue.toLearn.find((e) => e.id === left).next, `${MISTAKE_DONE}\n      ${next}`);
+
+    assert.deepEqual(r.job('learn'), { code: 0, out: `${next}\n` });
+
+    const learned = r.job('learned', '--pending');
+    assert.equal(learned.code, 0, learned.out);
+    assert.ok(learned.out.startsWith(`Recorded: the factory has learned from ${batch.join(', ')}. Commit factory/memory and factory/LESSONS.md so the lessons are shared.`), learned.out);
+    assert.deepEqual(batch.map((id) => r.state(id).learn), batch.map(() => 'done'));
+    assert.equal(r.state(left).learn, 'pending');
+
+    assert.deepEqual(JSON.parse(r.job('queue').out).learnBatch, { pending: 1, size: 10, cap: 15, due: false, next: null });
+    assert.equal(r.job('next', left).out.trim(), `[${left}] stage=rejected round=${r.state(left).round}\n${WAITS_FOR_BATCH(1, 10)}`);
+  } finally { r.cleanup(); }
+});
+
+test('learn in batches: help lists learn and the new learned usage in the same column (#268 AC18)', () => {
+  const r = makeRepo();
+  try {
+    const lines = r.job('help').out.split(/\r?\n/);
+    const learn = lines.find((l) => l.startsWith('  learn '));
+    const learned = lines.find((l) => l.startsWith('  learned '));
+    assert.ok(learn.endsWith(' Offer the retro now over the oldest jobs waiting to be learned, at most max(memory.retroBatch, 15)'), learn);
+    assert.ok(learned.startsWith('  learned <job> [<job> ...] | --pending ') && learned.endsWith(' The retro over finished jobs is done; files lesson tickets once'), learned);
+    const column = lines.find((l) => l.startsWith('  queue ')).indexOf('What is running');
+    assert.deepEqual([learn.indexOf('Offer the retro'), learned.indexOf('The retro over')], [column, column]);
   } finally { r.cleanup(); }
 });
 
