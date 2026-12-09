@@ -161,6 +161,9 @@ test('scoreCase applies the scoring rules', () => {
   // And the rework-scope detector (#245 AC13).
   assert.equal(scoreCase({ expect: 'count' }, said('rework-scope', 'count')), 'detected');
   assert.equal(scoreCase({ expect: 'clean' }, said('rework-scope', 'count')), 'false-positive');
+  // And the settled-items detector (#247 AC24).
+  assert.equal(scoreCase({ expect: 'count' }, said('settled', 'count')), 'detected');
+  assert.equal(scoreCase({ expect: 'clean' }, said('settled', 'count')), 'false-positive');
 });
 
 test('run-claims: each planted run-claim case gives its one count signal, and no other case gives any (#243 AC22, AC24)', () => {
@@ -204,6 +207,30 @@ test('rework scope: each planted rework-scope case gives its one count signal, a
   ]);
   for (const c of ours) assert.deepEqual(said(c), c.expect === 'count' ? ['rework-scope:count:rework-untouched'] : [], c.id);
   for (const c of cases.filter((x) => x.class !== 'rework-scope')) assert.ok(!said(c).some((s) => s.startsWith('rework-scope:')), c.id);
+});
+
+test('reasked items: each planted case gives its one settled count, each clean case none, and only their rule keeps them clean (#247 AC24)', () => {
+  const signals = (fx) => evaluate(fx).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  const ours = cases.filter((c) => c.class === 'reasked-item');
+  assert.deepEqual(ours.map((c) => [c.id, c.expect]), [
+    ['reasked-item/clean-criterion-changed', 'clean'], ['reasked-item/clean-follow-up', 'clean'], ['reasked-item/clean-gap-after-answer', 'clean'],
+    ['reasked-item/gap-after-acceptance', 'count'], ['reasked-item/marked-not-repeated', 'count'], ['reasked-item/question-after-answer', 'count'],
+  ]);
+  for (const c of ours) assert.deepEqual(signals(c.fixture), c.expect === 'count' ? ['settled:count:grill-reasked'] : [], c.id);
+  for (const c of cases.filter((x) => x.class !== 'reasked-item')) assert.ok(!signals(c.fixture).some((s) => s.startsWith('settled:')), c.id);
+  // Controls, one change each: the clean case is clean only because of the rule under test.
+  const changed = (id, edit) => {
+    const { fixture: fx } = cases.find((c) => c.id === `reasked-item/${id}`);
+    const specRuns = fx.specRuns.map((run) => ({ ...run }));
+    edit(specRuns);
+    return { ...fx, specRuns };
+  };
+  const unchangedAc1 = changed('clean-criterion-changed', (runs) => { runs[1].spec = runs[1].spec.replace('an empty list throws an error.', 'an empty list gives null.'); });
+  const round2 = unchangedAc1.specRuns[1].spec;
+  assert.ok(round2.includes('AC1: an empty list gives null.') && round2.includes('AC2: a list of one gives its row.'), 'round 2 is SPEC_B');
+  assert.deepEqual(signals(unchangedAc1), ['settled:count:grill-reasked'], 'the changed-since rule silenced it');
+  const accepted = changed('clean-gap-after-answer', (runs) => { runs[0].settle = 'accepted'; runs[0].by = 'human'; });
+  assert.deepEqual(signals(accepted), ['settled:count:grill-reasked'], 'an answered round does not settle its gaps');
 });
 
 test('cost measures show what agents read today', () => {

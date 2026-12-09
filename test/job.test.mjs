@@ -4537,3 +4537,138 @@ test('rework scope: a missing review file records nothing (#245 AC12)', () => {
     assert.deepEqual(sloppyOf(r, id), []);
   } finally { r.cleanup(); }
 });
+
+// ---------------------------------------------------------------- a spec check item an earlier settled round closed (#247)
+
+const RS_Q = 'Should an empty list return null or throw an error?';
+const RS_CLAIMS = ['## Claims checked', 'The claim about `src/app.js` holds.', '', 'RESULT: result=ask summary="one question, one gap"', ''];
+const RS_Q_LINES = ['   - Why it matters: callers handle the two differently.', '   - Options: A return null / B throw an error', '   - Recommended: A, because callers already check for null.'];
+const RS_GAP = ['- **Gap:** The spec does not say what an empty list returns.', '  **Answer:** say that it returns null.', '  **Needs a human:** no'];
+const RS_GRILL_1 = ['# Spec check, round 1: ASK', '', '## Verdict', 'One question for a human and one gap.', '', '## Questions for a human',
+  `1. **${RS_Q}**`, ...RS_Q_LINES, '   - Needs a human: yes, scope', '', '## Gaps the spec writer should close', ...RS_GAP, '', ...RS_CLAIMS].join('\n');
+const RS_Q_ITEM_2 = [`1. **${RS_Q}**`, ...RS_Q_LINES, '   - Repeats: no', '   - Needs a human: yes, scope'].join('\n');
+const RS_GRILL_2 = ['# Spec check, round 2: ASK', '', '## Verdict', 'Checked again.', '', '## Questions for a human', RS_Q_ITEM_2, '',
+  '## Gaps the spec writer should close', ...RS_GAP, '', ...RS_CLAIMS].join('\n');
+const settledOf = (r, id) => r.state(id).settledSpecRounds.map(({ round, how, at }) => [round, how, typeof at]);
+
+// Round 1 asks a human (GRILL_1), and the job waits for answers.
+function rsAsked(r, title) {
+  const id = toBuild(r, title, undefined, 'feature');
+  assert.equal(r.job('spec-done', id).code, 0);
+  r.jobFile(id, 'grill-1.md', RS_GRILL_1);
+  assert.equal(r.job('grill', id, '--result', 'ask').code, 0);
+  assert.deepEqual([r.state(id).stage, r.state(id).waitingFor, r.state(id).sloppyWork], ['needs-human', 'answers', []]);
+  return id;
+}
+
+// The spec writer revises the spec and round 2's spec check runs on `text`.
+function rsRound2(r, id, text, result = 'ask') {
+  reviseSpec(r, id);
+  assert.equal(r.job('spec-done', id).code, 0);
+  r.jobFile(id, 'grill-2.md', text);
+  return r.job('grill', id, '--result', result);
+}
+
+test('a new job has an empty settledSpecRounds between specSignatures and reviewSignatures (#247 AC15)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Settled rounds', undefined, 'feature');
+    const keys = Object.keys(r.state(id));
+    assert.deepEqual([r.state(id).settledSpecRounds, keys.indexOf('settledSpecRounds') - keys.indexOf('specSignatures'), keys.indexOf('reviewSignatures') - keys.indexOf('settledSpecRounds')], [[], 1, 1]);
+  } finally { r.cleanup(); }
+});
+
+test('a question a human answered and the spec check raises again is counted as grill-reasked (#247 AC19)', () => {
+  const r = makeRepo();
+  try {
+    const id = rsAsked(r, 'Answered question');
+    assert.equal(r.job('feedback', id, 'Return null.').code, 0);
+    const s = r.state(id);
+    assert.deepEqual([settledOf(r, id), s.specSignatures, s.specRound, s.stage], [[[1, 'answered', 'string']], [], 2, 'spec']);
+    const out = rsRound2(r, id, RS_GRILL_2);
+    assert.equal(out.code, 0, out.out);
+    assert.equal(r.state(id).stage, 'needs-human');
+    assert.deepEqual(sloppyOf(r, id), [['grill-reasked', 'grill', 1, 'Q2.1 restates Q1.1']]);
+    const { sloppyWork } = JSON.parse(r.job('stats').out);
+    assert.deepEqual([sloppyWork.byKind, sloppyWork.byStage.grill], [{ 'grill-reasked': 1 }, { occurrences: 1, visits: 2, rate: 0.5 }]);
+    const clear = rsAsked(r, 'Answered question, clear');
+    assert.equal(r.job('feedback', clear, 'Return null.').code, 0);
+    assert.equal(rsRound2(r, clear, RS_GRILL_2, 'clear').code, 0);
+    assert.deepEqual(sloppyOf(r, clear), [], 'a clear spec check runs no detector');
+  } finally { r.cleanup(); }
+});
+
+test('a gap the factory accepted and the spec check raises again is counted though its Earlier gaps row says yes (#247 AC20)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Accepted gap', undefined, 'feature');
+    assert.equal(r.job('spec-done', id).code, 0);
+    r.jobFile(id, 'grill-1.md', RS_GRILL_1.replace('Needs a human: yes, scope', 'Needs a human: no'));
+    assert.equal(r.job('grill', id, '--result', 'ask').code, 0);
+    let s = r.state(id);
+    assert.deepEqual([settledOf(r, id), s.specSignatures.length, s.stage, s.specRound], [[[1, 'accepted', 'string']], 1, 'spec', 2]);
+    reviseSpec(r, id);
+    assert.equal(r.job('spec-done', id).code, 0);
+    const round2 = RS_GRILL_2.replace('round 2: ASK', 'round 2: REVISE').replace(RS_Q_ITEM_2, 'None.')
+      .replace('what an empty list returns.', 'what an empty list returns to the caller.')
+      .replace('**Needs a human:** no', '**Needs a human:** yes, scope')
+      .replace('RESULT: result=ask summary="one question, one gap"', 'RESULT: result=revise summary="one gap"');
+    r.jobFile(id, 'grill-2.md', withEarlier(r, id, round2));
+    assert.match(jobText(r, id, 'grill-2.md'), /\| Q1\.1 \| yes \|[\s\S]*\| G1\.1 \| yes \|/);
+    const out = r.job('grill', id, '--result', 'revise');
+    assert.equal(out.code, 0, out.out);
+    s = r.state(id);
+    assert.equal(s.stage, 'needs-human');
+    assert.deepEqual(sloppyOf(r, id), [['grill-reasked', 'grill', 1, 'G2.1 restates G1.1']], 'no spec-loop entry, and the yes row does not hide it');
+  } finally { r.cleanup(); }
+});
+
+test('approve-human settles every item of its round; feedback that does not resume the spec round settles nothing (#247 AC21)', () => {
+  const r = makeRepo();
+  try {
+    const approved = rsAsked(r, 'Approved answers');
+    assert.equal(r.job('approve-human', approved).code, 0);
+    assert.deepEqual([settledOf(r, approved), r.state(approved).specSignatures], [[[1, 'accepted', 'string']], []]);
+
+    const inSpec = toBuild(r, 'Feedback in spec', undefined, 'feature');
+    assert.equal(r.job('feedback', inSpec, 'note').code, 0);
+    assert.deepEqual(r.state(inSpec).settledSpecRounds, []);
+
+    const blocked = toBuild(r, 'Blocked in spec', undefined, 'feature');
+    assert.equal(r.job('block', blocked, '--reason', 'stuck').code, 0);
+    assert.equal(r.job('feedback', blocked, 'go on').code, 0);
+    assert.deepEqual(r.state(blocked).settledSpecRounds, []);
+
+    const toDesign = rsAsked(r, 'Back to design');
+    assert.equal(r.job('feedback', toDesign, 'rethink it', '--to', 'design').code, 0);
+    assert.deepEqual([r.state(toDesign).settledSpecRounds, r.state(toDesign).specRound], [[], 1]);
+
+    // Blocked during the spec check, not waiting for answers: the spec round moves on, but nothing was answered.
+    const grillBlocked = toBuild(r, 'Blocked in grill', undefined, 'feature');
+    assert.equal(r.job('spec-done', grillBlocked).code, 0);
+    r.jobFile(grillBlocked, 'grill-1.md', RS_GRILL_1);
+    assert.equal(r.job('block', grillBlocked, '--reason', 'stuck').code, 0);
+    assert.equal(r.job('feedback', grillBlocked, 'go on').code, 0);
+    assert.deepEqual([r.state(grillBlocked).settledSpecRounds, r.state(grillBlocked).specRound], [[], 2]);
+
+    const noFile = rsAsked(r, 'Grill file gone');
+    rmSync(join(r.root, 'factory', 'jobs', noFile, 'grill-1.md'));
+    assert.equal(r.job('feedback', noFile, 'Return null.').code, 0);
+    assert.deepEqual([r.state(noFile).settledSpecRounds, r.state(noFile).specRound, r.state(noFile).stage], [[], 1, 'spec']);
+  } finally { r.cleanup(); }
+});
+
+test('a settled round whose grill file cannot be read is skipped (#247 AC22)', () => {
+  const r = makeRepo();
+  try {
+    const id = rsAsked(r, 'Unreadable round');
+    assert.equal(r.job('feedback', id, 'Return null.').code, 0);
+    const grill1 = join(r.root, 'factory', 'jobs', id, 'grill-1.md');
+    rmSync(grill1);
+    mkdirSync(grill1);
+    const out = rsRound2(r, id, RS_GRILL_2);
+    assert.equal(out.code, 0, out.out);
+    assert.equal(r.state(id).stage, 'needs-human');
+    assert.deepEqual(sloppyOf(r, id), []);
+  } finally { r.cleanup(); }
+});

@@ -107,6 +107,7 @@ import {
   renderReroute,
   renderResolvedConflicts,
   renderStall,
+  restatedSettledItems,
   retroReason,
   reviewFindings,
   reviewRange,
@@ -376,6 +377,28 @@ function earlierFor(job) {
 }
 
 /**
+ * The items of this round's spec check file that restate one an earlier settled round closed: grill-<r>.md and
+ * spec-<r>.md of each settled round below job.specRound, read here, compared by restatedSettledItems. Never throws.
+ */
+function settledFor(job, text, spec, open) {
+  const earlier = {};
+  const specs = {};
+  for (const record of Array.isArray(job.settledSpecRounds) ? job.settledSpecRounds : []) {
+    const r = record?.round;
+    if (!Number.isSafeInteger(r) || r < 1 || r >= job.specRound || Object.hasOwn(earlier, r)) continue;
+    earlier[r] = jobText(job, `grill-${r}.md`);
+    specs[r] = jobText(job, `spec-${r}.md`);
+  }
+  return restatedSettledItems({ round: job.specRound, text, settled: job.settledSpecRounds, earlier, specs, spec, open });
+}
+
+/** Appends to job.settledSpecRounds that spec round job.specRound's spec check was settled `how` ('accepted' or 'answered'). */
+function settleSpecRound(job, how) {
+  const earlier = Array.isArray(job.settledSpecRounds) ? job.settledSpecRounds : [];
+  job.settledSpecRounds = [...earlier, { round: job.specRound, how, at: new Date().toISOString() }];
+}
+
+/**
  * A job file's text, null when it does not exist, or false when it cannot be read (a directory, no permission).
  * Never throws.
  */
@@ -624,7 +647,7 @@ function startJob({ issue, url, title, issueText, setup, extra = {} }) {
   const job = {
     id, issue, url, title, source: issue ? 'issue' : 'local', branch, base, baseRef, worktree,
     stage: 'intake', prevStage: null, waitingFor: null, round: 1, baseRounds: 0, specRound: 1, risk: null, pain: null, surfaces: [], reviewers: [],
-    type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], specSignatures: [], reviewSignatures: [], sloppyWork: [], usage: [], pr: null, createdAt: now, updatedAt: now,
+    type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], specSignatures: [], settledSpecRounds: [], reviewSignatures: [], sloppyWork: [], usage: [], pr: null, createdAt: now, updatedAt: now,
     history: [{ stage: 'intake', at: now }], ...extra,
   };
   writeJobFile(job, 'issue.md', issueText);
@@ -802,6 +825,8 @@ commands.grill = ({ _, flags }) => {
       // The next round names design-<n>.md as missing or unreadable and reads the whole spec.
     }
   }
+  // An item an earlier settled round closed, raised again: counted only, so the outcome below is what it would be without it.
+  if (flags.result !== 'clear') recordSloppy(job, detectedSloppy('settled-items', { hits: settledFor(job, text, spec, earlierGaps.open) }));
   // Backstop: spec.md edited after spec-done no longer passes its Boundary probes.
   const probes = missingBoundaryProbes(spec, cfg);
   // Committed paths, so a recommendation naming a protected file without its folder still holds.
@@ -1811,6 +1836,7 @@ function acceptRecommendations(job, by, waived) {
     ? '# Human feedback ' + n + '\n\nThe human accepted every recommended answer in ' + grill + '. Write them into the spec as decisions.'
     : '# Factory feedback ' + n + '\n\nThe factory accepted every recommended answer in ' + grill + ', because no item needed a human. Write them into the spec as decisions.'
       + waivedNote(waived, grill, 'feedback-' + n + '.md').feedback);
+  settleSpecRound(job, 'accepted');
   job.specRound += 1;
   // A person who accepts the answers has seen the loop, so the stall brake starts over; the factory's own answer never clears it.
   if (by === 'human') job.specSignatures = [];
@@ -1857,7 +1883,11 @@ commands.feedback = ({ _, flags }) => {
   job.gateSignatures = [];
   job.specSignatures = [];
   job.reviewSignatures = [];
-  if (to === 'spec' && existsSync(join(jobDir(job.id), 'grill-' + job.specRound + '.md'))) job.specRound += 1;
+  if (to === 'spec' && existsSync(join(jobDir(job.id), 'grill-' + job.specRound + '.md'))) {
+    // A human's answer to the spec check's questions settles them; any other feedback that resumes the spec settles nothing.
+    if (prev === 'grill' && job.waitingFor === 'answers') settleSpecRound(job, 'answered');
+    job.specRound += 1;
+  }
   job.blockedReason = null;
   job.waitingFor = null;
   transition(job, to, `human feedback ${n}`);
