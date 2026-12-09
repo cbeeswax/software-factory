@@ -144,13 +144,14 @@ test('scoreCase applies the scoring rules', () => {
 });
 
 test('cost measures show what agents read today', () => {
-  const { brief, round2Review, round2Grill, failureLine, failingTest, lessonRanking } = measureCosts();
+  const { brief, round2Review, round2Grill, round2GrillScope, failureLine, failingTest, lessonRanking } = measureCosts();
   assert.deepEqual(Object.keys(brief), ['approver', 'builder', 'design', 'grill', 'intake', 'reviewers', 'spec']);
   for (const [role, size] of Object.entries(brief)) if (role !== 'approver') assert.ok(size.bytes < brief.approver.bytes, `${role} reads as much as the approver`);
   assert.equal(round2Review.toldToRead, round2Review.round2Delta);
   assert.deepEqual([round2Grill.items, round2Grill.listed], [3, 3], 'the round-2 spec check brief lists every round-1 item with its id');
   assert.equal(round2Grill.round1Bytes, brief.grill.bytes);
   assert.ok(round2Grill.bytes > round2Grill.round1Bytes, 'the listed items make the round-2 brief longer');
+  assert.deepEqual(round2GrillScope, { sections: 8, changed: 1, touched: 1, toldToRead: 2, listed: 2 }, 'the round-2 spec check reads the changed criterion and the probes naming it');
   assert.deepEqual([failureLine.outputLines, failureLine.kept], [1000, true]);
   assert.deepEqual([failingTest.outputLines, failingTest.kept], [1000, true]);
   assert.deepEqual([lessonRanking.lessons, lessonRanking.cap, lessonRanking.kept], [15, 12, true], 'a lesson matching both surfaces survives the cut');

@@ -46,6 +46,23 @@ export const ROUND1_ITEMS = [
   { id: 'G1.2', line: '- **Gap:** the error message.' },
 ];
 
+// A two-round spec where one criterion changes and one Boundary probes row names it: the round-2 spec check's scope.
+export const ROUND1_SPEC = [
+  '# Spec: Bench feature', '', '## Goal', 'Count the widgets.', '',
+  '## Acceptance criteria', '- [ ] AC1: an empty list gives 0.', '- [ ] AC2: a list of three gives 3.', '',
+  '## Out of scope', 'Sorting.', '',
+  '## Plan', '1. Write countWidgets in src/widgets.js.', '',
+  '## Test plan', 'One unit test per criterion.', '',
+  '## Boundary probes', '- S1: `<item>`', '', '| Probe | Input | Expected |', '|---|---|---|', '| S1 missing | [] | pass (AC1) |', '| S1 twice | [1, 1] | pass (AC2) |', '',
+  '## Assumptions', 'None.', '',
+].join('\n');
+export const ROUND2_SPEC = ROUND1_SPEC.replace('- [ ] AC2: a list of three gives 3.', '- [ ] AC2: a list of three gives 3, and a list of two gives 2.');
+export const SCOPE_HISTORY = [
+  { stage: 'grill', at: '2026-01-01T01:00:00.000Z' },
+  { stage: 'spec', at: '2026-01-01T02:00:00.000Z' },
+  { stage: 'grill', at: '2026-01-01T03:00:00.000Z' },
+];
+
 export const FIRST_FAILURE = 'FIRST FAILURE: expected 2, got 3';
 export const CHECK_OUTPUT = [FIRST_FAILURE, ...Array.from({ length: 999 }, (_, i) => `ok ${i + 2} - noise check ${i + 2} passed`)].join('\n');
 

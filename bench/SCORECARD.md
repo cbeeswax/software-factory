@@ -48,6 +48,7 @@ Planted problems detected: 96 of 98; false positives: 0 of 63; replay findings: 
 | Brief, spec | 2904 bytes, 41 lines |
 | Round-2 reviewer is told to read | 148 bytes (the change since round 1 is 148 bytes; the whole diff is 2585 bytes) |
 | Round-2 spec check is told the round-1 items | 3 of 3 listed with ids (brief-grill.md 3676 bytes; round 1 2728 bytes) |
+| Round-2 spec check is told to read | 2 of 8 spec sections (1 changed, 1 touched; 2 listed in brief-grill.md) |
 | First failure on line 1 of 1,000 lines of check output | kept (gate file holds 4132 bytes) |
 | Failing test named from 1,000 lines of node --test output | kept (gate file holds 3921 bytes) |
 | Oldest seen-2 lesson matching both of a job's two surfaces, among 15 for a 12-lesson brief | kept |
