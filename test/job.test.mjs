@@ -15,6 +15,7 @@ import {
   afterGrill,
   parseGrill,
   renderBriefs,
+  specSubstance,
 } from '../factory/lib/core.mjs';
 import { readCommitted, staleProblems } from '../bench/bench.mjs';
 
@@ -3817,6 +3818,30 @@ test('loop brake: a second spec check on an unchanged spec goes to a human, and 
       assert.deepEqual([r.state(id).specSignatures, r.state(id).reviewSignatures, r.state(id).gateSignatures], [[], [], []]);
     } finally { r.cleanup(); }
   }
+});
+
+test('loop brake: a spec that is only reworded after a failed spec check goes to a human as spec-reworded (#246 AC12)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Reworded spec', undefined, 'feature');
+    specRound1(r, id);
+    r.jobFile(id, 'spec.md', ['# SPEC', '', '## Acceptance Criteria', '- [x] AC1: The file exists!', ''].join(String.fromCharCode(10)));
+    const out = specRound2(r, id, markedGrill(), 'revise', false);
+    assert.equal(out.code, 0, out.out);
+    assert.ok(out.out.includes('Spec check found the same problems again: not converging. See grill-2.md.'), out.out);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage, s.specSignatures.length], ['needs-human', 'answers', 'grill', 2]);
+    assert.equal(s.blockedReason, `The spec check in round 2 found the same problems as round 1, so the spec is not converging: spec.md changed only in wording since round 1. See grill-2.md.${STALL_TAIL}`);
+    assert.deepEqual(sloppyOf(r, id), [['spec-reworded', 'spec', 1, 'spec round 2']]);
+    const [one, two] = s.specSignatures;
+    assert.notEqual(one.checked, two.checked);
+    assert.deepEqual([one.failure, two.failure], ['', '']);
+    assert.equal(one.substance, two.substance);
+    for (const record of s.specSignatures) assert.equal(specSubstance(readFileSync(snapshotPath(r, id, record.round), 'utf8')), record.substance, `round ${record.round}`);
+    const stats = JSON.parse(r.job('stats').out);
+    assert.equal(stats.sloppyWork.byKind['spec-reworded'], 1);
+    assert.equal(stats.sloppyWork.byStage.spec.occurrences, 1);
+  } finally { r.cleanup(); }
 });
 
 test('loop brake: the same broken Boundary probes on an unchanged spec go to a human with both rules (#151, AC11)', () => {
