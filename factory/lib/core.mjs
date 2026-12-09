@@ -276,6 +276,8 @@ export const DEFAULT_CONFIG = {
       'checkReview',
       'validatePrDescription',
       'missingIoTrace',
+      'missingSelfCheck',
+      'sectionTable',
     ],
     // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
     traceAnchors: [
@@ -2584,7 +2586,7 @@ export const SLOPPY_WORK_KINDS = Object.freeze({
   'spec-unchanged': Object.freeze({ stage: 'spec', label: 'spec.md unchanged after a failed spec check' }),
   'spec-same-failure': Object.freeze({ stage: 'spec', label: 'Boundary probes failed the same way again' }),
   'spec-reworded': Object.freeze({ stage: 'spec', label: 'spec.md only reworded after a failed spec check' }),
-  'spec-checks-refused': Object.freeze({ stage: 'spec', label: 'spec-done refused the Boundary probes or I/O trace' }),
+  'spec-checks-refused': Object.freeze({ stage: 'spec', label: 'spec-done refused Boundary probes, I/O trace or Self-check' }),
   'rework-repeated': Object.freeze({ stage: 'build', label: 'review finding marked not fixed' }),
   'rework-unchanged': Object.freeze({ stage: 'build', label: 'review saw the same commit as the last failed round' }),
   'gate-stall': Object.freeze({ stage: 'build', label: 'gate failed the same way twice' }),
@@ -4943,7 +4945,7 @@ function specAnchors(spec, anchors) {
   const lower = anchors.filter((a) => /^[a-z]+$/.test(a));
   let exempt = false;
   for (const l of lines) {
-    if (!l.inFence && /^#{1,2} /.test(l.line)) exempt = !lines.unclosed && /^## (?:out of scope|assumptions)\s*$/i.test(l.line);
+    if (!l.inFence && /^#{1,2} /.test(l.line)) exempt = !lines.unclosed && /^## (?:out of scope|assumptions|self-check)\s*$/i.test(l.line);
     if (exempt) continue;
     const hits = anchorHits(l.line, l.inFence ? anchors : anchors.filter((a) => !lower.includes(a)));
     if (!l.inFence) for (const s of codeSpans(l.line)) hits.push(...anchorHits(s.body, lower, s.start));
@@ -5200,19 +5202,24 @@ export function missingProbesBeyond({ spec, text, file, diff = '' } = {}, cfg = 
 const LESSON_RESULTS = ['met', 'gap', 'not applicable'];
 
 /**
- * The rows of the first three-cell table under the first `## <section>` heading, grouped by the first cell as compared
- * (probeKey), keys in the order of their first row; each row is `{ cells, line, at }`, `at` its place in the table.
- * `header` is the header's cells, lower case, joined by `|`. Only the first run of pipe lines outside a fence or an
- * HTML comment is read, and nothing at all without that exact header and a three-cell separator.
+ * The first three-cell table under the first `## <section>` heading: `{ state, line, rows }`. `rows` groups the rows
+ * by the first cell as compared (probeKey), keys in the order of their first row; each row is `{ cells, line, at }`,
+ * `at` its place in the table. `header` is the header's cells, lower case, joined by `|`. Only the first run of pipe
+ * lines outside a fence or an HTML comment is read, and no row at all unless `state` is 'ok':
+ * 'no-section' (no heading outside a fence or comment), 'no-table' (no pipe line in the section), 'header' (the first
+ * pipe line, which `line` holds trimmed, is not that header), 'separator' (the next line is not a three-cell separator).
  */
-function sectionTableRows(text, section, header) {
+function sectionTable(text, section, header) {
   const lines = commentedLines(fenced(text.normalize('NFKC').replace(INVISIBLE, ''), true)).map((l) => (l.commented ? { ...l, inFence: true } : l));
-  const body = sectionLines(lines, section) || [];
+  const body = sectionLines(lines, section);
   const rows = new Map();
+  const result = (state, line = null) => ({ state, line, rows });
+  if (!body) return result('no-section');
   const isRow = (l) => l && !l.inFence && l.line.startsWith('|');
   const start = body.findIndex(isRow);
-  if (start < 0 || tableCells(body[start].line).join('|').toLowerCase() !== header) return rows;
-  if (!isRow(body[start + 1]) || !TABLE_SEPARATOR.test(body[start + 1].line)) return rows;
+  if (start < 0) return result('no-table');
+  if (tableCells(body[start].line).join('|').toLowerCase() !== header) return result('header', body[start].line.trim());
+  if (!isRow(body[start + 1]) || !TABLE_SEPARATOR.test(body[start + 1].line)) return result('separator');
   let at = 0;
   for (const l of body.slice(start + 2)) {
     if (!isRow(l)) break;
@@ -5221,7 +5228,50 @@ function sectionTableRows(text, section, header) {
     if (!rows.has(key)) rows.set(key, []);
     rows.get(key).push({ cells, line: l.line.trim(), at: at++ });
   }
-  return rows;
+  return result('ok');
+}
+
+const sectionTableRows = (text, section, header) => sectionTable(text, section, header).rows;
+
+// ---------------------------------------------------------------- Self-check (lesson L39)
+
+const SELF_CHECK_FORMAT = 'See "Self-check" in .claude/agents/factory-spec.md.';
+const SELF_CHECK_HEADER = '| Criterion | Traced through | Excludes |';
+const TABLE_REASONS = {
+  'no-table': () => 'it has no table outside a code block or HTML comment',
+  header: (line) => `its first table line is ${line}`,
+  separator: () => 'the line under its header is not a three-cell separator',
+};
+// A cell passes when, as compared (probeKey), it holds a letter or digit and is not a bare <placeholder> or TBD.
+const namesSomething = (cell) => NEW_PROBE.test(probeKey(cell));
+
+/** Why one criterion's rows in the Self-check table cannot stand, or null when its single row is readable. */
+function selfCheckRowProblem(id, mine) {
+  if (!mine.length) return probe('self-check-row-missing', `${id} has no Self-check row; trace its fixture and expected values through the rules it cites before handing off (lesson L39).`);
+  if (mine.length > 1) return probe('self-check-row-repeated', `${id} has ${mine.length} rows in the "## Self-check" table; give it exactly one.`);
+  const [{ cells, line }] = mine;
+  if (cells.length === 3 && spanBodies(cells[1]).some(namesSomething) && namesSomething(cells[2])) return null;
+  return probe('self-check-row-unreadable', `The Self-check row for ${id} cannot be read: it needs exactly three cells, a Traced through cell with a code span naming the function, file, command, config key or spec rule its fixture and expected values were traced through, and an Excludes cell saying what a loop, filter or guard on that path skips, or none. Escape a pipe inside a cell as \\|. The row is: ${line}`);
+}
+
+/** What stops this spec at spec-done for lesson L39: one readable "## Self-check" row per acceptance criterion. Pure; never throws; takes its argument whole. */
+export function missingSelfCheck(spec) {
+  const criteria = typeof spec === 'string' ? [...specCriteria(spec).keys()] : [];
+  if (!criteria.length) return { criteria, problems: [] };
+  const { state, line, rows } = sectionTable(spec, 'Self-check', 'criterion|traced through|excludes');
+  if (state === 'no-section') {
+    return { criteria, problems: [probe('self-check-missing', `Add a "## Self-check" section: a table with the header ${SELF_CHECK_HEADER}, then |---|---|---|, and one row for each acceptance criterion (${criteria.join(', ')}) that names, in a code span, what its fixture and expected values were traced through (lesson L39). ${SELF_CHECK_FORMAT}`)] };
+  }
+  if (state !== 'ok') {
+    return { criteria, problems: [probe('self-check-table-unreadable', `The "## Self-check" section needs a table with the header ${SELF_CHECK_HEADER}, then a three-cell separator such as |---|---|---|, but ${TABLE_REASONS[state](line)}. ${SELF_CHECK_FORMAT}`)] };
+  }
+  const owed = new Set(criteria.map(probeKey));
+  const problems = criteria.map((id) => selfCheckRowProblem(id, rows.get(probeKey(id)) || [])).filter(Boolean);
+  const unknown = [...rows].filter(([key]) => !owed.has(key)).flatMap(([, list]) => list).sort((a, b) => a.at - b.at);
+  for (const row of unknown) {
+    problems.push(probe('self-check-row-unknown', `The Self-check row ${row.line} names no acceptance criterion of this spec. Give each criterion its own row, with its id alone in the Criterion cell.`));
+  }
+  return { criteria, problems };
 }
 
 /**
