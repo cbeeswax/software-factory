@@ -141,8 +141,13 @@ import {
   skippedCheckRows,
   sliceAfterMark,
   slopFinding,
+  SLOPPY_MONTHS_MAX,
+  learnOnFinish,
+  retroReason,
   sloppyEntry,
   sloppyRates,
+  sloppyRatesByMonth,
+  sloppyTally,
   slugify,
   stageDurations,
   stalledJobs,
@@ -8208,4 +8213,270 @@ test('the dashboard shows the sloppy-work rate after the rework rounds, through 
   assert.match(html, /s\.stats\.sloppyWork/);
   assert.match(html, /setOrClear\('s-sloppy', 'Sloppy work', /);
   assert.doesNotMatch(html, /innerHTML/);
+});
+
+// ---------------------------------------------------------------- sloppy work by month and for the retro (#242)
+
+const E = (kind) => sloppyEntry(kind, { round: 1, at: 'T' });
+const noMonths = { months: [], undated: 0, dropped: 0 };
+const MONTH_J1 = { createdAt: '2026-10-05T10:00:00.000Z', history: visits('spec', 'build'), sloppyWork: [E('spec-unchanged')] };
+const MONTH_J2 = { createdAt: '2026-12-31T23:30:00.000Z', history: visits('build', 'build'), sloppyWork: [E('gate-stall'), E('no-evidence')] };
+const MONTH_J3 = { createdAt: 'garbage', history: visits('build'), sloppyWork: [E('gate-stall')] };
+const monthNames = (r) => r.months.map((m) => m.month);
+// Adds the stage counts and byKind of several sloppyRates-shaped results, as one pooled result would hold them.
+const summed = (parts) => {
+  const total = rates(counts(), counts());
+  for (const p of parts) {
+    for (const [stage, s] of Object.entries(p.byStage)) {
+      total.byStage[stage].occurrences += s.occurrences;
+      total.byStage[stage].visits += s.visits;
+    }
+    for (const [kind, n] of Object.entries(p.byKind)) total.byKind[kind] = (total.byKind[kind] ?? 0) + n;
+  }
+  for (const s of Object.values(total.byStage)) s.rate = s.visits > 0 ? s.occurrences / s.visits : 0;
+  return total;
+};
+
+test('sloppyRatesByMonth: each UTC month of job creation, without gaps, with undated jobs left out (#242 AC1)', () => {
+  assert.equal(SLOPPY_MONTHS_MAX, 24);
+  const r = sloppyRatesByMonth([MONTH_J1, MONTH_J2, MONTH_J3]);
+  assert.deepEqual(r, {
+    months: [
+      { month: '2026-10', jobs: 1, ...rates(counts(1, 1, 1), counts(0, 1, 0), { 'spec-unchanged': 1 }) },
+      { month: '2026-11', jobs: 0, ...rates(counts(), counts()) },
+      { month: '2026-12', jobs: 1, ...rates(counts(), counts(2, 2, 1), { 'gate-stall': 1, 'no-evidence': 1 }) },
+    ],
+    undated: 1,
+    dropped: 0,
+  });
+  for (const m of r.months) assert.deepEqual(Object.keys(m), ['month', 'jobs', 'byStage', 'byKind'], m.month);
+  assert.deepEqual(sloppyRatesByMonth([MONTH_J1, MONTH_J1]), {
+    months: [{ month: '2026-10', jobs: 2, ...rates(counts(2, 2, 1), counts(0, 2, 0), { 'spec-unchanged': 2 }) }],
+    undated: 0,
+    dropped: 0,
+  });
+});
+
+test('sloppyRatesByMonth: the months plus the undated or dropped jobs add up to the pooled rate (#242 AC2)', () => {
+  const r = sloppyRatesByMonth([MONTH_J1, MONTH_J2, MONTH_J3]);
+  const pooled = sloppyRates([MONTH_J1, MONTH_J2, MONTH_J3]);
+  assert.deepEqual(summed([...r.months, sloppyRates([MONTH_J3])]), pooled);
+  assert.deepEqual([pooled.byStage.spec.occurrences, pooled.byStage.spec.visits, pooled.byStage.build.occurrences, pooled.byStage.build.visits], [1, 1, 3, 4]);
+  assert.deepEqual(pooled.byKind, { 'spec-unchanged': 1, 'gate-stall': 2, 'no-evidence': 1 });
+  const old = { createdAt: '2024-12-15T00:00:00.000Z', history: visits('spec', 'build'), sloppyWork: [E('no-evidence')] };
+  const recent = { createdAt: '2026-12-01T00:00:00.000Z', history: visits('build'), sloppyWork: [E('gate-stall')] };
+  const w = sloppyRatesByMonth([old, recent]);
+  assert.equal(w.dropped, 1);
+  assert.deepEqual(summed([...w.months, sloppyRates([old])]), sloppyRates([old, recent]));
+});
+
+test('sloppyRatesByMonth: the month is cut in UTC whatever the machine time zone (#242 AC3)', () => {
+  const late = { createdAt: '2026-11-30T23:30:00.000Z' };
+  const run = () => [monthNames(sloppyRatesByMonth([MONTH_J2])), monthNames(sloppyRatesByMonth([late])), sloppyRatesByMonth([MONTH_J1, MONTH_J2, late])];
+  const want = run();
+  assert.deepEqual(want[0], ['2026-12']);
+  assert.deepEqual(want[1], ['2026-11']);
+  const saved = process.env.TZ;
+  try {
+    for (const tz of ['Pacific/Kiritimati', 'Pacific/Pago_Pago']) {
+      process.env.TZ = tz;
+      assert.deepEqual(run(), want, tz);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  }
+});
+
+test('sloppyRatesByMonth: at most 24 months, ending at the latest job, spelled like a job month (#242 AC4)', () => {
+  const at = (createdAt) => ({ createdAt });
+  const far = sloppyRatesByMonth([at('2024-12-15T00:00:00.000Z'), at('2026-12-01T00:00:00.000Z')]);
+  assert.equal(far.months.length, 24);
+  assert.deepEqual([far.months[0].month, far.months[23].month, far.dropped], ['2025-01', '2026-12', 1]);
+  const edge = sloppyRatesByMonth([at('2025-01-15T00:00:00.000Z'), at('2026-12-01T00:00:00.000Z')]);
+  assert.deepEqual(monthNames(edge), monthNames(far));
+  assert.equal(edge.dropped, 0);
+  assert.deepEqual(monthNames(sloppyRatesByMonth([at('2026-12-01T00:00:00.000Z')])), ['2026-12']);
+  const two = sloppyRatesByMonth([at('2026-12-01T00:00:00.000Z'), at('2026-12-20T00:00:00.000Z')]);
+  assert.deepEqual(two.months.map((m) => [m.month, m.jobs]), [['2026-12', 2]]);
+  for (const m of far.months) assert.match(m.month, /^\d{4}-\d{2}$/);
+  const low = sloppyRatesByMonth([at('0000-01-01T00:00:00.000Z'), at('0000-03-01T00:00:00.000Z')]);
+  assert.deepEqual(low.months.map((m) => [m.month, m.jobs]), [['0000-01', 1], ['0000-02', 0], ['0000-03', 1]]);
+  const high = sloppyRatesByMonth([at('9999-12-01T00:00:00.000Z'), at('2026-12-01T00:00:00.000Z')]);
+  assert.equal(high.months.length, 24);
+  assert.deepEqual([high.months[0].month, high.months[23].month, high.dropped], ['9998-01', '9999-12', 1]);
+  for (const m of high.months) assert.equal(m.jobs, m.month === '9999-12' ? 1 : 0, m.month);
+});
+
+test('sloppyRatesByMonth: the whole job counts in its creation month, not when its visits happened (#242 AC5)', () => {
+  const job = {
+    createdAt: '2026-11-30T23:00:00.000Z',
+    history: [{ stage: 'build', at: '2026-12-01T09:00:00.000Z' }],
+    sloppyWork: [sloppyEntry('gate-stall', { round: 1, at: '2026-12-01T10:00:00.000Z' })],
+  };
+  const r = sloppyRatesByMonth([job]);
+  assert.deepEqual(monthNames(r), ['2026-11']);
+  assert.deepEqual(r.months[0].byStage.build, counts(1, 1, 1));
+});
+
+test('sloppyRatesByMonth: createdAt gives a month only when it is its own toISOString (#242 AC6)', () => {
+  const T = '2026-10-01T00:00:00.000Z';
+  const boom = () => { throw new Error('x'); };
+  for (const job of [
+    { createdAt: T, get history() { return boom(); } },
+    { createdAt: T, get sloppyWork() { return boom(); } },
+    { get createdAt() { return boom(); } },
+    { createdAt: 'garbage', get sloppyWork() { return boom(); } },
+  ]) {
+    assert.deepEqual(sloppyRatesByMonth([MONTH_J1, job]), noMonths, Object.keys(Object.getOwnPropertyDescriptors(job)).join());
+  }
+  const undated = [
+    {}, { createdAt: undefined }, { createdAt: null }, { createdAt: 7 }, { createdAt: new String('2026-12-01T00:00:00.000Z') },
+    ...['', 'garbage', '2026-13-01T00:00:00.000Z', ' 2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z\n',
+      '2026-12-01T00:00:00Z', '2026-12-01T01:00:00.000+01:00', '2026-02-30T00:00:00.000Z', '2026-12-31T24:00:00.000Z',
+      '2026-12-01T00:00:00.000z', '+010000-01-01T00:00:00.000Z', '-000001-01-01T00:00:00.000Z'].map((createdAt) => ({ createdAt })),
+  ];
+  for (const job of undated) {
+    const withHistory = { ...job, history: visits('build'), sloppyWork: [stall()] };
+    assert.deepEqual(sloppyRatesByMonth([withHistory]), { months: [], undated: 1, dropped: 0 }, JSON.stringify(job.createdAt));
+    assert.equal(computeStats([withHistory]).sloppyWork.byStage.build.occurrences, 1, 'an undated job still counts in the pooled rate');
+  }
+  assert.deepEqual(monthNames(sloppyRatesByMonth([{ createdAt: '2026-12-01T00:00:00.000Z' }])), ['2026-12']);
+  assert.deepEqual(monthNames(sloppyRatesByMonth([{ createdAt: '0000-01-01T00:00:00.000Z' }])), ['0000-01']);
+});
+
+test('sloppyRatesByMonth: never throws and counts only plain jobs (#242 AC7)', () => {
+  for (const jobs of [null, undefined, 'x', {}, [], [null], [7, 'x', []]]) assert.deepEqual(sloppyRatesByMonth(jobs), noMonths, JSON.stringify(jobs));
+  for (const sloppyWork of [undefined, null, {}, [null, 'gate-stall']]) {
+    const r = sloppyRatesByMonth([{ createdAt: '2026-12-01T00:00:00.000Z', history: visits('build'), sloppyWork }]);
+    assert.deepEqual(r.months, [{ month: '2026-12', jobs: 1, ...rates(counts(), counts(0, 1, 0)) }], JSON.stringify(sloppyWork));
+  }
+  assert.match(sloppyRatesByMonth.toString(), /^function sloppyRatesByMonth\(jobs\) \{/);
+});
+
+test('computeStats adds sloppyWorkByMonth beside an unchanged sloppyWork (#242 AC8)', () => {
+  const jobs = [MONTH_J1, MONTH_J2, MONTH_J3];
+  assert.deepEqual(computeStats(jobs).sloppyWorkByMonth, sloppyRatesByMonth(jobs));
+  assert.deepEqual(computeStats(jobs).sloppyWork, sloppyRates(jobs));
+  assert.deepEqual(computeStats([]).sloppyWorkByMonth, noMonths);
+});
+
+test('sloppyTally: one row per table kind, in table order, counting what sloppyRates counts (#242 AC9)', () => {
+  const job = {
+    sloppyWork: [E('no-evidence'), E('spec-unchanged'), E('no-evidence'), { kind: 'constructor', stage: 'build' }, { kind: '__proto__', stage: 'build' },
+      { kind: 'gate-stall' }, null, 'gate-stall', { kind: 'gate-stall', stage: 'spec' }],
+  };
+  const tally = sloppyTally(job);
+  assert.deepEqual(tally, [
+    { kind: 'spec-unchanged', stage: 'spec', count: 1 },
+    { kind: 'gate-stall', stage: 'build', count: 1 },
+    { kind: 'no-evidence', stage: 'build', count: 2 },
+  ]);
+  const pooled = Object.values(sloppyRates([job]).byKind).reduce((a, b) => a + b, 0);
+  assert.equal(tally.reduce((n, row) => n + row.count, 0), pooled);
+  assert.equal(pooled, 4);
+});
+
+test('sloppyTally: never throws and takes the job whole (#242 AC10)', () => {
+  for (const job of [null, undefined, [null], {}, 7, ...[undefined, null, {}, 'x'].map((sloppyWork) => ({ sloppyWork }))]) {
+    assert.deepEqual(sloppyTally(job), [], JSON.stringify(job));
+  }
+  assert.deepEqual(sloppyTally({ get sloppyWork() { throw new Error('x'); } }), []);
+  assert.match(sloppyTally.toString(), /^function sloppyTally\(job\) \{/);
+});
+
+test('learnOnFinish: mistakes or sloppy work owe a retro; a clean merged job is sampled (#242 AC11)', () => {
+  const cases = [
+    [{ mistakes: [{}] }, 'rejected', 0, 'pending'],
+    [{ mistakes: [], sloppyWork: [stall()] }, 'rejected', 0, 'pending'],
+    [{ mistakes: [], sloppyWork: [stall()] }, 'split', 0, 'pending'],
+    [{ mistakes: [], sloppyWork: [{ kind: 'constructor', stage: 'build' }] }, 'rejected', 0, 'none'],
+    [{ mistakes: [], sloppyWork: [] }, 'merged', 1, 'pending'],
+    [{ mistakes: [], sloppyWork: [] }, 'merged', 0, 'none'],
+    [{ mistakes: [] }, 'rejected', 1, 'none'],
+    [{}, 'merged', 'x', 'none'],
+    [{}, 'merged', NaN, 'none'],
+    [{}, 'merged', undefined, 'none'],
+  ];
+  for (const [job, stage, rate, want] of cases) assert.equal(learnOnFinish({ id: 'j', ...job }, stage, rate), want, `${JSON.stringify(job)} ${stage} ${rate}`);
+  assert.equal(learnOnFinish(null, 'merged', 1), 'none');
+  assert.equal(learnOnFinish([null], 'merged', 1), 'none');
+  // Today's rule in transition(), for jobs with no sloppy work.
+  const before = (job, stage, rate) => ((job.mistakes || []).length || (stage === 'merged' && sampled(job.id, rate)) ? 'pending' : 'none');
+  for (const id of ['j', 'a-job', '242-x']) {
+    for (const mistakes of [undefined, [], [{}], [{}, {}]]) {
+      for (const sloppyWork of [undefined, []]) {
+        for (const stage of ['merged', 'rejected', 'split']) {
+          for (const rate of [0, 1]) {
+            const job = { id, ...(mistakes ? { mistakes } : {}), ...(sloppyWork ? { sloppyWork } : {}) };
+            assert.equal(learnOnFinish(job, stage, rate), before(job, stage, rate), `${JSON.stringify(job)} ${stage} ${rate}`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('retroReason: names the mistakes and the sloppy work by kind, stage and count only (#242 AC12)', () => {
+  const sloppy = [E('no-evidence'), E('no-evidence'), E('spec-unchanged')];
+  assert.equal(retroReason({ mistakes: [{}, {}], sloppyWork: sloppy }),
+    'it made 2 mistake(s) along the way, and handed on 3 piece(s) of sloppy work: spec-unchanged (spec) x1, no-evidence (build) x2');
+  assert.equal(retroReason({ mistakes: [], sloppyWork: sloppy }),
+    'it handed on 3 piece(s) of sloppy work along the way: spec-unchanged (spec) x1, no-evidence (build) x2');
+  assert.equal(retroReason({ mistakes: [{}, {}] }), 'it made 2 mistake(s) along the way');
+  assert.equal(retroReason({ mistakes: [{}], sloppyWork: [{ kind: 'nope', stage: 'build' }] }), 'it made 1 mistake(s) along the way');
+  for (const job of [{ mistakes: [] }, {}, null, [null]]) assert.equal(retroReason(job), 'it was picked for a routine retro', JSON.stringify(job));
+  const detailed = { mistakes: [], sloppyWork: [{ kind: 'no-evidence', stage: 'build', round: 7, at: '2026-12-01T10:00:00.000Z', detail: 'AC9' }] };
+  const text = retroReason(detailed);
+  assert.equal(text, 'it handed on 1 piece(s) of sloppy work along the way: no-evidence (build) x1');
+  for (const leak of ['AC9', '2026', 'round']) assert.ok(!text.includes(leak), leak);
+});
+
+// sloppyTrend, cut out of the dashboard page and run on its own: it may use no name from outside itself.
+const DASHBOARD = () => readFileSync(new URL('../factory/dashboard/index.html', import.meta.url), 'utf8');
+const loadSloppyTrend = () => {
+  const lines = DASHBOARD().split(/\r?\n/);
+  const start = lines.findIndex((l) => l === 'function sloppyTrend(byMonth) {');
+  assert.ok(start >= 0, 'sloppyTrend is declared at the top level');
+  const end = start + lines.slice(start).findIndex((l) => l === '}');
+  return new Function(`'use strict';\n${lines.slice(start, end + 1).join('\n')}\nreturn sloppyTrend;`)();
+};
+
+test('the dashboard shows the sloppy-work trend by month after the pooled rate, through text nodes only (#242 AC18)', () => {
+  const html = DASHBOARD();
+  assert.match(html, /<span class="stat" id="s-sloppy"><\/span>\r?\n\s*<span class="stat" id="s-sloppy-months"><\/span>/);
+  assert.match(html, /setOrClear\('s-sloppy-months', 'Sloppy work by month', sloppyTrend\(s\.stats\.sloppyWorkByMonth\)\);/);
+  assert.doesNotMatch(html, /innerHTML/);
+});
+
+test('sloppyTrend: the last six months per stage, a dash where a month has no visits, never throwing (#242 AC19)', () => {
+  const sloppyTrend = loadSloppyTrend();
+  const dash = String.fromCharCode(0x2013);
+  const month = (name, spec = counts(), build = counts(), grill = counts(), review = counts(), jobs = 1) => ({ month: name, jobs, byStage: { spec, build, grill, review }, byKind: {} });
+  const oct = month('2026-10', counts(1, 4, 0.25));
+  const nov = month('2026-11', counts(), counts(), counts(), counts(), 0);
+  const dec = month('2026-12', counts(0, 2, 0), counts(1, 3, 1 / 3), counts(0, 1, 0), counts(2, 1, 2));
+  assert.equal(sloppyTrend({ months: [oct, nov, dec] }),
+    `2026-10 to 2026-12: spec 25% ${dash} 0% · build ${dash} ${dash} 33% · spec check ${dash} ${dash} 0% · review ${dash} ${dash} 200%`);
+  assert.equal(sloppyTrend({ months: [dec] }), '2026-12: spec 0% · build 33% · spec check 0% · review 200%');
+  const quiet = (i) => month(`2026-0${i + 1}`, counts(0, 1, 0));
+  const eight = Array.from({ length: 8 }, (_, i) => (i === 0 ? month('2026-01', counts(1, 1, 1)) : quiet(i)));
+  assert.equal(sloppyTrend({ months: eight }), '');
+  const seven = Array.from({ length: 7 }, (_, i) => (i === 6 ? month('2026-07', counts(1, 1, 1)) : quiet(i)));
+  assert.ok(sloppyTrend({ months: seven }).startsWith('2026-02 to 2026-07: '), sloppyTrend({ months: seven }));
+  for (const byMonth of [undefined, null, 7, { months: 'x' }, { months: [] }]) assert.equal(sloppyTrend(byMonth), '', JSON.stringify(byMonth));
+  assert.equal(sloppyTrend({ months: [7, { month: '2026-12', jobs: 1, byStage: { spec: counts(1, 1, 1) } }] }), '');
+  assert.equal(sloppyTrend({ months: [{ month: '2026-11', jobs: 1, byStage: null }] }), '');
+  assert.equal(sloppyTrend({ months: [
+    { month: '2026-11', jobs: 1, byStage: { spec: counts(1, 1, 1), build: counts(0, 1, 0) } },
+    { month: '2026-12', jobs: 1, byStage: null },
+    null,
+    { month: 7, byStage: { spec: { visits: 2, occurrences: 1, rate: NaN } } },
+  ] }), `2026-11 to ${dash}: spec 100% ${dash} ${dash} ${dash} · build 0% ${dash} ${dash} ${dash}`);
+  assert.equal(sloppyTrend({ months: [{ month: '2026-12', byStage: { spec: { visits: '2', occurrences: 1, rate: 0.5 }, build: null } }] }), `2026-12: spec ${dash} · build ${dash}`);
+  assert.equal(sloppyTrend({ months: [{ month: '2026-11', byStage: { spec: counts(0, 1, 0) } }, { month: '2026-12', byStage: { build: counts(1, 1, 1) } }] }), '');
+  for (const rate of [Infinity, '0.5']) {
+    assert.equal(sloppyTrend({ months: [month('2026-11', counts(1, 1, 1)), month('2026-12', { visits: 1, occurrences: 1, rate })] }).split(' · ')[0], `2026-11 to 2026-12: spec 100% ${dash}`, String(rate));
+  }
+  assert.match(DASHBOARD(), /^function sloppyTrend\(byMonth\) \{\r?$/m);
 });
