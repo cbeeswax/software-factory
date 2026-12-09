@@ -41,6 +41,7 @@ import {
   renderBrief,
   renderCheck,
   renderCheckOutput,
+  restatedSettledItems,
   reviewFindings,
   route,
   scanDiff,
@@ -173,17 +174,31 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     }
     if (Array.isArray(fixture.specRuns)) {
       // Spec-check rounds of one job, each through earlierGapAnswers, parseGrill and afterGrill as `grill` runs them: a
-      // round that leaves an earlier item unanswered is refused, and the first stall goes to a human.
+      // round that leaves an earlier item unanswered is refused, and the first stall goes to a human. A round's `settle`
+      // ('accepted' or 'answered', with `by: 'human'` for a person's approval) settles it as job.mjs records it, and an
+      // item a later round restates is counted (#247).
       let specSignatures = [];
+      let settled = [];
       const texts = {};
-      for (const [i, { spec, grill, result, probes }] of fixture.specRuns.entries()) {
-        const runJob = { ...job, specRound: i + 1, specSignatures, history: [] };
-        const answers = earlierGapAnswers({ text: grill, file: `grill-${i + 1}.md`, result, earlier: earlierGrillItems(runJob, texts) });
+      const specs = {};
+      for (const [i, { spec, grill, result, probes, settle, by }] of fixture.specRuns.entries()) {
+        const round = i + 1;
+        const runJob = { ...job, specRound: round, specSignatures, history: [] };
+        const answers = earlierGapAnswers({ text: grill, file: `grill-${round}.md`, result, earlier: earlierGrillItems(runJob, texts) });
         if (answers.problems.length) { signals.push({ probe: 'grill', outcome: 'block', rule: 'earlier-gaps' }); break; }
-        texts[i + 1] = grill;
+        texts[round] = grill;
+        specs[round] = spec;
+        if (result === 'revise' || result === 'ask') {
+          const hits = restatedSettledItems({ round, text: grill, settled, earlier: texts, specs, spec, open: answers.open });
+          for (const found of detectedSloppy('settled-items', { hits })) signals.push({ probe: 'settled', outcome: 'count', rule: found.kind });
+        }
         const next = afterGrill(runJob, result, cfg, parseGrill(grill), probes ?? [], files, spec, answers.open);
         if (next.stall) { signals.push({ probe: 'stall', outcome: 'human', rule: 'spec-stall' }); break; }
         if (next.record) specSignatures = [...specSignatures, next.record];
+        if (settle) {
+          settled = [...settled, { round, how: settle, at: 'bench' }];
+          if (settle === 'answered' || by === 'human') specSignatures = [];
+        }
       }
     }
     if (Array.isArray(fixture.reviewRuns)) {
