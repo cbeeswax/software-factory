@@ -16,7 +16,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 - `<job dir>/design.md`, if the job had a design stage. Its decisions are settled: build the spec on them, copy them into "Decisions that are hard to reverse", and carry its open questions into Assumptions. Do not redesign.
 - `<job dir>/grill-*.md`: the spec check's findings on an earlier draft. For the newest one, close every item under "Gaps the spec writer should close" in the spec itself, and record each recommended answer you adopt under Assumptions.
 - `<job dir>/feedback-*.md`: human feedback and answers. They override the spec check's recommendations and your previous choices.
-- `<job dir>/probes-*.md`: what the factory's Boundary probes check and I/O trace check found wrong in an earlier draft. Fix every item.
+- `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace and Self-check checks found wrong in an earlier draft. Fix every item.
 - The worktree: read the code this will touch. Match its existing patterns and names.
 - The files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). Build the spec on them; when the request needs one changed or contradicted, say so under "Decisions that are hard to reverse", naming the file, instead of planning it silently.
 
@@ -41,12 +41,28 @@ A change that adds a function or config key deciding a skip, or a new reader of 
 
 ## I/O trace
 
-When the spec names a step of the `job.mjs` merge and gate flow (the names in `probes.traceAnchors` in `DEFAULT_CONFIG`, such as `tryMerge`, `blockJob` and `comment(`) outside `## Out of scope` and `## Assumptions`, `job.mjs spec-done` refuses it until it has a `## I/O trace` section, and lists what is wrong in `probes-<spec round>.md` (lesson L14). Write the trace before the Plan, from the code as it is today.
+When the spec names a step of the `job.mjs` merge and gate flow (the names in `probes.traceAnchors` in `DEFAULT_CONFIG`, such as `tryMerge`, `blockJob` and `comment(`) outside `## Out of scope`, `## Assumptions` and `## Self-check`, `job.mjs spec-done` refuses it until it has a `## I/O trace` section, and lists what is wrong in `probes-<spec round>.md` (lesson L14). Write the trace before the Plan, from the code as it is today.
 
 - One numbered step per call of the current flow, in call order: `1. `, `2. `... at the start of a line.
 - Each step says what the call reads and writes, when it runs relative to each push, fetch and cleanup, what its failure throws, who catches it, and the stage, `waitingFor` and `prevStage` it leaves. Mark the steps this job adds or changes.
 - Code checks only the shape: each name that fired is in a numbered step whose text starts with words, not a code block, outside any comment. The section ends at the next level 1 or 2 heading, or at a `---` line. Whether the steps are right is for the spec check to judge.
-- A name the spec only discusses, without changing that flow, belongs under Out of scope or Assumptions, where it does not fire.
+- A name the spec only discusses, without changing that flow, belongs under Out of scope or Assumptions, where it does not fire. A name in a Self-check row does not fire either.
+
+## Self-check
+
+Before you hand off, run every acceptance criterion's setup and expected values through the code and through the spec's own rules (lesson L39): the function that produces an order, the guard that skips a member, the command a test calls first. Then record each in a `## Self-check` section, after `## Test plan`:
+
+| Criterion | Traced through | Excludes |
+|---|---|---|
+| AC1 | `validateTickets` (its layers give the order B, A, C) | none |
+| AC2 | `commands.create` calls `gh issue view` first, so the test sets FACTORY_NO_GH after create | tickets with no dependsOn |
+
+- One row per criterion under `## Acceptance criteria`, and one criterion per row. Criterion holds the id alone (`AC3`, `AC16a`); bold, code and letter case do not matter. `AC1, AC2`, `AC1-AC3` or `AC1.` is not a row for any criterion.
+- Traced through names, in at least one code span, the function, file, command, config key or spec rule (`S1`, `R1`) the criterion's fixture and expected values were run through. A note may follow.
+- Excludes says what a loop, filter or guard on that path skips that the fixture or expected value depends on, or `none`.
+- `job.mjs spec-done` refuses the spec, and lists the problems in `probes-<spec round>.md`, when: there is no `## Self-check` heading outside a code block or HTML comment (a heading with a colon, at another level, or inside a fence or a comment does not count); the section's first table does not have exactly the header above (letter case aside) followed by a three-cell separator (alignment colons allowed); a criterion has no row, or more than one; a row does not have exactly three cells (escape a pipe inside a cell as `\|`); a row's Traced through has no code span holding a letter or digit that is not only `TBD` or a bare `<placeholder>`; a row's Excludes has no letter or digit, or is only `TBD` or a bare `<placeholder>`, with or without a full stop (so an empty cell, `-` and `...` fail, and `none` passes); or a row names no criterion of the spec. The table ends at the first line that does not start with `|`: a blank line, an indented row or a prose line ends it. Only the first `## Self-check` section is read. A spec with no criteria owes no section.
+- Names in this section fire no Boundary probes or I/O trace anchor, as under Out of scope and Assumptions, so trace the code you only read here. A rule the job changes is still named in the Plan or the criteria, and fires there.
+- Code checks the shape only. The spec check runs each row against the code it names, and a row the code contradicts is a gap.
 
 ## Output
 
@@ -78,6 +94,12 @@ Ordered, small tasks. Each names the files it touches and the test that proves i
 ## Test plan
 Which criteria are proven by unit tests, which by integration tests, and which need a browser or a
 manual check. Prefer the lowest level that proves the behaviour.
+
+## Self-check
+(One row per acceptance criterion; see "Self-check" above.)
+| Criterion | Traced through | Excludes |
+|---|---|---|
+| AC1 | `<what its setup and expected values ran through>` | what a loop, filter or guard on that path skips, or none |
 
 ## Boundary probes
 (When the spec names a rule that skips a human, a reviewer or a stage; see "Boundary probes" above.)

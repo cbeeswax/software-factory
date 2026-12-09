@@ -2,7 +2,8 @@ import { defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
 
 // A build note or review that says a command ran (#243). The detector only counts, so a planted case's one signal is the
 // run-claims probe's count; a clean case's claim is backed by the gate's own check or by the output it quotes.
-const spec = ['# Spec: CSV export', '', '## Acceptance criteria', '', '- [ ] AC1: Exports rows as CSV.', ''].join('\n');
+const spec = ['# Spec: CSV export', '', '## Acceptance criteria', '', '- [ ] AC1: Exports rows as CSV.', '',
+  '## Self-check', '', '| Criterion | Traced through | Excludes |', '|---|---|---|', '| AC1 | `toCsv` in `src/export.js` | none |', ''].join('\n');
 const build = (...how) => ['# Build, round 1', '', '## What changed', 'Added CSV export.', '', '## Acceptance criteria',
   '- AC1: met. Proven by `test/export.test.js` ("exports csv").', '', ...(how.length ? ['## How I checked', ...how, ''] : [])].join('\n');
 const review = (checked) => ['# QA review, round 1: PASS', '', '## What I checked', checked, '', 'RESULT: verdict=pass summary="CSV export works"'].join('\n');

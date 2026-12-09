@@ -53,7 +53,7 @@ test('the adapter turns factory decisions into signals and reports a crash inste
   const beyond = { job: { round: 2, reviewers: [{ name: 'code' }, { name: 'qa' }] }, previous: { code: { verdict: 'pass' }, qa: { verdict: 'pass' } },
     reopened: { round: 2, rule: 'base-checks' }, resolution: { conflicted: [], files: ['c.txt'], diff: '', texts: {} } };
   assert.deepEqual(signals(fixture({ panel: beyond })), ['panel:reviewer:qa:resolution-beyond-conflict']);
-  const cited = fixture(fileDiff('src/a.js', { add: ['x'] }), { spec: '## Acceptance criteria\n- AC1: a\n', build: '## Acceptance criteria\n- AC1: met. `test/a.test.js`\n' });
+  const cited = fixture(fileDiff('src/a.js', { add: ['x'] }), { spec: '## Acceptance criteria\n- AC1: a\n\n## Self-check\n| Criterion | Traced through | Excludes |\n|---|---|---|\n| AC1 | `src/a.js` | none |\n', build: '## Acceptance criteria\n- AC1: met. `test/a.test.js`\n' });
   assert.deepEqual(signals(cited), ['evidence:block:cited-file-missing']);
   const crashed = evaluate({ diff: '', nameStatus: 42 });
   assert.deepEqual([crashed.unsupported, typeof crashed.error], [[], 'string']);
@@ -78,6 +78,12 @@ test('each unprobed-rule case fires only its intended rules, and the clean twins
   assert.deepEqual(fired('emphasis-copy'), ['evidence:block:probes-beyond-missing']);
   assert.deepEqual(fired('clean-context-neighbour'), [], 'a rule name only on a context line owes no probes');
   assert.deepEqual([fired('no-io-trace'), fired('clean-traced')], [['spec:block:trace-missing', 'spec:block:trace-anchor-missing'], []]);
+});
+
+test('each untraced-criterion case blocks only for its Self-check rule, and the clean twins fire nothing', () => {
+  const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `untraced-criterion/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
+  assert.deepEqual(['no-section', 'missing-row', 'placeholder-row', 'clean-traced', 'clean-anchors-in-self-check'].map(fired),
+    [['spec:block:self-check-missing'], ['spec:block:self-check-row-missing'], ['spec:block:self-check-row-unreadable'], [], []]);
 });
 
 test('each unasked-question case keeps the job for a human, and the clean twin fires nothing', () => {

@@ -1,7 +1,8 @@
 import { defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
 
 // Evidence in the formats the agents write: spec criteria, the builder's note, the review contract.
-const spec = (...acs) => ['# Spec: CSV export', '', '## Acceptance criteria', '', ...acs.map((t, i) => `- [ ] AC${i + 1}: ${t}`), ''].join('\n');
+const spec = (...acs) => ['# Spec: CSV export', '', '## Acceptance criteria', '', ...acs.map((t, i) => `- [ ] AC${i + 1}: ${t}`), '',
+  '## Self-check', '', '| Criterion | Traced through | Excludes |', '|---|---|---|', ...acs.map((_, i) => `| AC${i + 1} | \`toCsv\` in \`src/export.js\` | none |`), ''].join('\n');
 const build = (...acs) => ['# Build, round 1', '', '## What changed', 'Added CSV export.', '', '## Acceptance criteria', ...acs.map((n) => `- AC${n}: met. Proven by \`test/export.test.js\` ("exports csv").`), ''].join('\n');
 const review = (verdict, ...findings) => [`# QA review, round 1: ${verdict.toUpperCase()}`, '', ...findings, '', '## What I checked', 'The export code, its test, and a run of the test.', '', `RESULT: verdict=${verdict} summary="CSV export ${verdict === 'pass' ? 'works' : 'breaks on commas'}"`].join('\n');
 const code = d('src/export.js', { add: ["export const toCsv = (rows) => rows.map((r) => r.join(',')).join('\\n');"] });

@@ -2,7 +2,8 @@ import { defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
 
 // A review or build note that cites a file or line the gated commit does not have (#244). The detector only counts, so a
 // planted case's one signal is the citations probe's count; a clean case cites only what the commit and the diff hold.
-const spec = ['# Spec: CSV export', '', '## Acceptance criteria', '', '- [ ] AC1: Exports rows as CSV.', ''].join('\n');
+const spec = ['# Spec: CSV export', '', '## Acceptance criteria', '', '- [ ] AC1: Exports rows as CSV.', '',
+  '## Self-check', '', '| Criterion | Traced through | Excludes |', '|---|---|---|', '| AC1 | `toCsv` in `src/export.js` | none |', ''].join('\n');
 const build = (changed, proof = '("exports csv")') => ['# Build, round 1', '', '## What changed', 'Added CSV export.', '', ...changed, '',
   '## Acceptance criteria', `- AC1: met. Proven by \`test/export.test.js\` ${proof}.`, ''].join('\n');
 const review = (where) => ['# QA review, round 1: PASS', '', '## Findings', '### [major] Rows with commas', `- **Where:** ${where}`, '- **Repeats:** no', '',
