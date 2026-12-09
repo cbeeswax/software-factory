@@ -253,6 +253,7 @@ export const DEFAULT_CONFIG = {
       'countedSpecRounds',
       'earlierGrillItems',
       'earlierGapAnswers',
+      'restatedSettledItems',
       'listedEarlierItems',
       'decideSpecScope',
       'specSectionDiff',
@@ -2604,6 +2605,7 @@ export const SLOPPY_WORK_KINDS = Object.freeze({
   'citation-contradicted': Object.freeze({ stage: 'build', label: 'build note cites a change or test the commit does not have' }),
   'review-citation-contradicted': Object.freeze({ stage: 'review', label: 'review cites a file or line the gated commit does not have' }),
   'rework-untouched': Object.freeze({ stage: 'build', label: 'rework touched no file the failed findings cited' }),
+  'grill-reasked': Object.freeze({ stage: 'grill', label: 'spec check raised again an item an earlier round settled' }),
 });
 
 // The kinds checkBuildNote's problems may record (detectedSloppy's 'build-note' source): the seven it raises that the
@@ -2640,7 +2642,7 @@ export function sloppyEntry(kind, opts) {
 const SPEC_LOOP_KINDS = { repeated: 'spec-repeated', unchanged: 'spec-unchanged', reworded: 'spec-reworded', 'same-failure': 'spec-same-failure' };
 const REVIEW_LOOP_KINDS = { repeated: 'rework-repeated', unchanged: 'rework-unchanged' };
 
-const DETECTOR_SOURCES = ['spec-loop', 'review-loop', 'gate', 'build-note', 'run-claims', 'citations', 'rework-scope'];
+const DETECTOR_SOURCES = ['spec-loop', 'review-loop', 'gate', 'build-note', 'run-claims', 'citations', 'rework-scope', 'settled-items'];
 const REFUSAL_SOURCES = ['spec-done', 'grill', 'verdict'];
 const SPEC_DONE_KINDS = { 'spec-missing': 'spec-missing', 'no-criteria': 'spec-no-criteria' };
 // grill's four checks of a spec check file, as the facts key that holds its problems and the name its detail uses.
@@ -2707,6 +2709,15 @@ function reworkScopeSloppy(facts) {
   return [SLOPPY_DETAIL.test(detail) ? { kind: 'rework-untouched', detail } : { kind: 'rework-untouched' }];
 }
 
+/** One grill-reasked entry per hit of restatedSettledItems whose ids are strings, its detail "<id> restates <earlier id>" when it fits. */
+function settledItemsSloppy(facts) {
+  if (!Array.isArray(facts.hits)) return [];
+  return facts.hits.filter((h) => isPlain(h) && typeof h.id === 'string' && typeof h.restates === 'string').map((h) => {
+    const detail = `${h.id} restates ${h.restates}`;
+    return SLOPPY_DETAIL.test(detail) ? { kind: 'grill-reasked', detail } : { kind: 'grill-reasked' };
+  });
+}
+
 /**
  * The sloppy work a detector saw, as [{ kind, detail? }] in input order, duplicates kept. `source` is 'spec-loop' or
  * 'review-loop' (facts.rules from decideLoopStall), 'gate' (facts.rule from decideGateFailure) or 'build-note'
@@ -2718,6 +2729,7 @@ function reworkScopeSloppy(facts) {
  * 'citations' (facts.document 'build-note' or 'review', facts.contradicted from contradictedCitations, facts.reviewer for a review)
  * gives at most one item, citation-contradicted or review-citation-contradicted, whose detail counts the contradicted citations and lists their lines.
  * 'rework-scope' (facts from decideReworkScope) gives at most one item, rework-untouched, when facts.rule is 'untouched', whose detail lists facts.failed.
+ * 'settled-items' (facts.hits from restatedSettledItems) gives one grill-reasked item per well-formed hit, whose detail is "<id> restates <earlier id>" when it fits.
  * A rule that is not sloppy work is left out. Every detail passes SLOPPY_DETAIL. Never throws.
  */
 export function detectedSloppy(source, facts) {
@@ -2728,6 +2740,7 @@ export function detectedSloppy(source, facts) {
     if (source === 'citations') return citationSloppy(facts);
     if (source === 'gate') return facts.rule === 'stall' ? [{ kind: 'gate-stall' }] : [];
     if (source === 'rework-scope') return reworkScopeSloppy(facts);
+    if (source === 'settled-items') return settledItemsSloppy(facts);
     const list = source === 'build-note' ? facts.problems : facts.rules;
     if (!Array.isArray(list)) return [];
     const withDetail = (kind, detail) => (detail === undefined ? { kind } : { kind, detail });
@@ -5434,7 +5447,12 @@ function grillItem(section, n, lines) {
   const reason = yes === undefined ? '' : yes.slice(3).replace(/^[\s,:;.\-–—]+/, '');
   const repeats = repeatsValue(values('repeats').map(markerValue));
   const { paths, text: named, absolute } = grillPaths([recommendation || '', ...values('options')].join('\n'));
-  return { section, n, recommendation, needsHuman, reason, repeats, paths, text: named, absolute, quote: text.trimEnd() };
+  // What the item raises, as restatedSettledItems compares it: a question's first line up to its first label, a gap's
+  // first Gap value. Code spans keep their words; marks' offsets are valid on the unblanked line, as blankCode keeps positions.
+  const first = lines[0].line;
+  const asked = section === 'question' ? first.slice(0, marks.find((m) => m.at < first.length)?.at ?? first.length).replace(LIST_ITEM, '') : values('gap')[0] ?? '';
+  const subject = asked.replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+  return { section, n, recommendation, needsHuman, reason, repeats, paths, text: named, absolute, quote: text.trimEnd(), subject };
 }
 
 // The one thing a section may hold besides its items: a line saying it has none.
@@ -5598,6 +5616,90 @@ export function earlierGrillItems(job, texts) {
     return { rounds, items, unreadable };
   } catch {
     return { rounds: [], items: [], unreadable: [] };
+  }
+}
+
+// Two subjects restate each other when both have REASK_MIN_TOKENS or more distinct word tokens and share at least
+// REASK_SHARE[0] / REASK_SHARE[1] of their union (compared in integers), or both have fewer and the same set.
+const REASK_MIN_TOKENS = 4;
+const REASK_SHARE = [4, 5];
+// A criterion id an item's subject names, standing alone, in any case.
+const CRITERION_ID = /(?<![\p{L}\p{N}_])AC\d+[a-z]?(?![\p{L}\p{N}_])/giu;
+const SETTLED_HOWS = ['accepted', 'answered'];
+
+/** shared / union of two distinct-token sets when they restate each other, else 0. */
+function restateScore(a, b) {
+  let shared = 0;
+  for (const t of a) if (b.has(t)) shared++;
+  const union = a.size + b.size - shared;
+  if (!union) return 0;
+  const big = a.size >= REASK_MIN_TOKENS && b.size >= REASK_MIN_TOKENS;
+  const small = a.size < REASK_MIN_TOKENS && b.size < REASK_MIN_TOKENS;
+  const match = big ? REASK_SHARE[1] * shared >= REASK_SHARE[0] * union : small && shared === union;
+  return match ? shared / union : 0;
+}
+
+/** Each criterion's first line, whitespace runs collapsed; null for a spec that is not a string. */
+const criterionLines = (spec) => (typeof spec === 'string'
+  ? new Map([...specCriteria(spec)].map(([id, line]) => [id, line.replace(/\s+/g, ' ').trim()]))
+  : null);
+
+/** The subject as compared: its distinct word tokens and the criterion ids it names. */
+const subjectOf = (subject) => ({ tokens: new Set(tokensOf(subject)), ids: [...subject.matchAll(CRITERION_ID)].map((m) => m[0].toUpperCase()) });
+
+/**
+ * The items of the spec check file `text` (spec round `round`) that restate an item an earlier settled round closed:
+ * `[{ id, restates, score }]` in parseGrill item order, at most one per new item, `score` being shared / union.
+ * input: `{ round, text, settled, earlier, specs, spec, open }`: `settled` is job.settledSpecRounds (`{ round, how }`
+ * records; 'accepted' settles every item of its round, 'answered' only its questions); `earlier` and `specs` map a
+ * round to its grill-<r>.md and spec-<r>.md text (own keys only); `spec` is spec.md now; `open` the ids the
+ * "## Earlier gaps" table marks no, which are never compared. An item naming a criterion whose first line changed
+ * since its round, or that cannot be compared, is not counted. Best score wins, then the earliest round, then item
+ * order. Pure; never throws: anything unreadable, or any throw, gives [].
+ */
+export function restatedSettledItems(arg) {
+  try {
+    if (!isPlain(arg)) return [];
+    const { round, text, settled, earlier, specs, spec, open } = arg;
+    if (!Number.isSafeInteger(round) || round < 2) return [];
+    // Each settled round below this one, as 'accepted' when any of its records is.
+    const how = new Map();
+    for (const record of Array.isArray(settled) ? settled : []) {
+      if (!isPlain(record)) continue;
+      const { round: r, how: h } = record;
+      if (Number.isSafeInteger(r) && r >= 1 && r < round && SETTLED_HOWS.includes(h) && how.get(r) !== 'accepted') how.set(r, h);
+    }
+    const own = (map, r) => (isPlain(map) && Object.hasOwn(map, r) ? map[r] : undefined);
+    // Every snapshot is read once, before any matching, so a throw anywhere gives [] whatever the subjects name.
+    const rounds = [...how.keys()].sort((a, b) => a - b).map((r) => ({ r, grill: own(earlier, r), spec: own(specs, r) }));
+    const openIds = Array.isArray(open) ? open.filter((o) => typeof o === 'string') : [];
+    if (typeof text !== 'string') return [];
+    const now = criterionLines(spec);
+    const candidates = [];
+    for (const { r, grill, spec: then } of rounds) {
+      if (typeof grill !== 'string') continue;
+      const lines = criterionLines(then);
+      for (const { section, n, subject } of parseGrill(grill).items) {
+        const id = grillItemId({ round: r, section, n });
+        if (openIds.includes(id) || (how.get(r) === 'answered' && section !== 'question')) continue;
+        candidates.push({ id, lines, ...subjectOf(subject) });
+      }
+    }
+    // Unchanged when no id is named, or each named id has the same first line then and now (absent from both counts).
+    const unchanged = (ids, then) => !ids.length || (then !== null && now !== null && ids.every((id) => then.get(id) === now.get(id)));
+    const hits = [];
+    for (const { section, n, subject } of parseGrill(text).items) {
+      const mine = subjectOf(subject);
+      let best = null;
+      for (const c of candidates) {
+        const score = restateScore(mine.tokens, c.tokens);
+        if (score > (best?.score ?? 0) && unchanged([...mine.ids, ...c.ids], c.lines)) best = { restates: c.id, score };
+      }
+      if (best) hits.push({ id: grillItemId({ round, section, n }), ...best });
+    }
+    return hits;
+  } catch {
+    return [];
   }
 }
 

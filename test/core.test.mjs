@@ -141,6 +141,7 @@ import {
   renderStall,
   resolveHeadline,
   resolveImportList,
+  restatedSettledItems,
   retroReason,
   reviewFindings,
   reviewRange,
@@ -421,8 +422,8 @@ test('parseGrill never throws and handles a BOM and CRLF', () => {
 test('parseGrill reads items, recommendations, markers and paths from the real file shapes', () => {
   assert.deepEqual(parseGrill(JOB7), {
     items: [
-      { section: 'gap', n: 1, recommendation: 'do A.', needsHuman: false, reason: '', repeats: false, paths: [], text: 'do a.', absolute: false, quote: '- **Gap:** one.\n  **Answer:** do A.\n  **Evidence:** `factory/lib/core.mjs` line 3.\n  **Repeats:** no\n  **Needs a human:** no' },
-      { section: 'gap', n: 2, recommendation: 'update ``./README.md`` and `factory/DESIGN.md`.', needsHuman: false, reason: '', repeats: false, paths: ['README.md', 'factory/DESIGN.md'], text: 'update ./readme.md and factory/design.md.', absolute: false, quote: '- **Gap:** docs.\n  **Answer:** update ``./README.md`` and `factory/DESIGN.md`.\n  **Evidence:** conventional default.\n  **Repeats:** no\n  **Needs a human:** no' },
+      { section: 'gap', n: 1, recommendation: 'do A.', needsHuman: false, reason: '', repeats: false, paths: [], text: 'do a.', absolute: false, quote: '- **Gap:** one.\n  **Answer:** do A.\n  **Evidence:** `factory/lib/core.mjs` line 3.\n  **Repeats:** no\n  **Needs a human:** no', subject: 'one.' },
+      { section: 'gap', n: 2, recommendation: 'update ``./README.md`` and `factory/DESIGN.md`.', needsHuman: false, reason: '', repeats: false, paths: ['README.md', 'factory/DESIGN.md'], text: 'update ./readme.md and factory/design.md.', absolute: false, quote: '- **Gap:** docs.\n  **Answer:** update ``./README.md`` and `factory/DESIGN.md`.\n  **Evidence:** conventional default.\n  **Repeats:** no\n  **Needs a human:** no', subject: 'docs.' },
     ],
     stray: 0,
     unclaimed: 0,
@@ -430,7 +431,7 @@ test('parseGrill reads items, recommendations, markers and paths from the real f
     unread: [],
     unclosedFence: false,
   });
-  assert.deepEqual(parseGrill(QUESTION).items, [{ section: 'question', n: 1, recommendation: 'A', needsHuman: true, reason: 'scope', repeats: null, paths: ['factory/lib/core.mjs'], text: 'a\na edit factory/lib/core.mjs / b leave it', absolute: false, quote: '1. **Which one?**\n   - Why it matters: cost.\n   - Options: A edit factory/lib/core.mjs / B leave it\n   - Recommended: A\n   - Needs a human: yes, scope' }]);
+  assert.deepEqual(parseGrill(QUESTION).items, [{ section: 'question', n: 1, recommendation: 'A', needsHuman: true, reason: 'scope', repeats: null, paths: ['factory/lib/core.mjs'], text: 'a\na edit factory/lib/core.mjs / b leave it', absolute: false, quote: '1. **Which one?**\n   - Why it matters: cost.\n   - Options: A edit factory/lib/core.mjs / B leave it\n   - Recommended: A\n   - Needs a human: yes, scope', subject: 'Which one?' }]);
   assert.deepEqual(parseGrill(QUESTION.replace('factory/lib/core.mjs', '`factory/lib/core.mjs`')).items[0].paths, ['factory/lib/core.mjs'], 'backticks give the same path');
   assert.equal(gapItem('  **Answer (sensible default):** use 2.\n  **Needs a human:** no\n').recommendation, 'use 2.');
   assert.equal(gapItem('  **Answer** (x): use 3.\n  **Needs a human**: NO\n').needsHuman, false);
@@ -460,8 +461,8 @@ test('parseGrill reports what it cannot attribute, so the decision can fail clos
   const misnamed = parseGrill(`## Questions for a human (round 2)\n1. **Q?**\n   - Recommended: A\n   - Needs a human: yes, scope\n\n${allNo}`);
   assert.deepEqual([misnamed.items.length, misnamed.stray], [1, 1]);
   assert.deepEqual(parseGrill('## Questions for a human\n### Question 1\n- Recommended: A\n- Needs a human: yes, risk\n').items, [
-    { section: 'question', n: 1, recommendation: 'A', needsHuman: null, reason: '', repeats: null, paths: [], text: 'a', absolute: false, quote: '- Recommended: A' },
-    { section: 'question', n: 2, recommendation: null, needsHuman: true, reason: 'risk', repeats: null, paths: [], text: '', absolute: false, quote: '- Needs a human: yes, risk' },
+    { section: 'question', n: 1, recommendation: 'A', needsHuman: null, reason: '', repeats: null, paths: [], text: 'a', absolute: false, quote: '- Recommended: A', subject: '' },
+    { section: 'question', n: 2, recommendation: null, needsHuman: true, reason: 'risk', repeats: null, paths: [], text: '', absolute: false, quote: '- Needs a human: yes, risk', subject: '' },
   ]);
   const column0 = parseGrill('## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n**Needs a human:** yes, risk\n');
   assert.deepEqual([column0.items[0].needsHuman, column0.stray], [null, 1]);
@@ -4844,6 +4845,7 @@ const REQUIRED_ANCHORS = [
   'countedSpecRounds',
   'earlierGrillItems',
   'earlierGapAnswers',
+  'restatedSettledItems',
   'listedEarlierItems',
   'decideSpecScope',
   'specSectionDiff',
@@ -7933,10 +7935,11 @@ const SLOPPY_TABLE = [
   ['citation-contradicted', 'build', 'build note cites a change or test the commit does not have'],
   ['review-citation-contradicted', 'review', 'review cites a file or line the gated commit does not have'],
   ['rework-untouched', 'build', 'rework touched no file the failed findings cited'],
+  ['grill-reasked', 'grill', 'spec check raised again an item an earlier round settled'],
 ];
 const NOTE_KINDS = ['build-note-missing', 'criteria-section-missing', 'criterion-unaccounted', 'cited-file-missing', 'no-evidence', 'unknown-criterion', 'probes-beyond-missing'];
 
-test('SLOPPY_WORK_KINDS: twenty-six frozen kinds, each charged to a stage a transition can write (AC1)', () => {
+test('SLOPPY_WORK_KINDS: twenty-seven frozen kinds, each charged to a stage a transition can write (AC1)', () => {
   assert.deepEqual(Object.entries(SLOPPY_WORK_KINDS).map(([kind, row]) => [kind, row.stage, row.label]), SLOPPY_TABLE);
   assert.ok(Object.isFrozen(SLOPPY_WORK_KINDS));
   const breaker = new RegExp(LINE_BREAKERS.source);
@@ -10561,5 +10564,289 @@ test('specSubstance is an anchor, directly after decideLoopStall (#246 AC16)', (
       ['a diff prefix cited and the bare path changed', { texts: { code: FAIL(WHERE('a/src/parse.js:12')) }, changed: ['src/parse.js'] }, quiet('touched')],
     ];
     for (const [name, over, want] of rows) assert.deepEqual(scope(over), want, name);
+  });
+}
+
+// ---------------------------------------------------------------- a spec check item an earlier settled round closed (#247)
+
+{
+  const Q = 'Should an empty list return null or throw an error?';
+  const G = 'The spec does not say what an empty list returns.';
+  const CLAIMS = ['## Claims checked', 'The claim about `src/app.js` holds.', '', 'RESULT: result=ask summary="one question, one gap"', ''];
+  const Q_LINES = ['   - Why it matters: callers handle the two differently.', '   - Options: A return null / B throw an error', '   - Recommended: A, because callers already check for null.'];
+  const Q_ITEM_2 = [`1. **${Q}**`, ...Q_LINES, '   - Repeats: no', '   - Needs a human: yes, scope'].join(LF);
+  const G_ITEM = [`- **Gap:** ${G}`, '  **Answer:** say that it returns null.', '  **Needs a human:** no'].join(LF);
+  const GRILL_1 = ['# Spec check, round 1: ASK', '', '## Verdict', 'One question for a human and one gap.', '', '## Questions for a human',
+    `1. **${Q}**`, ...Q_LINES, '   - Needs a human: yes, scope', '', '## Gaps the spec writer should close', G_ITEM, '', ...CLAIMS].join(LF);
+  const GRILL_2 = ['# Spec check, round 2: ASK', '', '## Verdict', 'Checked again.', '', '## Questions for a human', Q_ITEM_2, '',
+    '## Gaps the spec writer should close', G_ITEM, '', ...CLAIMS].join(LF);
+  const GRILL_2_GAP_NO = GRILL_2.replace('  **Needs a human:** no', `  **Repeats:** no${LF}  **Needs a human:** no`);
+  const SPEC_1 = ['# Spec: first row', '', '## Goal', 'Return the first row of a list.', '', '## Acceptance criteria',
+    '- [ ] AC1: an empty list gives null.', '- [ ] AC2: a list of one gives its row.', ''].join(LF);
+  const AC1_LINE = '- [ ] AC1: an empty list gives null.';
+  const AC1_CHANGED = SPEC_1.replace('an empty list gives null.', 'an empty list throws an error.');
+  const ANSWERED = [{ round: 1, how: 'answered', at: '2026-12-01T00:00:00.000Z' }];
+  const ACCEPTED = [{ ...ANSWERED[0], how: 'accepted' }];
+  const BASE = { round: 2, text: GRILL_2, settled: ANSWERED, earlier: { 1: GRILL_1 }, specs: { 1: SPEC_1 }, spec: SPEC_1, open: [] };
+  const hits = (over) => restatedSettledItems({ ...BASE, ...over }).map((h) => `${h.id} restates ${h.restates}`);
+  const withQ = (text, s) => text.replace(Q, () => s);
+  const withG = (text, s) => text.replace(G, () => s);
+  const noQ = (text) => text.replace(Q_ITEM_2, 'None.');
+  const both = (q) => ({ earlier: { 1: withQ(GRILL_1, q) }, text: withQ(GRILL_2, q) });
+  const pair = (earlier, now) => ({ earlier: { 1: withQ(GRILL_1, earlier) }, text: withQ(GRILL_2, now) });
+  const throwing = (key) => Object.defineProperty({}, key, { enumerable: true, get() { throw new Error('x'); } });
+  const ch = (...codes) => String.fromCharCode(...codes);
+  const FOR_AC1 = 'For AC1, should an empty list return null or throw an error?';
+  const ROUND_3 = GRILL_2.replace('round 2: ASK', 'round 3: ASK');
+  const TWO_ACCEPTED = [ACCEPTED[0], { ...ACCEPTED[0], round: 2 }];
+  const Q11 = 'Q2.1 restates Q1.1';
+  const G11 = 'G2.1 restates G1.1';
+  const EARLIER_TABLE = ['## Earlier gaps', '| Gap | Closed | Where |', '|---|---|---|', '| Q1.1 | yes | AC1 |', '| G1.1 | yes | AC1 |', '', ''].join(LF);
+
+  test('restatedSettledItems: the fixtures are grill files the factory reads (#247)', () => {
+    for (const text of [GRILL_1, GRILL_2, GRILL_2_GAP_NO]) assert.deepEqual(grillFormatProblems(parseGrill(text)), []);
+  });
+
+  test('parseGrill gives each item a subject: a question\'s first line up to its first label, a gap\'s Gap value (#247 AC1)', () => {
+    assert.deepEqual(parseGrill(GRILL_1).items.map((i) => i.subject), [Q, G]);
+    assert.deepEqual(Object.keys(parseGrill(GRILL_1).items[0]).at(-1), 'subject');
+    const first = (text) => parseGrill(text).items[0].subject;
+    assert.equal(first(withQ(GRILL_2, 'Should `first` return null?')), 'Should `first` return null?', 'code spans keep their words and backticks');
+    assert.equal(first(GRILL_2.replace(`1. **${Q}**`, `1. **${Q}** **Recommended:** A`)), Q, 'cut at the first label');
+    assert.equal(first(GRILL_2.replace(`1. **${Q}**`, '1. Recommended: A')), '', 'a first line that starts with a label');
+    assert.equal(first(withQ(GRILL_2, 'Should an   **empty**  list?')), 'Should an empty list?');
+    assert.equal(parseGrill(GRILL_2.replace(`- **Gap:** ${G}`, `- ${G}`)).items[1].subject, '', 'a gap with no Gap field');
+    assert.equal(parseGrill(GRILL_2.replace(`- **Gap:** ${G}`, `- Gap: **${G}**`)).items[1].subject, G);
+    assert.deepEqual(hits(pair('Should `first` return null?', 'Should `last` return null?')), []);
+    assert.deepEqual(hits({ ...both('For `AC1`, should an empty list return null or throw an error?'), spec: AC1_CHANGED }), []);
+  });
+
+  test('restatedSettledItems: a question a human answered, restated, counts though marked Repeats: no (#247 AC3)', () => {
+    assert.deepEqual(restatedSettledItems(BASE), [{ id: 'Q2.1', restates: 'Q1.1', score: 1 }]);
+  });
+
+  test('restatedSettledItems: which earlier items are candidates (#247 AC4)', () => {
+    assert.deepEqual(hits({ settled: ACCEPTED }), [Q11, G11]);
+    assert.deepEqual(hits({ settled: [...ANSWERED, ...ACCEPTED] }), [Q11, G11]);
+    assert.deepEqual(hits({ settled: ACCEPTED, text: GRILL_2_GAP_NO }), [Q11, G11]);
+    assert.deepEqual(hits({}), [Q11], 'an answered round does not settle its gaps');
+    assert.deepEqual(hits({ settled: [...ANSWERED, ...ANSWERED] }), [Q11]);
+    for (const over of [{ round: 1 }, { settled: [] }, { settled: ANSWERED[0] }, { settled: 'x' }]) assert.deepEqual(hits(over), [], JSON.stringify(over));
+    assert.deepEqual(hits({ earlier: Object.create({ 1: GRILL_1 }) }), []);
+    assert.deepEqual(hits({ earlier: [GRILL_1, GRILL_1] }), [], 'earlier must be a plain object');
+  });
+
+  test('restatedSettledItems: subjects match on shared distinct word tokens (#247 AC5)', () => {
+    const score = (over) => restatedSettledItems({ ...BASE, ...over })[0]?.score;
+    assert.equal(score({ text: withQ(GRILL_2, 'Should an empty list return null or throw an exception?') }), 0.8);
+    assert.deepEqual(hits({ text: withQ(GRILL_2, 'Should an empty list return null or throw an exception now?') }), []);
+    assert.deepEqual(hits({ text: withQ(GRILL_2, 'Should an empty list return null or raise?') }), []);
+    assert.deepEqual(hits(pair('Which row first?', 'Which ROW first')), [Q11]);
+    assert.equal(score(pair('Which row first?', 'Which ROW first')), 1);
+    assert.deepEqual(hits(pair('Which row first?', 'Which row last?')), []);
+    assert.deepEqual(hits(pair('Which row first?', 'Which row comes first?')), []);
+    assert.deepEqual(hits(pair('Which row comes first when two rows share a date?', 'Which row comes first when the list holds one row?')), []);
+    assert.deepEqual(hits({ text: withG(noQ(GRILL_2), Q) }), ['G2.1 restates Q1.1']);
+    const blank = (text) => text.replace(`1. **${Q}**`, '1. Recommended: A');
+    assert.deepEqual(hits({ text: blank(GRILL_2) }), []);
+    assert.deepEqual(hits({ text: blank(GRILL_2), earlier: { 1: blank(GRILL_1) } }), []);
+  });
+
+  test('restatedSettledItems: an item naming a criterion that changed since is not counted (#247 AC6)', () => {
+    const named = both(FOR_AC1);
+    assert.deepEqual(hits({ ...named, spec: AC1_CHANGED }), []);
+    const plusAc3 = `${SPEC_1}- [ ] AC3: a list of two gives its first row.${LF}`;
+    assert.deepEqual(hits({ ...named, spec: plusAc3 }), [Q11]);
+    assert.deepEqual(specSectionDiff(SPEC_1, plusAc3).changed.map(({ key, status }) => ({ key, status })), [{ key: '## Acceptance criteria', status: 'changed' }]);
+    for (const over of [{ specs: {} }, { specs: { 1: false } }, { specs: Object.create({ 1: SPEC_1 }) }, { spec: null }]) {
+      assert.deepEqual(hits({ ...named, ...over }), [], JSON.stringify(over));
+    }
+    assert.deepEqual(hits({ text: withQ(GRILL_2, FOR_AC1), spec: AC1_CHANGED }), []);
+    assert.deepEqual(hits({ spec: AC1_CHANGED }), [Q11]);
+  });
+
+  test('restatedSettledItems: the best match wins, then the earliest round, then item order (#247 AC7)', () => {
+    const tie = { round: 3, settled: TWO_ACCEPTED, earlier: { 1: GRILL_1, 2: GRILL_1 }, text: ROUND_3 };
+    assert.deepEqual(hits(tie), ['Q3.1 restates Q1.1', 'G3.1 restates G1.1']);
+    const best = { ...tie, earlier: { 1: withQ(GRILL_1, 'Should an empty list return null or throw an exception?'), 2: GRILL_1 } };
+    assert.deepEqual(hits(best), ['Q3.1 restates Q2.1', 'G3.1 restates G1.1']);
+    const twice = GRILL_2.replace(Q_ITEM_2, `${Q_ITEM_2}${LF}${Q_ITEM_2.replace('1. ', '2. ')}`);
+    assert.deepEqual(hits({ text: twice }), [Q11, 'Q2.2 restates Q1.1']);
+  });
+
+  test('restatedSettledItems takes its argument whole and never throws (#247 AC8)', () => {
+    for (const arg of [undefined, null, [null], 'x', {}, { ...BASE, text: 7 }]) assert.deepEqual(restatedSettledItems(arg), [], String(arg));
+    assert.deepEqual(restatedSettledItems(Object.defineProperty({ ...BASE }, 'settled', { get() { throw new Error('x'); } })), []);
+    assert.deepEqual(hits({ earlier: throwing(1) }), []);
+    assert.deepEqual(hits({ specs: throwing(1) }), [], 'specs[r] is read even when no subject names a criterion');
+    assert.deepEqual(hits({ settled: [{ get round() { throw new Error('x'); } }, ...ANSWERED] }), []);
+    assert.deepEqual(hits({ open: [{ toString() { throw new Error('x'); } }] }), [Q11], 'a non-string open entry is never compared');
+    assert.deepEqual(hits({ open: new Proxy([], { get() { throw new Error('x'); } }) }), []);
+    assert.deepEqual(hits({ open: 'Q1.1' }), [Q11]);
+    const reads = { earlier: 0, specs: 0 };
+    const counted = (key, value) => Object.defineProperty({}, 1, { enumerable: true, get() { reads[key]++; return value; } });
+    assert.deepEqual(hits({ settled: [...ANSWERED, ...ACCEPTED], earlier: counted('earlier', GRILL_1), specs: counted('specs', SPEC_1), text: withQ(GRILL_2, FOR_AC1) }), [Q11, G11]);
+    assert.deepEqual(reads, { earlier: 1, specs: 1 });
+    assert.ok(!/export function restatedSettledItems\(\{/.test(readFileSync(new URL('../factory/lib/core.mjs', import.meta.url), 'utf8')));
+  });
+
+  test('restatedSettledItems: every fold between the grill text and the token sets (#247 AC9)', () => {
+    const fullWidth = `For ${ch(0xff21, 0xff23)}1, should an empty list return null or throw an error?`;
+    const rows = [
+      ['NFKC', { ...both(fullWidth), spec: AC1_CHANGED }, []],
+      ['NFKC space', { text: withQ(GRILL_2, `Should an empty list return null or throw an${ch(0xa0)}error?`) }, [Q11]],
+      ['invisible', { text: withQ(GRILL_2, `Should an empty list return nu${ch(0x200b)}ll or throw an error?`) }, [Q11]],
+      ['lone CR', { text: withQ(GRILL_2, `Should an empty list return null or throw an${ch(13)}error?`) }, [Q11]],
+      ['stars and spaces', { text: withQ(GRILL_2, 'Should an **empty** list return null or throw an error?') }, [Q11]],
+      ['case', { text: withQ(GRILL_2, 'Should an empty list return NULL or throw an error?') }, [Q11]],
+      ['minus', pair('Should first([]) return -1?', 'Should first([]) return 1?'), [Q11]],
+      ['dot', pair('Should .gitignore list the cache?', 'Should gitignore list the cache?'), [Q11]],
+      ['code span', { text: withQ(GRILL_2, 'Should an empty list return `null` or throw an error?') }, [Q11]],
+      ['kwargs', pair('Should **kwargs be passed?', 'Should kwargs be passed?'), [Q11]],
+      ['word order', pair('Should rows sort before columns?', 'Should columns sort before rows?'), [Q11]],
+      ['repeated words', { text: withQ(GRILL_2, 'Should an empty list return null or throw an error, an error?') }, [Q11]],
+      ['underscore', pair('Should spec_round reset?', 'Should specround reset?'), []],
+    ];
+    for (const [name, over, want] of rows) assert.deepEqual(hits(over), want, name);
+    const score = (over) => restatedSettledItems({ ...BASE, ...over })[0].score;
+    assert.equal(score(pair('Should rows sort before columns?', 'Should columns sort before rows?')), 1);
+    assert.equal(score({ text: withQ(GRILL_2, 'Should an empty list return null or throw an error, an error?') }), 1);
+  });
+
+  test('restatedSettledItems runs in linear time on long subjects (#247 AC10)', () => {
+    const call = (arg) => () => restatedSettledItems({ ...BASE, ...arg });
+    assertLinear('a long subject of words', (n) => call(both('word '.repeat(Math.max(1, n / 5)))));
+    const runs = (n) => { const out = ['x']; for (let k = 1, size = 1; size < n; k++) { out.push(`${'`'.repeat(k)}x`); size += k + 1; } return out.join(''); };
+    assertLinear('backtick runs of growing length', (n) => call(both(runs(n))));
+    const criteria = (n) => `${['# Spec', '', '## Acceptance criteria', ...Array.from({ length: Math.max(1, n / 30) }, (_, i) => `- [ ] AC${i + 1}: row ${i}.`)].join(LF)}${LF}`;
+    assertLinear('many criterion ids', (n) => { const spec = criteria(n); return call({ ...both(`For ${'AC1 '.repeat(Math.max(1, n / 4))}`), spec, specs: { 1: spec } }); });
+  });
+
+  test('restatedSettledItems: the Boundary probes rows (#247)', () => {
+    const MAX = Number.MAX_SAFE_INTEGER;
+    const rows = [
+      ['S1 missing', { settled: [] }, []],
+      ['S1 twice', { settled: [...ANSWERED, ...ACCEPTED] }, [Q11, G11]],
+      ['S1 stray', { settled: [{ ...ANSWERED[0], note: 'x' }] }, [Q11]],
+      ['settled not-a-list', { settled: ANSWERED[0] }, []],
+      ['settled odd-records', { settled: [null, 7, ...ANSWERED] }, [Q11]],
+      ['settled fraction', { settled: [{ ...ANSWERED[0], round: 1.5 }] }, []],
+      ['settled string', { settled: [{ ...ANSWERED[0], round: '1' }] }, []],
+      ['settled=0', { settled: [{ ...ANSWERED[0], round: 0 }] }, []],
+      ['settled=max', { settled: [{ ...ANSWERED[0], round: MAX }] }, []],
+      ['settled=max+1', { settled: [{ ...ANSWERED[0], round: 2 ** 53 }] }, []],
+      ['how accepted', { settled: ACCEPTED }, [Q11, G11]],
+      ['how any', { settled: [{ ...ANSWERED[0], how: 'rejected' }] }, []],
+      ['how case', { settled: [{ ...ANSWERED[0], how: 'Answered' }] }, []],
+      ['at any', { settled: [{ ...ANSWERED[0], at: 'not a date' }] }, [Q11]],
+      ['at absent', { settled: [{ round: 1, how: 'answered' }] }, [Q11]],
+      ['R1 edge', {}, [Q11]],
+      ['R1 past', { settled: [{ ...ANSWERED[0], round: 2 }], earlier: { 2: GRILL_1 } }, []],
+      ['S2 twice', { text: ROUND_3 }, [Q11]],
+      ['S2 stray', { round: '2' }, []],
+      ['round first', { round: 1 }, []],
+      ['round=0', { round: 0 }, []],
+      ['round=max', { round: MAX }, [`Q${MAX}.1 restates Q1.1`]],
+      ['round=max+1', { round: 2 ** 53 }, []],
+      ['S3 missing', { text: noQ(GRILL_2) }, []],
+      ['S3 twice', { text: GRILL_2.replace(Q_ITEM_2, `${Q_ITEM_2}${LF}${Q_ITEM_2.replace('1. ', '2. ')}`) }, [Q11, 'Q2.2 restates Q1.1']],
+      ['S3 stray', { text: noQ(GRILL_2).replace('holds.', `holds.${LF}1. **${Q}**`) }, []],
+      ['question repeats-no', {}, [Q11]],
+      ['question any', pair('Which row comes first when two rows share a date?', 'Which row comes first when the list holds one row?'), []],
+      ['question at-threshold', { text: withQ(GRILL_2, 'Should an empty list return null or throw an exception?') }, [Q11]],
+      ['question below-threshold', { text: withQ(GRILL_2, 'Should an empty list return null or throw an exception now?') }, []],
+      ['question code-span', { text: withQ(GRILL_2, 'Should an empty list return `null` or throw an error?') }, [Q11]],
+      ['question upper-case', { text: withQ(GRILL_2, 'Should an empty list return NULL or throw an error?') }, [Q11]],
+      ['question minus-sign', pair('Should first([]) return -1?', 'Should first([]) return 1?'), [Q11]],
+      ['question dot-file', pair('Should .gitignore list the cache?', 'Should gitignore list the cache?'), [Q11]],
+      ['question few-equal', pair('Which row first?', 'Which ROW first'), [Q11]],
+      ['question few-differ', pair('Which row first?', 'Which row last?'), []],
+      ['question mixed-sizes', pair('Which row first?', 'Which row comes first?'), []],
+      ['question empty', { text: GRILL_2.replace(`1. **${Q}**`, '1. Recommended: A') }, []],
+      ['question both-empty', { text: GRILL_2.replace(`1. **${Q}**`, '1. Recommended: A'), earlier: { 1: GRILL_1.replace(`1. **${Q}**`, '1. Recommended: A') } }, []],
+      ['question label-cut', { text: GRILL_2.replace(`1. **${Q}**`, `1. **${Q}** **Recommended:** A`) }, [Q11]],
+      ['question nbsp', { text: withQ(GRILL_2, `Should an empty list return null or throw an${ch(0xa0)}error?`) }, [Q11]],
+      ['question lone-cr', { text: withQ(GRILL_2, `Should an empty list return null or throw an${ch(13)}error?`) }, [Q11]],
+      ['question open-row', { open: ['Q1.1'] }, []],
+      ['question cross-section', { text: withG(noQ(GRILL_2), Q) }, ['G2.1 restates Q1.1']],
+      ['question tie', { round: 3, settled: TWO_ACCEPTED, earlier: { 1: GRILL_1, 2: GRILL_1 }, text: ROUND_3 }, ['Q3.1 restates Q1.1', 'G3.1 restates G1.1']],
+      ['question best-score', { round: 3, settled: TWO_ACCEPTED, earlier: { 1: withQ(GRILL_1, 'Should an empty list return null or throw an exception?'), 2: GRILL_1 }, text: ROUND_3 }, ['Q3.1 restates Q2.1', 'G3.1 restates G1.1']],
+      ['question grill-null', { earlier: { 1: null } }, []],
+      ['question grill-false', { earlier: { 1: false } }, []],
+      ['question grill-string-object', { earlier: { 1: Object(GRILL_1) } }, []],
+      ['question inherited', { earlier: Object.create({ 1: GRILL_1 }) }, []],
+      ['question earlier-getter', { earlier: throwing(1) }, []],
+      ['question open-string', { open: 'Q1.1' }, [Q11]],
+      ['question text-number', { text: 7 }, []],
+      ['question word-order', pair('Should rows sort before columns?', 'Should columns sort before rows?'), [Q11]],
+      ['question repeated-word', { text: withQ(GRILL_2, 'Should an empty list return null or throw an error, an error?') }, [Q11]],
+      ['question zero-width', { text: withQ(GRILL_2, `Should an empty list return nu${ch(0x200b)}ll or throw an error?`) }, [Q11]],
+      ['question underscore', pair('Should spec_round reset?', 'Should specround reset?'), []],
+      ['settled duplicate', { settled: [...ANSWERED, ...ANSWERED] }, [Q11]],
+      ['S4 missing', { settled: ACCEPTED, text: GRILL_2.replace(G_ITEM, 'None.') }, [Q11]],
+      ['S4 twice', { settled: ACCEPTED, text: GRILL_2.replace(G_ITEM, `${G_ITEM}${LF}${G_ITEM}`) }, [Q11, G11, 'G2.2 restates G1.1']],
+      ['S4 stray', { settled: ACCEPTED, text: GRILL_2.replace(`- **Gap:** ${G}`, `- ${G}`) }, [Q11]],
+      ['gap any', { settled: ACCEPTED, text: withG(GRILL_2, 'The spec does not say what a list of one returns.') }, [Q11]],
+      ['gap reworded', { settled: ACCEPTED, text: withG(GRILL_2, 'The spec does not say what an empty list returns to the caller.') }, [Q11, G11]],
+      ['gap plain-label', { settled: ACCEPTED, text: GRILL_2.replace(`- **Gap:** ${G}`, `- Gap: ${G}`) }, [Q11, G11]],
+      ['gap after-free-text-answer', { text: noQ(GRILL_2) }, []],
+      ['gap open-row', { settled: ACCEPTED, open: ['G1.1'] }, [Q11]],
+      ['gap repeats-no', { settled: ACCEPTED, text: GRILL_2_GAP_NO }, [Q11, G11]],
+      ['gap yes-row', { settled: ACCEPTED, text: GRILL_2.replace('## Questions for a human', `${EARLIER_TABLE}## Questions for a human`) }, [Q11, G11]],
+      ['S5 missing', { spec: AC1_CHANGED }, [Q11]],
+      ['S5 twice', { ...both('For AC1 and AC2, should an empty list return null or throw an error?'), spec: SPEC_1.replace('gives its row.', 'gives that row.') }, []],
+      ['S5 stray', { ...both('For XAC1, should an empty list return null or throw an error?'), spec: AC1_CHANGED }, [Q11]],
+      ['ac changed', { ...both(FOR_AC1), spec: AC1_CHANGED }, []],
+      ['ac unchanged', { ...both(FOR_AC1), spec: `${SPEC_1}- [ ] AC3: a list of two gives its first row.${LF}` }, [Q11]],
+      ['ac new-only', { text: withQ(GRILL_2, FOR_AC1), spec: AC1_CHANGED }, []],
+      ['ac lower-case', { ...both('For ac1, should an empty list return null or throw an error?'), spec: AC1_CHANGED }, []],
+      ['ac suffix', { ...both('For AC1b, should an empty list return null or throw an error?'), spec: AC1_CHANGED }, [Q11]],
+      ['ac whitespace', { ...both(FOR_AC1), spec: SPEC_1.replace('an empty list gives', 'an  empty list gives') }, [Q11]],
+      ['ac later-line', { ...both(FOR_AC1), spec: SPEC_1.replace(AC1_LINE, `${AC1_LINE}${LF}  An empty list is one with no rows.`) }, [Q11]],
+      ['ac removed', { ...both(FOR_AC1), spec: SPEC_1.replace(`${AC1_LINE}${LF}`, '') }, []],
+      ['ac snapshot-missing', { ...both(FOR_AC1), specs: {} }, []],
+      ['ac snapshot-unreadable', { ...both(FOR_AC1), specs: { 1: false } }, []],
+      ['ac inherited-snapshot', { ...both(FOR_AC1), specs: Object.create({ 1: SPEC_1 }) }, []],
+      ['ac specs-getter', { specs: throwing(1) }, []],
+      ['ac full-width', { ...both(`For ${ch(0xff21, 0xff23)}1, should an empty list return null or throw an error?`), spec: AC1_CHANGED }, []],
+      ['ac spec-now-missing', { ...both(FOR_AC1), spec: null }, []],
+      ['ac=0', both('For AC0, should an empty list return null or throw an error?'), [Q11]],
+      ['ac=max', both(`For AC${MAX}, should an empty list return null or throw an error?`), [Q11]],
+      ['question code-span-word', pair('Should `first` return null?', 'Should `last` return null?'), []],
+      ['ac code-span', { ...both('For `AC1`, should an empty list return null or throw an error?'), spec: AC1_CHANGED }, []],
+      ['ac no-snapshot', { specs: {} }, [Q11]],
+      ['question quoted-label', both('Should `Recommended:` be bold in the file?'), [Q11]],
+      ['settled negative', { settled: [{ ...ANSWERED[0], round: -1 }] }, []],
+      ['question open-odd', { open: [null, 7, 'Q1.1'] }, []],
+      ['ac long-s', { ...both(`For AC1${ch(0x17f)}, should an empty list return null or throw an error?`), spec: AC1_CHANGED }, [Q11]],
+    ];
+    for (const [name, over, want] of rows) assert.deepEqual(hits(over), want, name);
+    const { round, ...noRound } = BASE;
+    assert.equal(round, 2);
+    assert.deepEqual(restatedSettledItems(noRound), [], 'S2 missing');
+  });
+
+  test('detectedSloppy: settled-items gives one grill-reasked entry per well-formed hit (#247 AC12)', () => {
+    const facts = { hits: [{ id: 'G2.1', restates: 'Q1.1', score: 1 }, null, { id: 7 }, { id: 'Q2.1', restates: 'Q1.1/x' }] };
+    assert.deepEqual(detectedSloppy('settled-items', facts), [{ kind: 'grill-reasked', detail: 'G2.1 restates Q1.1' }, { kind: 'grill-reasked' }]);
+    for (const f of [{}, { hits: 'x' }, { hits: { id: 'Q2.1', restates: 'Q1.1' } }]) assert.deepEqual(detectedSloppy('settled-items', f), []);
+    assert.deepEqual(detectedSloppy('settled-items', { rules: ['repeated'] }), []);
+    assert.deepEqual(detectedSloppy('spec-loop', { rules: ['grill-reasked'] }), []);
+    assert.deepEqual(detectedSloppy('build-note', { problems: [{ rule: 'grill-reasked' }] }), []);
+    assert.deepEqual(detectedSloppy('grill', { hits: facts.hits }), [], 'not a grill refusal');
+    assert.deepEqual(restatedSettledItems(BASE).flatMap((h) => detectedSloppy('settled-items', { hits: [h] })), [{ kind: 'grill-reasked', detail: Q11 }]);
+  });
+
+  test('detectedSloppy and restatedSettledItems document the new source (#247 AC13)', () => {
+    const source = readFileSync(new URL('../factory/lib/core.mjs', import.meta.url), 'utf8').replace(/\r?\n \* /g, ' ');
+    assert.ok(source.includes('\'settled-items\' (facts.hits from restatedSettledItems) gives one grill-reasked item per well-formed hit, whose detail is "<id> restates <earlier id>" when it fits. A rule that is not sloppy work is left out.'));
+    const doc = source.slice(source.lastIndexOf('/**', source.indexOf('export function restatedSettledItems(')), source.indexOf('export function restatedSettledItems('));
+    for (const word of ['{ id, restates, score }', 'Pure', 'never throws']) assert.ok(doc.includes(word), word);
+  });
+
+  test('restatedSettledItems is an anchor, directly after earlierGapAnswers (#247 AC14)', () => {
+    const { anchors } = DEFAULT_CONFIG.probes;
+    assert.equal(anchors[anchors.indexOf('earlierGapAnswers') + 1], 'restatedSettledItems');
+    assert.equal(anchors.filter((a) => a === 'restatedSettledItems').length, 1);
   });
 }
