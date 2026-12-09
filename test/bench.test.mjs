@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   BENCH_HEADLINE,
   DEFAULT_CONFIG,
+  afterGrill,
   mergeConfig,
   parseDiff,
   scanDiff,
@@ -97,8 +98,16 @@ test('each recurring-lesson case blocks only for the unanswered lesson, and the 
 test('each spec-loop stall case fires only its own rule, an unanswered earlier gap blocks alone, and the clean twins fire nothing (#253)', () => {
   const fired = (id) => evaluate(cases.find((c) => c.id === `stall/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
   assert.deepEqual(fired('spec-earlier-gap-unanswered'), ['grill:block:earlier-gaps']);
-  for (const id of ['spec-earlier-gaps-closed', 'spec-new-gap']) assert.deepEqual(fired(id), [], id);
-  for (const id of ['spec-gap-repeated', 'spec-unchanged', 'spec-same-probe-failure', 'spec-ask-repeated']) assert.deepEqual(fired(id), ['stall:human:spec-stall'], id);
+  for (const id of ['spec-earlier-gaps-closed', 'spec-new-gap', 'spec-quoted-value', 'spec-plan-reordered']) assert.deepEqual(fired(id), [], id);
+  for (const id of ['spec-gap-repeated', 'spec-unchanged', 'spec-same-probe-failure', 'spec-ask-repeated', 'spec-reworded']) assert.deepEqual(fired(id), ['stall:human:spec-stall'], id);
+  // The signal does not name the rule (lesson L94), so each case's two specs go through afterGrill on their own.
+  const rules = (id) => {
+    const [one, two] = cases.find((c) => c.id === `stall/${id}`).fixture.specRuns;
+    const first = afterGrill({ specRound: 1, specSignatures: [] }, one.result, BENCH_CONFIG, null, one.probes ?? [], null, one.spec, []);
+    return afterGrill({ specRound: 2, specSignatures: [first.record] }, two.result, BENCH_CONFIG, null, two.probes ?? [], null, two.spec, []).stall?.rules ?? [];
+  };
+  assert.deepEqual(['spec-reworded', 'spec-unchanged', 'spec-same-probe-failure'].map(rules), [['reworded'], ['unchanged'], ['same-failure']]);
+  for (const id of ['spec-quoted-value', 'spec-plan-reordered']) assert.deepEqual(rules(id), [], id);
 });
 
 test('each pr-diagram case blocks once per problem in its description, through the pr probe only, and the clean twins fire nothing', () => {

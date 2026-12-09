@@ -243,6 +243,7 @@ export const DEFAULT_CONFIG = {
       'needsRegeneration',
       'benchPresent',
       'decideLoopStall',
+      'specSubstance',
       'reviewFindings',
       'repeatsValue',
       'promotionOf',
@@ -622,13 +623,14 @@ export function waivedNote(waived, grillFile, feedbackFile) {
  * ahead, an auto-answer lists in `waived` (only when non-empty) the protected-path reasons it did not hold for.
  * `probes` (missingBoundaryProbes' problems) turns a `clear` into a gap: the spec's Boundary probes do not pass.
  * `open` (earlierGapAnswers' open) is the earlier items still not closed: the record's `repeated`.
+ * The record's substance is specSubstance(spec).
  */
 export function afterGrill(job, result, cfg = DEFAULT_CONFIG, grill = null, probes = [], files = null, spec = null, open = []) {
   const probed = result === 'clear' && probes?.length > 0;
   if (result === 'clear' && !probed) return planReviewAhead(job, cfg) ? { stage: 'needs-human', waitingFor: 'plan' } : { stage: 'build' };
   const round = job.specRound || 1;
   const repeated = result !== 'clear' && Array.isArray(open) ? open.filter(filled) : [];
-  const record = { round, checked: specHash(spec), failure: probeHash(probes), repeated };
+  const record = { round, checked: specHash(spec), substance: specSubstance(spec), failure: probeHash(probes), repeated };
   // The stall brake comes before every other stop, so a round that repeats the last one is never auto-answered.
   const { stall, rules } = decideLoopStall(job.specSignatures, record);
   if (stall) return { stage: 'needs-human', waitingFor: 'answers', stall: { rules, reason: renderLoopStall('spec', record, job.specSignatures.at(-1), rules, [`grill-${round}.md`]) }, record };
@@ -648,6 +650,237 @@ function specHash(spec) {
   const lines = spec.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n').map((l) => l.trimEnd());
   while (lines.length && lines.at(-1) === '') lines.pop();
   return sha256(lines.join('\n')).slice(0, 16);
+}
+
+/**
+ * 16 hex of what a spec says, with what only rewords it removed: the case of plain words, sentence punctuation and
+ * paired emphasis at a word's edges, whitespace and line wrapping, list markers, a criterion's own id, the order of
+ * sections, and the order of criteria (each with its indented content), Boundary probe rows within a table and decision
+ * rows. Code spans, quoted strings, fences and every other word stay verbatim. null when the spec cannot be read (not a
+ * string, an unclosed fence, two headings that read alike, nothing in it). Job 246's spec, "The normalisation
+ * contract", is the rule; the version tag in the hash changes with it. Linear but for the sorts. Pure; never throws.
+ */
+export function specSubstance(spec) {
+  try {
+    if (typeof spec !== 'string') return null;
+    const text = spec.replace(/\r\n?/g, '\n');
+    if (specSections(text).problems.length) return null;
+    const sections = substanceSections(text);
+    if (!sections) return null;
+    const entries = sortedBy(sections, (s) => s.json).map((s) => [s.key, s.content]);
+    return sha256(JSON.stringify(['substance-v1', entries])).slice(0, 16);
+  } catch {
+    return null;
+  }
+}
+
+/** `list` sorted by the string `jsonOf` gives each item, compared with `<`. */
+function sortedBy(list, jsonOf) {
+  return list.map((item) => [jsonOf(item), item]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, item]) => item);
+}
+
+const ORDER_FREE_KEYS = ['acceptance criteria', 'boundary probes', 'decisions that are hard to reverse']
+  .map((title) => JSON.stringify(['##', title.split(' ').map((w) => ['w', w])]));
+const SUBSTANCE_ITEM = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]*)?/;
+const TABLE_ROW = /^[ \t]*\|/;
+const SUBSTANCE_SEPARATOR = /^[ \t]*\|[-|: \t]*$/;
+const TITLE_MARKUP = /^ {0,3}#{1,6}/;
+const indentOf = (line) => /^[ \t]*/.exec(line)[0].length;
+
+/**
+ * The spec's sections, each `{ key, json, content }`, read by rows L1 to L8 of the contract: content is the section's
+ * blocks in order, or its sorted groups in the three order-free sections. null when two section keys are equal.
+ */
+function substanceSections(text) {
+  const sections = [];
+  let section = null;
+  let parentTokens = [];
+  let open = null; // the paragraph or item block a plain line appends to
+  let fence = null;
+  let last = null; // the section's last block, which an indented line after blank lines may continue
+  let blank = false;
+  let before = ''; // what the line before was read as, for table separators and table groups
+  let beforeThat = '';
+  const add = (block) => {
+    if (!section) sections.push(section = { key: ['#0'], json: '["#0"]', blocks: [] });
+    section.blocks.push(block);
+    return (last = block);
+  };
+  for (const { line: raw, inFence, opens } of fenced(text)) {
+    const line = raw.trimEnd();
+    let kind = '';
+    const heading = inFence ? null : SPEC_HEADING.exec(line);
+    if (inFence) {
+      if (opens || !fence) fence = add({ type: 'fence', lines: [line], indent: indentOf(line) });
+      else fence.lines.push(line);
+      open = null;
+    } else if (heading) {
+      const tokens = substanceTokens(headingText(heading[2] ?? ''), false);
+      const key = heading[1] === '##' ? ['##', tokens] : ['###', parentTokens, tokens];
+      if (heading[1] === '##') parentTokens = tokens;
+      sections.push(section = { key, json: JSON.stringify(key), blocks: [] });
+      open = null;
+      last = null;
+    } else if (line === '') {
+      open = null;
+    } else if (SUBSTANCE_SEPARATOR.test(line) && line.includes('-') && before === 'row' && beforeThat !== 'row' && beforeThat !== 'separator') {
+      kind = 'separator';
+      open = null;
+    } else if (TABLE_ROW.test(line)) {
+      add({ type: 'row', lines: [line], indent: indentOf(line), afterRow: before === 'row' || before === 'separator' });
+      kind = 'row';
+      open = null;
+    } else if (RUN_HEADING.test(line)) {
+      add({ type: 'title', lines: [line], indent: indentOf(line) });
+      open = null;
+    } else if (section?.json === ORDER_FREE_KEYS[0] && CRITERION_ITEM.test(line)) {
+      open = add({ type: 'criterion', lines: [line], indent: 0 });
+    } else if (SUBSTANCE_ITEM.test(line)) {
+      open = add({ type: 'item', lines: [line], indent: indentOf(line) });
+    } else if (open) {
+      open.lines.push(line);
+    } else if (blank && INDENTED.test(line) && (last?.type === 'item' || last?.type === 'criterion')) {
+      last.lines.push(line);
+      open = last;
+    } else {
+      open = add({ type: 'paragraph', lines: [line], indent: indentOf(line) });
+    }
+    if (!inFence) fence = null;
+    blank = !inFence && line === '';
+    [beforeThat, before] = [before, kind];
+  }
+  if (new Set(sections.map((s) => s.json)).size < sections.length) return null;
+  return sections.map((s) => ({ key: s.key, json: s.json, content: ORDER_FREE_KEYS.includes(s.json) ? substanceGroups(s.blocks) : s.blocks.map(substanceBlock) }));
+}
+
+/**
+ * The groups of an order-free section, sorted: an indented block joins the last group, and a column-0 row directly after
+ * a row or separator of a table group joins it; anything else starts a group. A table keeps its first row first.
+ */
+function substanceGroups(blocks) {
+  const groups = [];
+  for (const block of blocks) {
+    const group = groups.at(-1);
+    if (group && (block.indent > 0 || (block.type === 'row' && group.table && block.afterRow))) group.blocks.push(block);
+    else groups.push({ table: block.type === 'row', blocks: [block] });
+  }
+  const json = (v) => JSON.stringify(v);
+  return sortedBy(groups.map(({ table, blocks: list }) => {
+    const read = list.map(substanceBlock);
+    return ['g', ...(table ? [read[0], ...sortedBy(read.slice(1), json)] : read)];
+  }), json);
+}
+
+/** A block as the hash reads it: `['f', ...lines]` for a fence, else `['t', ...tokens]` of its text without its markup. */
+function substanceBlock(block) {
+  if (block.type === 'fence') return ['f', ...block.lines];
+  const [first, ...rest] = block.lines;
+  return ['t', ...substanceTokens([withoutMarkup(block.type, first), ...rest].join('\n'), block.type === 'row')];
+}
+
+const DASHES = String.fromCharCode(0x2013, 0x2014);
+
+/** A block's first line without the markup its kind has: a list marker and checkbox, a criterion's id, a `#` run, a row's outer pipes. */
+function withoutMarkup(type, line) {
+  if (type === 'item') return line.replace(SUBSTANCE_ITEM, '');
+  if (type === 'title') return line.replace(TITLE_MARKUP, '');
+  if (type === 'row') {
+    const inner = line.trim().slice(1);
+    return inner.endsWith('|') && inner.at(-2) !== '\\' ? inner.slice(0, -1) : inner;
+  }
+  if (type !== 'criterion') return line;
+  // The id's own markup, by an index walk: its closing bold, one separator before a space, the bold after that, the gaps.
+  const rest = line.slice(CRITERION_ITEM.exec(line)[0].length);
+  const gap = (at) => { while (rest[at] === ' ' || rest[at] === '\t') at++; return at; };
+  const ends = (at) => at >= rest.length || rest[at] === ' ' || rest[at] === '\t';
+  let i = gap(rest.startsWith('**') ? 2 : 0);
+  if (i < rest.length && `:.-${DASHES}`.includes(rest[i]) && (ends(i + 1) || rest[i + 1] === '*')) {
+    i++;
+    if (rest.startsWith('**', i) && ends(i + 2)) i += 2;
+  }
+  return rest.slice(gap(i));
+}
+
+/** A code span's or quoted string's body: each line break and the indent after it read as one space. */
+const flatBody = (body) => body.replace(/\n[ \t]*/g, ' ');
+
+/** The tokens of a block's text: code spans, cell boundaries (`row` only), quoted strings, then words. */
+function substanceTokens(text, row) {
+  const tokens = [];
+  const plain = (from, to) => {
+    let start = from;
+    if (row) {
+      for (let i = from; i < to; i++) {
+        if (text[i] !== '|' || text[i - 1] === '\\') continue;
+        quotedTokens(text.slice(start, i), tokens);
+        tokens.push(['p']);
+        start = i + 1;
+      }
+    }
+    quotedTokens(text.slice(start, to), tokens);
+  };
+  let from = 0;
+  for (const span of spanRanges(text)) {
+    plain(from, span.at);
+    tokens.push(['c', flatBody(span.body)]);
+    from = span.end;
+  }
+  plain(from, text.length);
+  return tokens;
+}
+
+/** Straight double quotes paired left to right; an unpaired last one is ordinary text. */
+function quotedTokens(piece, tokens) {
+  const quotes = [];
+  for (let i = 0; i < piece.length; i++) if (piece[i] === '"') quotes.push(i);
+  let from = 0;
+  for (let k = 0; k + 1 < quotes.length; k += 2) {
+    wordTokens(piece.slice(from, quotes[k]), tokens);
+    tokens.push(['q', flatBody(piece.slice(quotes[k] + 1, quotes[k + 1]))]);
+    from = quotes[k + 1] + 1;
+  }
+  wordTokens(piece.slice(from), tokens);
+}
+
+const OPENERS = '([';
+const CLOSERS = '.,;:!?)]';
+const SENTENCE_ONLY = /^[.,;:!?]+$/;
+const PLAIN_WORD = /^[\p{L}'-]+$/u;
+
+function wordTokens(piece, tokens) {
+  for (const word of piece.split(/\s+/)) {
+    if (!word) continue;
+    const token = wordToken(word);
+    if (token) tokens.push(token);
+  }
+}
+
+/**
+ * One word: brackets and sentence punctuation trimmed from its edges, then paired emphasis, then the edges again. A
+ * plain word (letters, inner apostrophes and hyphens) is lower-cased; any other keeps its case. A word the passes empty
+ * is dropped only when it was sentence punctuation, so `[]` stays.
+ */
+function wordToken(word) {
+  let a = 0;
+  let b = word.length;
+  const edges = () => {
+    while (a < b && OPENERS.includes(word[a])) a++;
+    while (b > a && CLOSERS.includes(word[b - 1])) b--;
+  };
+  edges();
+  for (const mark of '*_') {
+    let head = 0;
+    while (a + head < b && word[a + head] === mark) head++;
+    let tail = 0;
+    while (b - tail > a && word[b - 1 - tail] === mark) tail++;
+    const k = Math.min(head, tail);
+    if (k > 0 && b - a > 2 * k) { a += k; b -= k; }
+  }
+  edges();
+  const rest = word.slice(a, b);
+  if (!rest) return SENTENCE_ONLY.test(word) ? null : ['w', word];
+  const plainWord = PLAIN_WORD.test(rest) && /^\p{L}/u.test(rest) && /\p{L}$/u.test(rest);
+  return ['w', plainWord ? rest.toLowerCase() : rest];
 }
 
 /** 16 hex of the sorted string messages of the plain-object probe problems; '' when there are none. */
@@ -2277,7 +2510,9 @@ export function renderStall(parts, file) {
 
 /*
  * The stall brake for the spec-check and review loops. A LoopRecord is one failed round, with no prose in it:
- * { round, checked (16-hex spec hash or reviewed commit; null = unknown), failure (16-hex probe hash; '' = none),
+ * { round, checked (16-hex spec hash or reviewed commit; null = unknown),
+ *   substance? (spec loop only: 16-hex specSubstance of the spec checked; null when it cannot be read; absent on review
+ *   records and on records written before #246), failure (16-hex probe hash; '' = none),
  *   repeated (code-made labels: the ids of earlier spec check items marked not closed in the `## Earlier gaps` table,
  *   or the review findings a reviewer marked `Repeats: yes`), failed? (review loop: reviewers) }.
  */
@@ -2286,7 +2521,9 @@ const filled = (v) => typeof v === 'string' && v !== '';
 /**
  * Does `current` repeat the last record in `previous`? `repeated`: an earlier spec check item is not closed, or a
  * reviewer marked a finding as not fixed;
- * `unchanged`: the same spec or commit was checked again; `same-failure`: the same exact probe failure.
+ * `unchanged`: the same spec or commit was checked again;
+ * `reworded`: a different spec with the same substance (specSubstance) and the same Boundary-probe result (failure), so
+ * only its wording changed; `same-failure`: the same exact probe failure.
  * No last record never stalls. Pure; never throws.
  */
 export function decideLoopStall(previous, current) {
@@ -2295,6 +2532,10 @@ export function decideLoopStall(previous, current) {
   const rules = [];
   if (Array.isArray(current.repeated) && current.repeated.some(filled)) rules.push('repeated');
   if (filled(current.checked) && current.checked === last.checked) rules.push('unchanged');
+  const reworded = filled(current.substance) && current.substance === last.substance
+    && filled(current.checked) && filled(last.checked) && current.checked !== last.checked
+    && typeof current.failure === 'string' && current.failure === last.failure;
+  if (reworded) rules.push('reworded');
   if (filled(current.failure) && current.failure === last.failure) rules.push('same-failure');
   return { stall: rules.length > 0, rules };
 }
@@ -2318,6 +2559,7 @@ export function renderLoopStall(loop, current, last, rules, files) {
   const clauses = {
     repeated: labels.length ? `${labelList(labels)} ${labels.length > 1 ? 'are' : 'is'} ${review ? 'marked as not fixed' : 'not closed'}` : '',
     unchanged: review ? `the reviewers saw the same commit (${commit}) as in round ${l}` : `spec.md did not change since round ${l}`,
+    reworded: review ? '' : `spec.md changed only in wording since round ${l}`,
     'same-failure': `the Boundary probes fail the same way as in round ${l}`,
   };
   const said = (Array.isArray(rules) ? rules : []).filter((r) => Object.hasOwn(clauses, r)).map((r) => clauses[r]).filter(Boolean);
@@ -2339,6 +2581,7 @@ export const SLOPPY_WORK_KINDS = Object.freeze({
   'spec-repeated': Object.freeze({ stage: 'spec', label: 'an earlier spec check item is still not closed' }),
   'spec-unchanged': Object.freeze({ stage: 'spec', label: 'spec.md unchanged after a failed spec check' }),
   'spec-same-failure': Object.freeze({ stage: 'spec', label: 'Boundary probes failed the same way again' }),
+  'spec-reworded': Object.freeze({ stage: 'spec', label: 'spec.md only reworded after a failed spec check' }),
   'spec-checks-refused': Object.freeze({ stage: 'spec', label: 'spec-done refused the Boundary probes or I/O trace' }),
   'rework-repeated': Object.freeze({ stage: 'build', label: 'review finding marked not fixed' }),
   'rework-unchanged': Object.freeze({ stage: 'build', label: 'review saw the same commit as the last failed round' }),
@@ -2394,7 +2637,7 @@ export function sloppyEntry(kind, opts) {
   return entry;
 }
 
-const SPEC_LOOP_KINDS = { repeated: 'spec-repeated', unchanged: 'spec-unchanged', 'same-failure': 'spec-same-failure' };
+const SPEC_LOOP_KINDS = { repeated: 'spec-repeated', unchanged: 'spec-unchanged', reworded: 'spec-reworded', 'same-failure': 'spec-same-failure' };
 const REVIEW_LOOP_KINDS = { repeated: 'rework-repeated', unchanged: 'rework-unchanged' };
 
 const DETECTOR_SOURCES = ['spec-loop', 'review-loop', 'gate', 'build-note', 'run-claims', 'citations', 'rework-scope'];

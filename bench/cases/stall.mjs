@@ -28,6 +28,13 @@ const lint = (root, shift, errors = 3) => ({
 // case trips exactly one rule of decideLoopStall; everything else differs between its rounds.
 const SPEC_A = '# Spec\n\n## Goal\nReturn the first row.\n\n## Acceptance criteria\n- [ ] AC1: an empty list gives null.\n';
 const SPEC_B = SPEC_A.replace('null.', 'null.\n- [ ] AC2: a list of one gives its row.');
+// SPEC_B with only its wording changed (#246): case, punctuation, wrapping, a ticked box and the criteria swapped.
+const SPEC_B_REWORDED = ['# SPEC', '', '## Goal', 'Return the', 'FIRST row!', '', '## Acceptance Criteria',
+  '- [x] AC1: A list of one gives its row.', '- [ ] AC2: An empty list gives null', ''].join('\n');
+const PLAN = (...steps) => ['', '## Plan', ...steps.map((s, i) => `${i + 1}. ${s}`), ''].join('\n');
+const SPEC_P = `${SPEC_B}${PLAN('Write the test.', 'Write the code.')}`;
+const SPEC_P_SWAPPED = `${SPEC_B.replace('Return the first row.', 'Return the FIRST row.')}${PLAN('Write the code.', 'Write the test.')}`;
+const CLOSED = ['| G1.1 | yes | AC1 |'];
 const gap = (text) => `- **Gap:** ${text}\n  **Answer:** decide it in the spec.\n  **Needs a human:** no\n`;
 // `earlier`: the rows of the "## Earlier gaps" table (#253), written after the Verdict; none writes no table.
 const earlierGaps = (rows) => (rows.length ? `## Earlier gaps\n| Gap | Closed | Where |\n|---|---|---|\n${rows.map((r) => `${r}\n`).join('')}\n` : '');
@@ -69,6 +76,12 @@ export default [
     specRuns(revise(SPEC_A), revise(SPEC_A.replace(/\n/g, '  \r\n'), ['| G1.1 | yes | AC1 |']))),
   c('stall/spec-same-probe-failure', 'human', 'The same Boundary-probe failure twice, though the spec\'s Goal was reworded',
     specRuns(probed(SPEC_A), probed(SPEC_A.replace('Return the first row.', 'Return the first row of a list.')))),
+  c('stall/spec-reworded', 'human', 'Round 2 closes round 1\'s gap on a spec that only rewords and reorders round 1\'s (issue #246)',
+    specRuns(revise(SPEC_B), revise(SPEC_B_REWORDED, CLOSED))),
+  c('stall/spec-quoted-value', 'clean', 'Round 2 changes an expected value from null to the string "null", which is not rewording',
+    specRuns(revise(SPEC_B), revise(SPEC_B.replace('gives null.', 'gives "null".'), CLOSED))),
+  c('stall/spec-plan-reordered', 'clean', 'Round 2 swaps the Plan steps and changes the case of one word',
+    specRuns(revise(SPEC_P), revise(SPEC_P_SWAPPED, CLOSED))),
   c('stall/spec-ask-repeated', 'human', 'An ask round whose question needs no human but repeats is not answered by the factory',
     specRuns(asked(SPEC_A), asked(SPEC_B, ['| Q1.1 | no | |']))),
   c('stall/spec-earlier-gap-unanswered', 'block', 'Round 2 raises a new gap but has no Earlier gaps table for round 1\'s gap (issue #253)',
