@@ -33,6 +33,7 @@ Everything is in `factory/factory.config.json`.
 | `tracker.commandPrefix` | `/factory` | What a ticket comment must start with to be read as an answer to the factory. |
 | `tracker.trusted` | owner, members, collaborators | Whose ticket comments the factory acts on. |
 | `memory.sampleCleanJobs` | `0.1` | Share of cleanly merged jobs that still get a retro. |
+| `memory.retroBatch` | `10` | Finished jobs waiting to be learned before the factory offers one retro over all of them; `/factory learn` offers it sooner. One retro covers at most the larger of this and 15 jobs, oldest first; the rest wait for the next. A value that is not a whole number of 1 or more reads as 10. |
 | `approval.auditRate` | `0.2` | Share of auto-mergeable jobs sent to a human anyway. |
 | `approval.escalateRisk` | `["high"]` | Risk levels that always need a human. |
 | `approval.escalatePaths` | see file | Paths that always need a human. |

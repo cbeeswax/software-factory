@@ -131,7 +131,8 @@
   "memory": {
     "maxLessonsInBrief": 40,
     "promoteAfter": 3,
-    "sampleCleanJobs": 0.1
+    "sampleCleanJobs": 0.1,
+    "retroBatch": 10
   },
   "tracker": {
     "commandPrefix": "/factory",
