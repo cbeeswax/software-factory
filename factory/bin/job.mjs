@@ -349,14 +349,13 @@ function nextHint(job) {
 
 /**
  * The earlier spec check items every rendered brief lists: grill-<r>.md of each round that still counts, read here
- * (null when it is not a readable file) and parsed by earlierGrillItems. Never throws.
+ * (null when it cannot be read: missing, a directory, no permission) and parsed by earlierGrillItems. Never throws.
  */
 function earlierFor(job) {
   const texts = {};
   for (const round of countedSpecRounds(job)) {
     try {
-      const file = join(jobDir(job.id), `grill-${round}.md`);
-      texts[round] = lstatSync(file).isFile() ? readFileSync(file, 'utf8') : null;
+      texts[round] = readFileSync(join(jobDir(job.id), `grill-${round}.md`), 'utf8');
     } catch {
       texts[round] = null;
     }

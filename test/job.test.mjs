@@ -11,6 +11,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   BRIEF_ROLES,
+  DEFAULT_CONFIG,
+  afterGrill,
   renderBriefs,
 } from '../factory/lib/core.mjs';
 import { readCommitted, staleProblems } from '../bench/bench.mjs';
@@ -3290,6 +3292,14 @@ test('charter: approve reads the changed files from the pinned head, whatever st
 
 // ---------------------------------------------------------------- the stall brake for the spec-check and review loops (#151)
 
+// Spec snapshots and the earlier spec check items in the round 2+ grill brief (#252).
+
+const EARLIER = '## Earlier spec check items';
+const G11 = '### G1.1 (grill-1.md, gap 1)';
+const snapshotPath = (r, id, round) => join(r.root, 'factory', 'jobs', id, `spec-${round}.md`);
+// The stall record's hash of a snapshot, as afterGrill makes it for the text it is given.
+const checkedOf = (text) => afterGrill({ specRound: 1, specSignatures: [] }, 'revise', DEFAULT_CONFIG, null, [], null, text).record.checked;
+
 // markedGrill with this Repeats: value on its one gap.
 const repeatGrill = (repeats, marker = 'no') => markedGrill('Use the default.', marker).replace('**Repeats:** no', `**Repeats:** ${repeats}`);
 const STALL_TAIL = ' Answer the questions in grill-2.md, approve to accept its recommended answers, or give feedback.';
@@ -3368,14 +3378,181 @@ test('loop brake: a spec check that marks a gap as raised before goes to a human
     assert.equal(s.blockedReason, `The spec check in round 2 found the same problems as round 1, so the spec is not converging: gap 1 is marked as raised before. See grill-2.md.${STALL_TAIL}`);
     assert.doesNotMatch(s.blockedReason, /same as before|C:|x\.js/, 'AC19: no marker note or path');
     assert.deepEqual(s.sloppyWork.map((e) => [e.kind, e.stage, e.round, e.detail]), [['spec-repeated', 'spec', 1, 'spec round 2']]);
+    // #252 AC13: one snapshot per round, each the text its record hashed; the brief lists round 1 only.
+    assert.equal(readFileSync(snapshotPath(r, id, 2), 'utf8').includes('Revision 2.'), true);
+    assert.equal(readFileSync(snapshotPath(r, id, 1), 'utf8').includes('Revision 2.'), false);
+    for (const record of s.specSignatures) assert.equal(checkedOf(readFileSync(snapshotPath(r, id, record.round), 'utf8')), record.checked, `round ${record.round}`);
+    assert.ok(jobText(r, id, 'brief-grill.md').includes(G11));
+    assert.equal(jobText(r, id, 'brief-grill.md').includes('### G2.1'), false, 'the stalled round\'s own items do not count yet');
     // AC12: a human accepting the answers starts the brake over, so round 3 marked yes does not stall.
     assert.equal(r.job('approve-human', id).code, 0);
     assert.deepEqual([r.state(id).stage, r.state(id).specRound, r.state(id).specSignatures], ['spec', 3, []]);
+    assert.equal(jobText(r, id, 'brief-grill.md').includes(EARLIER), false, 'a human acceptance forgets the earlier rounds');
     reviseSpec(r, id);
     assert.equal(r.job('spec-done', id).code, 0);
     r.jobFile(id, 'grill-3.md', repeatGrill('yes'));
     assert.match(r.job('grill', id, '--result', 'revise').out, /The factory accepted/);
     assert.deepEqual([r.state(id).stage, r.state(id).specSignatures.length], ['spec', 1], 'the factory\'s own answer keeps the record');
+    const third = jobText(r, id, 'brief-grill.md');
+    assert.ok(third.includes('### G3.1 (grill-3.md, gap 1)'), third);
+    assert.doesNotMatch(third, /^### .*\(grill-[12]\.md/m);
+    assert.equal(readFileSync(snapshotPath(r, id, 3), 'utf8').includes('Revision 3.'), true);
+  } finally { r.cleanup(); }
+});
+
+test('spec snapshot: grill keeps the spec it checked as spec-<n>.md, the text the stall brake hashes (#252, AC1)', () => {
+  for (const ending of ['\n', '']) {
+    const r = makeRepo();
+    try {
+      const id = toBuild(r, `Snapshot ${ending ? 'with' : 'without'} a final newline`, undefined, 'feature');
+      assert.equal(r.job('spec-done', id).code, 0);
+      assert.equal(existsSync(snapshotPath(r, id, 1)), false, 'spec-done writes no snapshot');
+      const spec = `${jobText(r, id, 'spec.md')}Edited after spec-done.${ending}`;
+      r.jobFile(id, 'spec.md', spec);
+      r.jobFile(id, 'grill-1.md', repeatGrill('no'));
+      assert.equal(r.job('grill', id, '--result', 'revise').code, 0);
+      const snapshot = readFileSync(snapshotPath(r, id, 1), 'utf8');
+      assert.equal(snapshot, ending ? spec : `${spec}\n`);
+      assert.equal(checkedOf(snapshot), r.state(id).specSignatures[0].checked);
+    } finally { r.cleanup(); }
+  }
+});
+
+test('spec snapshot: every accepted grill writes one, a refused one writes none (#252, AC2)', () => {
+  const r = makeRepo();
+  try {
+    const accepted = (title, run) => {
+      const id = toBuild(r, title, undefined, 'feature');
+      run(id);
+      assert.ok(existsSync(snapshotPath(r, id, r.state(id).specRound - (r.state(id).stage === 'spec' ? 1 : 0))), title);
+      return id;
+    };
+    const clear = accepted('Clear', (id) => assert.equal(specDone(r, id, 'clear').code, 0));
+    assert.deepEqual(r.state(clear).specSignatures, [], 'a clear round makes no record, and still has its snapshot');
+    accepted('Revise', (id) => specRound1(r, id));
+    accepted('Ask', (id) => assert.equal(specDone(r, id, 'ask').code, 0));
+    const stalled = accepted('Stall', (id) => { specRound1(r, id); assert.equal(specRound2(r, id, repeatGrill('yes')).code, 0); });
+    assert.deepEqual([r.state(stalled).stage, existsSync(snapshotPath(r, stalled, 2))], ['needs-human', true]);
+    const auto = toBuild(r, 'Auto-answered', undefined, 'feature');
+    specRound1(r, auto);
+    assert.match(specRound2(r, auto, repeatGrill('no')).out, /The factory accepted/);
+    assert.equal(existsSync(snapshotPath(r, auto, 2)), true, 'a round the factory answers itself');
+
+    const refused = toBuild(r, 'Refused', undefined, 'feature');
+    assert.equal(r.job('spec-done', refused).code, 0);
+    assert.equal(r.job('grill', refused, '--result', 'revise').code, 1, 'grill-1.md is missing');
+    r.jobFile(refused, 'grill-1.md', markedGrill().replace('  **Repeats:** no\n', ''));
+    assert.equal(r.job('grill', refused, '--result', 'revise').code, 1, 'a gap without Repeats:');
+    rmSync(join(r.root, 'factory', 'jobs', refused, 'grill-1.md'));
+    rmSync(join(r.root, 'factory', 'jobs', refused, 'spec.md'));
+    r.jobFile(refused, 'grill-1.md', repeatGrill('no'));
+    assert.equal(r.job('grill', refused, '--result', 'revise').code, 1, 'spec.md is missing');
+    assert.equal(existsSync(snapshotPath(r, refused, 1)), false);
+  } finally { r.cleanup(); }
+});
+
+test('spec snapshot: a snapshot that cannot be written fails grill and changes no job state (#252, AC3)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Unwritable snapshot', undefined, 'feature');
+    assert.equal(r.job('spec-done', id).code, 0);
+    r.jobFile(id, 'grill-1.md', repeatGrill('no'));
+    mkdirSync(snapshotPath(r, id, 1));
+    const before = readFileSync(join(r.root, 'factory', 'jobs', id, 'job.json'), 'utf8');
+    assert.notEqual(r.job('grill', id, '--result', 'revise').code, 0);
+    assert.equal(readFileSync(join(r.root, 'factory', 'jobs', id, 'job.json'), 'utf8'), before);
+    assert.deepEqual([r.state(id).stage, r.state(id).specSignatures, r.state(id).sloppyWork], ['grill', [], []]);
+    rmSync(snapshotPath(r, id, 1), { recursive: true });
+    assert.equal(r.job('grill', id, '--result', 'revise').code, 0);
+    assert.equal(statSync(snapshotPath(r, id, 1)).isFile(), true);
+  } finally { r.cleanup(); }
+});
+
+// Round 1 revised, then round 2 written; `between` runs on the job folder before round 2's spec-done.
+function toRound2Check(r, title, between = () => {}) {
+  const id = toBuild(r, title, undefined, 'feature');
+  specRound1(r, id);
+  between(join(r.root, 'factory', 'jobs', id));
+  reviseSpec(r, id);
+  assert.equal(r.job('spec-done', id).code, 0);
+  return id;
+}
+
+test('earlier items: the round-2 grill and full briefs list round 1\'s items, and brief prints the same (#252, AC12)', () => {
+  const r = makeRepo();
+  try {
+    const id = toRound2Check(r, 'Listed');
+    for (const name of ['brief-grill.md', 'brief.md']) {
+      const text = jobText(r, id, name);
+      assert.ok(text.includes(`${G11}\n`) && text.includes('\n- **Gap:** something.\n'), `${name}:\n${text}`);
+    }
+    for (const name of ['brief-spec.md', 'brief-builder.md']) assert.equal(jobText(r, id, name).includes(EARLIER), false, name);
+    assert.deepEqual(r.job('brief', id, '--role', 'grill'), { code: 0, out: `${jobText(r, id, 'brief-grill.md')}\n` });
+    assert.deepEqual(r.job('brief', id), { code: 0, out: `${jobText(r, id, 'brief.md')}\n` });
+  } finally { r.cleanup(); }
+});
+
+test('earlier items: a counted grill file that is gone or a directory is named as unreadable (#252, AC12)', () => {
+  const breaks = {
+    deleted: (dir) => rmSync(join(dir, 'grill-1.md')),
+    directory: (dir) => { rmSync(join(dir, 'grill-1.md')); mkdirSync(join(dir, 'grill-1.md')); },
+  };
+  for (const [what, damage] of Object.entries(breaks)) {
+    const r = makeRepo();
+    try {
+      const id = toRound2Check(r, `Unreadable (${what})`, damage);
+      assert.ok(jobText(r, id, 'brief-grill.md').includes('`grill-1.md` could not be read. Read it yourself.'), what);
+    } finally { r.cleanup(); }
+  }
+});
+
+test('earlier items: a human resume forgets the earlier rounds, human feedback while not waiting does not (#252, AC13)', () => {
+  const r = makeRepo();
+  try {
+    const resumed = toBuild(r, 'Resumed by feedback', undefined, 'feature');
+    specRound1(r, resumed);
+    assert.equal(specRound2(r, resumed, repeatGrill('yes')).code, 0);
+    assert.equal(r.state(resumed).stage, 'needs-human');
+    assert.equal(r.job('feedback', resumed, 'x').code, 0);
+    assert.equal(r.state(resumed).specRound, 3);
+    assert.equal(jobText(r, resumed, 'brief-grill.md').includes(EARLIER), false);
+
+    // The stall record still holds round 1 here; a rule keyed to feedback files would drop it.
+    const noted = toBuild(r, 'Feedback while not waiting', undefined, 'feature');
+    specRound1(r, noted);
+    assert.equal(r.job('feedback', noted, 'note').code, 0);
+    assert.ok(jobText(r, noted, 'feedback-1.md').startsWith('# Human feedback 1'));
+    assert.deepEqual([r.state(noted).stage, r.state(noted).specSignatures.length], ['spec', 1]);
+    reviseSpec(r, noted);
+    assert.equal(r.job('spec-done', noted).code, 0);
+    assert.ok(jobText(r, noted, 'brief-grill.md').includes(G11));
+  } finally { r.cleanup(); }
+});
+
+test('earlier items: after a refused and rewritten grill file, the brief quotes the accepted text (#252, AC14)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Rewritten', undefined, 'feature');
+    assert.equal(r.job('spec-done', id).code, 0);
+    r.jobFile(id, 'grill-1.md', markedGrill().replace('  **Repeats:** no\n', ''));
+    assert.equal(r.job('grill', id, '--result', 'revise').code, 1);
+    r.jobFile(id, 'grill-1.md', repeatGrill('no').replace('something.', 'the rewritten gap.'));
+    assert.equal(r.job('grill', id, '--result', 'revise').code, 0);
+    reviseSpec(r, id);
+    assert.equal(r.job('spec-done', id).code, 0);
+    const brief = jobText(r, id, 'brief-grill.md');
+    assert.equal(brief.split('- **Gap:** the rewritten gap.').length, 2, brief);
+    assert.ok(brief.includes(`${G11}\n\n\`\`\`\n- **Gap:** the rewritten gap.\n`), brief);
+    assert.equal(brief.includes('something.'), false);
+  } finally { r.cleanup(); }
+});
+
+test('earlier items: a job in flight without its snapshot still gets its brief (#252, AC15)', () => {
+  const r = makeRepo();
+  try {
+    const id = toRound2Check(r, 'In flight', (dir) => rmSync(join(dir, 'spec-1.md')));
+    assert.ok(jobText(r, id, 'brief-grill.md').includes(G11));
+    assert.equal(existsSync(snapshotPath(r, id, 1)), false);
   } finally { r.cleanup(); }
 });
 
