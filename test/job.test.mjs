@@ -4429,3 +4429,86 @@ test('citations: verdict judges a reviewer\'s first accepted review in a round a
     assert.deepEqual([sloppyWork.byKind, sloppyWork.byStage.review.occurrences], [{ 'review-refused': 1, 'review-citation-contradicted': 1 }, 2]);
   } finally { r.cleanup(); }
 });
+
+// ---------------------------------------------------------------- a rework that touched no cited file (#245)
+
+const SCOPE_REVIEW = (where) => ['# Review, round 1: FAIL', '', '## Findings', '### [major] The first line is wrong', `- **Where:** ${where}`,
+  '- **Repeats:** no', '', '## What I checked', 'The diff.', ''].join(String.fromCharCode(10));
+const UNTOUCHED = ['rework-untouched', 'build', 2, 'code'];
+
+// Round 1 commits a.txt and passes its gate; code fails citing `where`, qa passes, and the job is back in build for round 2.
+function failedCiting(r, title, where) {
+  const id = toBuild(r, title);
+  specDone(r, id);
+  r.commit(id, 'a.txt', 'v1\n');
+  assert.match(r.job('gate', id).out, /Gate PASSED/);
+  assert.deepEqual(sloppyOf(r, id), [], 'round 1 is a first review');
+  r.jobFile(id, 'review-1-code.md', SCOPE_REVIEW(where));
+  assert.equal(r.job('verdict', id, 'code', 'fail').code, 0);
+  r.jobFile(id, 'review-1-qa.md', review('pass', 'ok'));
+  assert.match(r.job('verdict', id, 'qa', 'pass').out, /Review failed \(code\)/);
+  assert.deepEqual(sloppyOf(r, id), [], 'the round 1 reviews record nothing');
+  return id;
+}
+
+test('rework scope: a rework that touches no cited file is counted once at its gate (#245 AC9)', () => {
+  const r = makeRepo();
+  try {
+    const id = failedCiting(r, 'Rework scope', '`./a.txt:1`');
+    r.commit(id, 'b.txt', 'b\n');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.deepEqual(sloppyOf(r, id), [UNTOUCHED]);
+    const { sloppyWork } = JSON.parse(r.job('stats').out);
+    assert.deepEqual([sloppyWork.byKind, sloppyWork.byStage.build.occurrences], [{ 'rework-untouched': 1 }, 1]);
+    assert.doesNotMatch(jobText(r, id, 'gate-2.md'), /untouched|rework-scope/i);
+    assert.deepEqual(Object.keys(r.state(id).verdicts['1'].code).sort(), ['at', 'commit', 'repeated', 'summary', 'verdict']);
+
+    editJob(r, id, (s) => { s.stage = 'build'; });
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.deepEqual(sloppyOf(r, id), [UNTOUCHED], 'at most one per round');
+  } finally { r.cleanup(); }
+});
+
+test('rework scope: a base merge never counts as touching a cited file (#245 AC10)', () => {
+  const r = makeRepo();
+  try {
+    const NL = String.fromCharCode(10);
+    const id = failedCiting(r, 'Rework scope, base moved', '`./README.md:1`');
+    onMain(r, 'README.md', '# demo' + NL + 'more' + NL);
+    r.commit(id, 'b.txt', 'b\n');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    const s = r.state(id);
+    assert.ok(s.lastGate.merged, 'the gate merged the moved base');
+    assert.deepEqual(sloppyOf(r, id), [UNTOUCHED]);
+    const failed = s.verdicts['1'].code.commit;
+    assert.deepEqual(r.g('diff', '--name-only', failed, s.lastGate.head).trim().split(NL), ['README.md', 'b.txt'],
+      'a two-dot diff would count the base change as touching the cited file');
+  } finally { r.cleanup(); }
+});
+
+test('rework scope: a renamed cited file counts as touched (#245 AC11)', () => {
+  const r = makeRepo();
+  try {
+    const NL = String.fromCharCode(10);
+    const id = failedCiting(r, 'Rework scope, rename', '`./a.txt:1`');
+    rmSync(join(r.state(id).worktree, 'a.txt'));
+    r.commit(id, 'c.txt', 'v1' + NL, 'rename a.txt to c.txt');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.deepEqual(sloppyOf(r, id), []);
+    const s = r.state(id);
+    const range = s.verdicts['1'].code.commit + '..' + s.lastGate.head;
+    assert.deepEqual(r.g('log', '-M', '--first-parent', '--no-merges', '--name-only', '--format=', range).trim().split(NL), ['c.txt'],
+      'a rename-detecting log would lose the cited a.txt');
+  } finally { r.cleanup(); }
+});
+
+test('rework scope: a missing review file records nothing (#245 AC12)', () => {
+  const r = makeRepo();
+  try {
+    const id = failedCiting(r, 'Rework scope, no review file', '`./a.txt:1`');
+    r.commit(id, 'b.txt', 'b\n');
+    rmSync(join(r.root, 'factory', 'jobs', id, 'review-1-code.md'));
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.deepEqual(sloppyOf(r, id), []);
+  } finally { r.cleanup(); }
+});

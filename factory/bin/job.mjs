@@ -56,6 +56,7 @@ import {
   decideReplacement,
   decideReroute,
   decideReviewRanges,
+  decideReworkScope,
   decideSpecScope,
   detectedSloppy,
   earlierGapAnswers,
@@ -1224,6 +1225,35 @@ function rangeFacts(last, gated) {
 }
 
 /**
+ * The facts decideReworkScope reads for round job.round: the last round's verdicts, the gated commit, and, when that
+ * round failed at a readable commit, the failed reviewers' review files, the tree at the failed commit, the paths the
+ * branch's own first-parent, non-merge commits changed since then (both rename sides) and their ancestry. Never throws.
+ */
+function reworkScopeFacts(job) {
+  const previous = job.verdicts?.[job.round - 1];
+  const head = job.lastGate?.head ?? null;
+  const failed = previous && typeof previous === 'object' ? Object.keys(previous).filter((name) => previous[name]?.verdict === 'fail') : [];
+  const commit = failed.length ? previous[failed[0]].commit : null;
+  if (typeof commit !== 'string' || !SHA.test(commit) || typeof head !== 'string' || !SHA.test(head)) return { previous, head };
+  const read = (name) => { try { return readFileSync(join(jobDir(job.id), `review-${job.round - 1}-${name}.md`), 'utf8'); } catch { return null; } };
+  const paths = (args) => { const r = gitRaw(args); return r.ok ? r.out.split('\0').filter(Boolean) : null; };
+  return {
+    previous,
+    head,
+    texts: Object.fromEntries(failed.map((name) => [name, read(name)])),
+    files: paths(['ls-tree', '-r', '-z', '--full-tree', '--name-only', commit]),
+    changed: paths(['log', '--no-color', '--no-show-signature', '--first-parent', '--no-merges', '--no-renames', '--name-only', '-z', '--format=', `${commit}..${head}`]),
+    ancestor: isAncestor(commit, head),
+  };
+}
+
+/** Records rework-untouched for this round when the rework touched no file a failed finding cited, at most once a round. */
+function recordReworkScope(job) {
+  const once = Array.isArray(job.sloppyWork) && job.sloppyWork.some((e) => e?.kind === 'rework-untouched' && e.round === job.round);
+  if (!once) recordSloppy(job, detectedSloppy('rework-scope', decideReworkScope(reworkScopeFacts(job))));
+}
+
+/**
  * Adds the surfaces and reviewers the diff touches but intake missed (decideReroute, add-only), records them in
  * job.reroutes, and says what was added under "## Re-route" in the gate file. Returns what was added.
  */
@@ -1313,6 +1343,7 @@ commands.gate = ({ _ }) => {
   if (pass) {
     const added = applyReroute(job, file, files);
     recordPanel(job, file, target);
+    recordReworkScope(job);
     job.verdicts[job.round] = {};
     job.gateSignatures = [];
     transition(job, 'review');
