@@ -106,9 +106,8 @@ export function listJobIds() {
   return readdirSync(JOBS_DIR, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
 }
 
-/** Accepts a full job id, or an issue number. */
-export function loadJob(ref) {
-  const jobs = listJobs();
+/** Accepts a full job id, or an issue number. Looks in `jobs` when the caller has already read the list. */
+export function loadJob(ref, jobs = listJobs()) {
   const key = String(ref || '').replace(/^#/, '');
   const job = jobs.find((j) => j.id === key) || jobs.find((j) => String(j.issue) === key) || jobs.find((j) => j.id.startsWith(`${key}-`));
   if (!job) throw new Error(`No job matches "${ref}". Run: node factory/bin/job.mjs list`);

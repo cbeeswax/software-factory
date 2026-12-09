@@ -74,6 +74,7 @@ import {
   decideReviewRanges,
   decideReworkScope,
   decideSpecScope,
+  defersLessonTickets,
   detectedSloppy,
   diffCeiling,
   documentCitations,
@@ -100,6 +101,7 @@ import {
   learnOnFinish,
   lessonsToFile,
   lessonsToPromote,
+  lessonsToRefresh,
   lintMermaid,
   localSplitStatus,
   markSeen,
@@ -142,6 +144,7 @@ import {
   resolveHeadline,
   resolveImportList,
   restatedSettledItems,
+  retroBatch,
   retroReason,
   reviewFindings,
   reviewRange,
@@ -4839,6 +4842,7 @@ const REQUIRED_ANCHORS = [
   'reviewFindings',
   'repeatsValue',
   'promotionOf',
+  'retroBatch',
   'waitingLessonsFor',
   'missingLessonRows',
   'grillItemId',
@@ -8494,6 +8498,140 @@ test('retroReason: names the mistakes and the sloppy work by kind, stage and cou
   assert.equal(text, 'it handed on 1 piece(s) of sloppy work along the way: no-evidence (build) x1');
   for (const leak of ['AC9', '2026', 'round']) assert.ok(!text.includes(leak), leak);
 });
+
+// Fixtures for retroBatch's boundary probes (#268 spec), scoped so P and D do not clash with other fixtures.
+{
+  const P = (id) => ({ id, learn: 'pending' });
+  const D = (id) => ({ id, learn: 'done' });
+  const cfgOf = (size) => ({ ...DEFAULT_CONFIG, memory: { ...DEFAULT_CONFIG.memory, retroBatch: size } });
+  const names = (count) => Array.from({ length: count }, (_, i) => `j${i + 1}`);
+  const batchOf = (ids, pending, size, cap, due) => ({ ids, pending, size, cap, due });
+
+  test('retroBatch: memory.retroBatch defaults to 10 in core and in the shipped config (#268 AC1)', () => {
+    assert.deepEqual(DEFAULT_CONFIG.memory, { maxLessonsInBrief: 12, promoteAfter: 3, sampleCleanJobs: 0.1, retroBatch: 10 });
+    const shipped = readFileSync(new URL('../factory/factory.config.json', import.meta.url), 'utf8');
+    assert.deepEqual(Object.keys(JSON.parse(shipped).memory).slice(-2), ['sampleCleanJobs', 'retroBatch']);
+    assert.equal(JSON.parse(shipped).memory.retroBatch, 10);
+  });
+
+  test('retroBatch: every boundary probe row holds (#268 AC2)', () => {
+    const rows = [
+      [() => retroBatch(undefined, cfgOf(1), true), batchOf([], 0, 1, 15, false)],
+      [() => retroBatch(null, cfgOf(1)), batchOf([], 0, 1, 15, false)],
+      [() => retroBatch([[P('a'), P('b')], [P('c')]], cfgOf(1), true), batchOf([], 0, 1, 15, false)],
+      [() => retroBatch({ a: P('a') }, cfgOf(1), true), batchOf([], 0, 1, 15, false)],
+      [() => retroBatch('a', cfgOf(1), true), batchOf([], 0, 1, 15, false)],
+      [() => retroBatch([D('a'), D('b')], cfgOf(1), true), batchOf([], 0, 1, 15, false)],
+      [() => retroBatch([P('a'), P('a'), P('b')], cfgOf(10), true), batchOf(['a', 'b'], 2, 10, 15, true)],
+      [() => retroBatch([null, 'a', [P('b')], P('c')], cfgOf(1)), batchOf(['c'], 1, 1, 15, true)],
+      [() => retroBatch([{ learn: 'pending' }, { id: '', learn: 'pending' }, { id: 7, learn: 'pending' }], cfgOf(1), true), batchOf([], 0, 1, 15, false)],
+      [() => retroBatch([null], null, null), batchOf([], 0, 10, 15, false)],
+      [() => retroBatch([{ id: 'a', get learn() { throw new Error('x'); } }, P('b')], cfgOf(1)), batchOf([], 0, 1, 15, false)],
+      [() => retroBatch([P('12-fix-login'), P('L3-batch-job-3')], cfgOf(2)), batchOf(['12-fix-login', 'L3-batch-job-3'], 2, 2, 15, true)],
+      [() => retroBatch([P('constructor'), P('__proto__')], cfgOf(2)), batchOf(['constructor', '__proto__'], 2, 2, 15, true)],
+      [() => retroBatch([{ id: 'a', learn: 'Pending' }, { id: 'b', learn: ' pending' }, { id: 'c', learn: 'none' }, { id: 'd' }], cfgOf(1), true), batchOf([], 0, 1, 15, false)],
+      [() => retroBatch([{ id: 'a', learn: 'pending', mistakes: [] }], cfgOf(1)), batchOf(['a'], 1, 1, 15, true)],
+      [() => retroBatch([], cfgOf(1), true), batchOf([], 0, 1, 15, false)],
+      [() => retroBatch(names(1000).map(P), cfgOf(10)), batchOf(names(15), 1000, 10, 15, true)],
+      [() => retroBatch(names(9).map(P), cfgOf(0)), batchOf(names(9), 9, 10, 15, false)],
+      [() => retroBatch(names(9).map(P), cfgOf('1')), batchOf(names(9), 9, 10, 15, false)],
+      [() => retroBatch(names(9).map(P), cfgOf(2.5)), batchOf(names(9), 9, 10, 15, false)],
+      [() => retroBatch(names(9).map(P), cfgOf(-1)), batchOf(names(9), 9, 10, 15, false)],
+      [() => retroBatch(names(9).map(P), { memory: null }), batchOf(names(9), 9, 10, 15, false)],
+      [() => retroBatch(names(9).map(P), { retroBatch: 1 }), batchOf(names(9), 9, 10, 15, false)],
+      [() => retroBatch([P('a')], cfgOf(1)), batchOf(['a'], 1, 1, 15, true)],
+      [() => retroBatch(names(25).map(P), cfgOf(20)), batchOf(names(20), 25, 20, 20, true)],
+      [() => retroBatch(names(3).map(P), cfgOf(MAX)), batchOf(names(3), 3, MAX, MAX, false)],
+      [() => retroBatch(names(3).map(P), cfgOf(MAX), true), batchOf(names(3), 3, MAX, MAX, true)],
+      [() => retroBatch(names(9).map(P), cfgOf(2 ** 53)), batchOf(names(9), 9, 10, 15, false)],
+      [() => retroBatch(names(9).map(P), { ...DEFAULT_CONFIG, memory: { promoteAfter: 3 } }), batchOf(names(9), 9, 10, 15, false)],
+      [() => retroBatch(names(9).map(P), JSON.parse('{"memory":{"retroBatch":1,"retroBatch":10}}')), batchOf(names(9), 9, 10, 15, false)],
+      [() => retroBatch(names(9).map(P), { memory: { retrobatch: 1 } }), batchOf(names(9), 9, 10, 15, false)],
+      [() => retroBatch(names(3).map(P), cfgOf(10)), batchOf(names(3), 3, 10, 15, false)],
+      [() => retroBatch(names(3).map(P), cfgOf(10), false, true), batchOf(names(3), 3, 10, 15, false)],
+      [() => retroBatch(names(3).map(P), cfgOf(10), 'true'), batchOf(names(3), 3, 10, 15, false)],
+      [() => retroBatch(names(3).map(P), cfgOf(10), 1), batchOf(names(3), 3, 10, 15, false)],
+      [() => retroBatch(names(3).map(P), cfgOf(10), true), batchOf(names(3), 3, 10, 15, true)],
+      [() => retroBatch([P('a'), D('b')], cfgOf(10), true), batchOf(['a'], 1, 10, 15, true)],
+      [() => retroBatch(names(16).map(P), cfgOf(1), true), batchOf(names(15), 16, 1, 15, true)],
+      [() => retroBatch(names(10).map(P), cfgOf(10)), batchOf(names(10), 10, 10, 15, true)],
+      [() => retroBatch([...names(9).map(P), D('x')], cfgOf(10)), batchOf(names(9), 9, 10, 15, false)],
+      [() => retroBatch(names(15).map(P), cfgOf(10)), batchOf(names(15), 15, 10, 15, true)],
+      [() => retroBatch(names(16).map(P), cfgOf(10)), batchOf(names(15), 16, 10, 15, true)],
+      [() => retroBatch(names(16).map(P), cfgOf(15)), batchOf(names(15), 16, 15, 15, true)],
+      [() => retroBatch(names(17).map(P), cfgOf(16)), batchOf(names(16), 17, 16, 16, true)],
+      [() => retroBatch([{ id: 'b', learn: 'pending', createdAt: '2026-02-01' }, { id: 'a', learn: 'pending', createdAt: '2026-01-01' }], cfgOf(2)), batchOf(['b', 'a'], 2, 2, 15, true)],
+      [() => retroBatch([D('a'), P('a')], cfgOf(1)), batchOf(['a'], 1, 1, 15, true)],
+      [() => retroBatch(new Array(3), cfgOf(1), true), batchOf([], 0, 1, 15, false)],
+      [() => retroBatch(names(2).map(P), { memory: { retroBatch: 2n } }), batchOf(['j1', 'j2'], 2, 10, 15, false)],
+      [() => retroBatch(names(9).map(P), cfgOf(true)), batchOf(names(9), 9, 10, 15, false)],
+      [() => retroBatch(names(3).map(P), Object.assign(Object.create(null), { memory: { retroBatch: 3 } })), batchOf(names(3), 3, 3, 15, true)],
+      [() => retroBatch(names(9).map(P), cfgOf(10), true), batchOf(names(9), 9, 10, 15, true)],
+    ];
+    for (const [run, want] of rows) assert.deepEqual(run(), want, run.toString());
+    assert.deepEqual(retroBatch(), batchOf([], 0, 10, 15, false));
+    assert.deepEqual(retroBatch(names(3).map(P), { get memory() { throw new Error('x'); } }, true), batchOf(names(3), 3, 10, 15, true));
+    assert.deepEqual(retroBatch({ get length() { throw new Error('x'); } }, cfgOf(1), true), batchOf([], 0, 1, 15, false));
+    assert.match(retroBatch.toString(), /^function retroBatch\(jobs, cfg = DEFAULT_CONFIG, force = false\) \{/);
+  });
+
+  test('retroBatch: a sampled clean job counts toward the batch (#268 AC3)', () => {
+    const jobs = [...names(9).map((id) => ({ ...P(id), mistakes: [{ stage: 'gate' }] })), { id: 'clean', learn: 'pending', mistakes: [] }];
+    // Counting only jobs with mistakes or sloppy work would give 9 pending and due: false.
+    assert.deepEqual(retroBatch(jobs, cfgOf(10)), batchOf([...names(9), 'clean'], 10, 10, 15, true));
+  });
+
+  test('retroBatch: the batch is capped at the larger of the size and 15 (#268 AC24)', () => {
+    // With no cap, ids would hold all 16.
+    assert.deepEqual(retroBatch(names(16).map(P), cfgOf(10)), batchOf(names(15), 16, 10, 15, true));
+    // A fixed cap of 15 would give 15 ids.
+    assert.deepEqual(retroBatch(names(25).map(P), cfgOf(20)), batchOf(names(20), 25, 20, 20, true));
+    // A forced batch at size 1 is capped the same way; with no cap it would hold 16.
+    const forced = retroBatch(names(16).map(P), cfgOf(1), true);
+    assert.deepEqual([forced.ids, forced.cap], [names(15), 15]);
+  });
+
+  test('defersLessonTickets: only a plain object whose learn is exactly pending (#268 AC4)', () => {
+    assert.equal(defersLessonTickets({ learn: 'pending' }), true);
+    assert.equal(defersLessonTickets(Object.assign(Object.create(null), { learn: 'pending' })), true);
+    for (const job of [{ learn: 'done' }, { learn: 'none' }, { learn: 'Pending' }, {}, null, undefined, [null], [{ learn: 'pending' }], 'pending']) {
+      assert.equal(defersLessonTickets(job), false, JSON.stringify(job));
+    }
+    assert.equal(defersLessonTickets({ get learn() { throw new Error('x'); } }), false);
+    assert.equal(defersLessonTickets(), false);
+  });
+
+  test('lessonsToRefresh: waiting, filed lessons sighted in the given jobs (#268 AC5)', () => {
+    const filed = (issue) => ({ ...WAITING_RECORD, issue, filedAt: PROMO_NOW });
+    const L1 = promoLesson({ id: 'L1', promotion: filed(7), jobs: ['a'] });
+    const L2 = promoLesson({ id: 'L2', promotion: WAITING_RECORD, jobs: ['a'] });
+    const L3 = promoLesson({ id: 'L3', promotion: { ...LANDED_RECORD, issue: 8, filedAt: PROMO_NOW }, jobs: ['a'] });
+    const L4 = promoLesson({ id: 'L4', promotion: filed(9), jobs: ['b'] });
+    const L5 = promoLesson({ id: 'L5', promotion: filed(10) });
+    delete L5.jobs;
+    const L6 = promoLesson({ id: 'L6', promotion: filed(11), jobs: ['c', 'a'] });
+    const lessons = [L1, L2, L3, L4, L5, L6];
+    const ids = (jobIds) => lessonsToRefresh(lessons, jobIds, cfg).map((l) => l.id);
+    // L1 had no draft change in the batch: the old rule (edit a ticket only after a draft change) would edit nothing.
+    assert.deepEqual(ids(['a']), ['L1', 'L6']);
+    assert.deepEqual(ids(['a', 'b']), ['L1', 'L4', 'L6']);
+    assert.deepEqual(ids([]), []);
+    for (const [l, j] of [[null, ['a']], [lessons, null], ['x', ['a']], [lessons, 'a'], [[null], ['a']], [null, null]]) {
+      assert.deepEqual(lessonsToRefresh(l, j), [], JSON.stringify([l, j]));
+    }
+    assert.deepEqual(lessonsToRefresh([L1], [null, 7, 'a']).map((l) => l.id), ['L1']);
+    assert.deepEqual(lessonsToRefresh([L1, { ...L6, jobs: 'a' }], ['a']).map((l) => l.id), ['L1']);
+    assert.match(lessonsToRefresh.toString(), /^function lessonsToRefresh\(lessons, jobIds, cfg = DEFAULT_CONFIG\) \{/);
+  });
+
+  test('retroBatch: is a rule anchor, right after promotionOf (#268 AC6)', () => {
+    const { anchors } = DEFAULT_CONFIG.probes;
+    assert.equal(anchors.filter((a) => a === 'retroBatch').length, 1);
+    assert.equal(anchors[anchors.indexOf('promotionOf') + 1], 'retroBatch');
+    assert.equal(anchors[anchors.indexOf('retroBatch') + 1], 'waitingLessonsFor');
+    assert.equal(REQUIRED_ANCHORS[REQUIRED_ANCHORS.indexOf('promotionOf') + 1], 'retroBatch');
+  });
+}
 
 // sloppyTrend, cut out of the dashboard page and run on its own: it may use no name from outside itself.
 const DASHBOARD = () => readFileSync(new URL('../factory/dashboard/index.html', import.meta.url), 'utf8');

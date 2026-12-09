@@ -92,7 +92,7 @@ Purple: where work comes from. Blue: an agent does the work. Grey: code decides,
 
    Before any merge, the factory's or a human's, the base check runs: if the base branch moved since the gate, the factory merges it into the job's branch and runs the whole gate again. A clean, green result merges without another review, unless the re-run skipped one of main's checks that the approved gate ran, which goes to a human; a conflict or a failed check goes back to the builder.
 9. **Merge.** Once the base check passes, the pull request is merged, the worktree is removed, and the issue is closed with the full history in its comments. If the host's required checks are still running, the factory waits for them (up to `hostWaitMinutes`, default 30) and merges once they pass; a failed check, or checks still running after that, goes to a person.
-10. **Learn.** If anything went wrong on the way, a retro agent works out the cause and records a lesson. See [How it learns](learning.md).
+10. **Learn.** If anything went wrong on the way, the job waits to be learned from. Once `memory.retroBatch` jobs are waiting (10 by default), a retro agent works out the causes across them and records lessons. See [How it learns](learning.md).
 
 `/factory collect` turns production errors and inbox notes into new issues, which closes the loop.
 
@@ -132,6 +132,7 @@ The `factory:running` label is also what keeps two factories, on two machines, f
 | `/factory design` | Grills you about a change to the factory itself, in the vocabulary of the `software-factory` skill, and updates `factory/DESIGN.md`. |
 | `/factory skills` | Checks that the agent skills are installed, and installs any that are missing. |
 | `/factory lessons` | Shows what the factory has learned. |
+| `/factory learn` | Runs the retro now over the finished jobs waiting to be learned (oldest first, at most the larger of `memory.retroBatch` and 15), without waiting for `memory.retroBatch` of them. |
 | `/factory retro` | Reviews the factory as a whole and proposes changes to it, including checks for lessons that keep recurring. |
 | `/factory dashboard` | Opens the live board at http://127.0.0.1:4317. |
 

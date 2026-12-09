@@ -107,7 +107,7 @@ export const DEFAULT_CONFIG = {
       skills: { builder: ['prototype', 'research'] },
     },
   },
-  memory: { maxLessonsInBrief: 12, promoteAfter: 3, sampleCleanJobs: 0.1 },
+  memory: { maxLessonsInBrief: 12, promoteAfter: 3, sampleCleanJobs: 0.1, retroBatch: 10 },
   // The ticket tracker is the human interface: a trusted person can answer a waiting job in a ticket comment.
   tracker: { commandPrefix: '/factory', trusted: ['OWNER', 'MEMBER', 'COLLABORATOR'] },
   approval: {
@@ -247,6 +247,7 @@ export const DEFAULT_CONFIG = {
       'reviewFindings',
       'repeatsValue',
       'promotionOf',
+      'retroBatch',
       'waitingLessonsFor',
       'missingLessonRows',
       'grillItemId',
@@ -3357,6 +3358,73 @@ export function lessonsToPromote(lessons, cfg = DEFAULT_CONFIG) {
 /** Waiting lessons that have no tracker ticket yet. In lesson order. */
 export function lessonsToFile(lessons, cfg = DEFAULT_CONFIG) {
   return lessonsToPromote(lessons, cfg).filter((l) => promotionOf(l, cfg).issue === null);
+}
+
+/**
+ * Waiting lessons with a ticket that were sighted in one of `jobIds`: `learned` re-writes their tickets once, because
+ * lesson commands for a job still waiting to be learned edit none. In lesson order. Never throws.
+ */
+export function lessonsToRefresh(lessons, jobIds, cfg = DEFAULT_CONFIG) {
+  try {
+    if (!Array.isArray(lessons) || !Array.isArray(jobIds)) return [];
+    const covered = new Set(jobIds.filter((id) => typeof id === 'string'));
+    return lessons.filter((l) => {
+      const p = promotionOf(l, cfg);
+      return p?.state === 'waiting' && p.issue !== null && Array.isArray(l.jobs) && l.jobs.some((j) => covered.has(j));
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** Is `job` still waiting to be learned? Then lesson commands naming it leave tickets to its `learned`. Never throws. */
+export function defersLessonTickets(job) {
+  try {
+    return isPlain(job) && job.learn === 'pending';
+  } catch {
+    return false;
+  }
+}
+
+/** The most jobs one retro reads, unless memory.retroBatch is larger. Not a config key. */
+const RETRO_BATCH_CAP = 15;
+
+/** Finished jobs that wait before a retro is offered: memory.retroBatch when it is a whole number of 1 or more, else 10. */
+const retroBatchSize = (cfg) => {
+  try {
+    const n = isPlain(cfg) && isPlain(cfg.memory) ? cfg.memory.retroBatch : undefined;
+    return Number.isSafeInteger(n) && n >= 1 ? n : 10;
+  } catch {
+    return 10;
+  }
+};
+
+/** Ids of the jobs waiting to be learned, in the order given, each once. Empty when reading the jobs throws. */
+const pendingJobIds = (jobs) => {
+  try {
+    if (!Array.isArray(jobs)) return [];
+    const ids = new Set();
+    for (let i = 0; i < jobs.length; i++) {
+      const job = jobs[i];
+      if (isPlain(job) && job.learn === 'pending' && filled(job.id)) ids.add(job.id);
+    }
+    return [...ids];
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Whether the retro over finished jobs is offered now, and over which: due once `memory.retroBatch` jobs wait to be
+ * learned, or at once when `force` is true and any wait. The batch is the first `cap` of them in the order given
+ * (oldest first, as listJobs sorts), `cap` being the larger of the size and 15; the rest wait for the next batch.
+ * Never throws.
+ */
+export function retroBatch(jobs, cfg = DEFAULT_CONFIG, force = false) {
+  const size = retroBatchSize(cfg);
+  const cap = Math.max(size, RETRO_BATCH_CAP);
+  const pending = pendingJobIds(jobs);
+  return { ids: pending.slice(0, cap), pending: pending.length, size, cap, due: pending.length >= 1 && (force === true || pending.length >= size) };
 }
 
 /**
