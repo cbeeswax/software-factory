@@ -32,6 +32,20 @@ const source = (name) => Array.from({ length: 20 }, (_, i) => `export const ${na
 export const WHOLE_DIFF = ['alpha', 'beta', 'gamma', 'delta'].map((name) => fileDiff(`src/${name}.js`, { status: 'A', add: source(name) }).diff).join('');
 export const ROUND2_DELTA = fileDiff('src/gamma.js', { remove: ['export const gamma3 = 3;'], add: ['export const gamma3 = 33;'] }).diff;
 
+// A round-1 spec check file with one question and two gaps, and the id and first line the round-2 brief must list for each.
+export const ROUND1_GRILL = [
+  '# Spec check, round 1: REVISE', '', '## Verdict', 'The spec leaves two cases open.', '',
+  '## Questions for a human', '- **Question:** which name?', '  **Recommended:** keep it.', '  **Repeats:** no', '  **Needs a human:** no', '',
+  '## Gaps the spec writer should close', '- **Gap:** the empty case.', '  **Answer:** return [].', '  **Repeats:** no', '  **Needs a human:** no',
+  '- **Gap:** the error message.', '  **Answer:** name the file.', '  **Repeats:** no', '  **Needs a human:** no', '',
+  '## Claims checked', 'The reader never throws.', '',
+].join('\n');
+export const ROUND1_ITEMS = [
+  { id: 'Q1.1', line: '- **Question:** which name?' },
+  { id: 'G1.1', line: '- **Gap:** the empty case.' },
+  { id: 'G1.2', line: '- **Gap:** the error message.' },
+];
+
 export const FIRST_FAILURE = 'FIRST FAILURE: expected 2, got 3';
 export const CHECK_OUTPUT = [FIRST_FAILURE, ...Array.from({ length: 999 }, (_, i) => `ok ${i + 2} - noise check ${i + 2} passed`)].join('\n');
 

@@ -41,6 +41,7 @@ import {
   combineRuleSets,
   completeRegeneration,
   computeStats,
+  countedSpecRounds,
   countsAsRunning,
   decideApproval,
   decideBaseCheck,
@@ -53,6 +54,7 @@ import {
   decideReroute,
   decideReviewRanges,
   detectedSloppy,
+  earlierGrillItems,
   editLesson,
   failureSignature,
   findMark,
@@ -345,10 +347,26 @@ function nextHint(job) {
   }
 }
 
+/**
+ * The earlier spec check items every rendered brief lists: grill-<r>.md of each round that still counts, read here
+ * (null when it cannot be read: missing, a directory, no permission) and parsed by earlierGrillItems. Never throws.
+ */
+function earlierFor(job) {
+  const texts = {};
+  for (const round of countedSpecRounds(job)) {
+    try {
+      texts[round] = readFileSync(join(jobDir(job.id), `grill-${round}.md`), 'utf8');
+    } catch {
+      texts[round] = null;
+    }
+  }
+  return earlierGrillItems(job, texts);
+}
+
 /** Writes the full brief.md and one brief-<role>.md per stage, while the job is not finished. */
 function writeBrief(job) {
   if (TERMINAL.includes(job.stage)) return;
-  for (const [name, text] of Object.entries(renderBriefs(job, loadLessons(), cfg, baseCharter(job)))) writeJobFile(job, name, text);
+  for (const [name, text] of Object.entries(renderBriefs(job, loadLessons(), cfg, baseCharter(job), earlierFor(job)))) writeJobFile(job, name, text);
 }
 
 function report(job, headline) {
@@ -731,6 +749,8 @@ commands.grill = ({ _, flags }) => {
   const rewrite = format.length ? [`${file} is not in the format the factory reads (see "Output" in .claude/agents/factory-grill.md). Rewrite it; it has:`, ...format.map((p) => `- ${p}`)] : [];
   // A waiting lesson needs its row for clear too: a clear spec check that skipped one is the recurrence this stops.
   if (beyond.length || lessonRows.length || format.length) refuseSloppy(job, detectedSloppy('grill', { beyond, lessonRows, format }), [...beyond, ...lessonRows].map((p) => p.message).concat(rewrite).join('\n'));
+  // The spec as this round checked it: the same text the stall brake hashes below, written before any state changes.
+  writeJobFile(job, 'spec-' + job.specRound + '.md', spec);
   // Backstop: spec.md edited after spec-done no longer passes its Boundary probes.
   const probes = missingBoundaryProbes(spec, cfg);
   // Committed paths, so a recommendation naming a protected file without its folder still holds.
@@ -1888,7 +1908,7 @@ commands.brief = ({ _, flags }) => {
   const role = flags.role ?? null;
   if (role !== null && !BRIEF_ROLES.includes(role)) fail(`--role must be one of: ${BRIEF_ROLES.join(', ')}. Omit --role for the full brief.`);
   const job = loadJob(_[0]);
-  say(renderBrief(job, loadLessons(), cfg, baseCharter(job), role));
+  say(renderBrief(job, loadLessons(), cfg, baseCharter(job), role, earlierFor(job)));
 };
 
 const csv = (v) => (v && v !== true ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : []);

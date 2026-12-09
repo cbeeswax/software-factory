@@ -21,6 +21,7 @@ import {
   decideReplacement,
   decideReroute,
   decideReviewRanges,
+  earlierGrillItems,
   failureSignature,
   grillFormatProblems,
   isFlag,
@@ -169,9 +170,13 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
   return { signals, unsupported: [...UNSUPPORTED] };
 }
 
-/** The brief an agent in `role` reads: its own role brief, or the full brief for the approver, which judges the whole job. */
-export function briefFor(job, lessons, role, cfg = BENCH_CONFIG) {
-  return renderBrief({ ...job, plan: planJob(job, cfg) }, lessons, cfg, [], BRIEF_ROLES.includes(role) ? role : null);
+/**
+ * The brief an agent in `role` reads: its own role brief, or the full brief for the approver, which judges the whole job.
+ * grillTexts: the earlier rounds' grill-<r>.md texts by round, read as job.mjs reads them for the brief; null lists none.
+ */
+export function briefFor(job, lessons, role, cfg = BENCH_CONFIG, grillTexts = null) {
+  const earlier = grillTexts === null ? null : earlierGrillItems(job, grillTexts);
+  return renderBrief({ ...job, plan: planJob(job, cfg) }, lessons, cfg, [], BRIEF_ROLES.includes(role) ? role : null, earlier);
 }
 
 /** What a round-2 reviewer is told to read: the delta when it reviewed round 1 on a linear history, else the whole diff. */
