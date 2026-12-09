@@ -87,6 +87,7 @@ import {
   missingIoTrace,
   missingLessonRows,
   missingProbesBeyond,
+  missingSelfCheck,
   needsRegeneration,
   nextLocalId,
   parseDependencies,
@@ -793,10 +794,12 @@ commands['spec-done'] = ({ _ }) => {
   const failed = [
     { title: 'Boundary probes', lesson: 'L10', ...missingBoundaryProbes(spec, cfg) },
     { title: 'I/O trace', lesson: 'L14', ...missingIoTrace(spec, cfg) },
+    { title: 'Self-check', lesson: 'L39', scope: 'every spec with acceptance criteria', ...missingSelfCheck(spec) },
   ].filter((c) => c.problems.length);
   if (failed.length) {
     const file = writeProbes(job, failed);
-    const checks = failed.map((c) => `the ${c.title} check (lesson ${c.lesson})`).join(' and ');
+    const named = failed.map((c) => `the ${c.title} check (lesson ${c.lesson})`);
+    const checks = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0];
     const detail = failed.map((c) => c.lesson).join(', ');
     refuseSloppy(job, [{ kind: 'spec-checks-refused', detail }], `spec.md does not pass ${checks}. Fix these, listed in ${file}:\n${failed.flatMap((c) => c.problems).map((p) => `- ${p.message}`).join('\n')}`);
   }
@@ -807,12 +810,14 @@ commands['spec-done'] = ({ _ }) => {
   specAccepted(job, 'Spec written.');
 };
 
-/** probes-<specRound>.md: one block per check that stops the spec (Boundary probes, I/O trace). Returns the file name. */
+/** probes-<specRound>.md: one block per check that stops the spec (Boundary probes, I/O trace, Self-check). Returns the file name. */
 function writeProbes(job, checks) {
   const round = job.specRound || 1;
   const file = `probes-${round}.md`;
   // Only the Boundary probes check fails with no anchor fired: a spec that has the section is always checked.
-  const block = ({ title, anchors, problems }) => `# ${title}, spec round ${round}: FAIL\n\nAnchors that fired: ${anchors.join(', ') || 'none (the spec has a Boundary probes section, so it is checked)'}.\n\n## Problems\n\n${problems.map((p) => `- ${p.message}`).join('\n')}\n\nThe format is under "${title}" in \`.claude/agents/factory-spec.md\`.\n`;
+  // A check without anchors (Self-check) says which specs it applies to instead.
+  const fired = ({ anchors, scope }) => (anchors ? `Anchors that fired: ${anchors.join(', ') || 'none (the spec has a Boundary probes section, so it is checked)'}.` : `Applies to: ${scope}.`);
+  const block = ({ title, problems, ...check }) => `# ${title}, spec round ${round}: FAIL\n\n${fired(check)}\n\n## Problems\n\n${problems.map((p) => `- ${p.message}`).join('\n')}\n\nThe format is under "${title}" in \`.claude/agents/factory-spec.md\`.\n`;
   writeJobFile(job, file, checks.map(block).join('\n'));
   return file;
 }
