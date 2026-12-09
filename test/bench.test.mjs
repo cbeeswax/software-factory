@@ -158,6 +158,9 @@ test('scoreCase applies the scoring rules', () => {
   // So does the citations detector (#244 AC20).
   assert.equal(scoreCase({ expect: 'count' }, said('citations', 'count')), 'detected');
   assert.equal(scoreCase({ expect: 'clean' }, said('citations', 'count')), 'false-positive');
+  // And the rework-scope detector (#245 AC13).
+  assert.equal(scoreCase({ expect: 'count' }, said('rework-scope', 'count')), 'detected');
+  assert.equal(scoreCase({ expect: 'clean' }, said('rework-scope', 'count')), 'false-positive');
 });
 
 test('run-claims: each planted run-claim case gives its one count signal, and no other case gives any (#243 AC22, AC24)', () => {
@@ -189,6 +192,18 @@ test('citations: each planted citation case gives its one count signal, and no o
   ]);
   for (const c of cases.filter((x) => x.class === 'citation' && x.expect === 'clean')) assert.deepEqual(said(c), [], c.id);
   for (const c of cases.filter((x) => x.class !== 'citation')) assert.ok(!said(c).some((s) => s.startsWith('citations:')), c.id);
+});
+
+test('rework scope: each planted rework-scope case gives its one count signal, and no other case gives any (#245 AC13)', () => {
+  const said = (c) => evaluate(c.fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  const ours = cases.filter((c) => c.class === 'rework-scope');
+  assert.deepEqual(ours.map((c) => [c.id, c.expect]), [
+    ['rework-scope/clean-cited-file-changed', 'clean'], ['rework-scope/clean-cited-file-renamed', 'clean'], ['rework-scope/clean-no-path', 'clean'],
+    ['rework-scope/clean-path-nowhere', 'clean'], ['rework-scope/job-files-only', 'count'], ['rework-scope/new-test-only', 'count'],
+    ['rework-scope/other-file', 'count'],
+  ]);
+  for (const c of ours) assert.deepEqual(said(c), c.expect === 'count' ? ['rework-scope:count:rework-untouched'] : [], c.id);
+  for (const c of cases.filter((x) => x.class !== 'rework-scope')) assert.ok(!said(c).some((s) => s.startsWith('rework-scope:')), c.id);
 });
 
 test('cost measures show what agents read today', () => {

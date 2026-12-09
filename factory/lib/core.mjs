@@ -258,6 +258,7 @@ export const DEFAULT_CONFIG = {
       'specSectionDiff',
       'touchedSections',
       'fullReadAbove',
+      'decideReworkScope',
       'documentCitations',
       'citationBlobPaths',
       'contradictedCitations',
@@ -2602,6 +2603,7 @@ export const SLOPPY_WORK_KINDS = Object.freeze({
   'review-run-claim-unbacked': Object.freeze({ stage: 'review', label: 'review claims a run the gate record does not show' }),
   'citation-contradicted': Object.freeze({ stage: 'build', label: 'build note cites a change or test the commit does not have' }),
   'review-citation-contradicted': Object.freeze({ stage: 'review', label: 'review cites a file or line the gated commit does not have' }),
+  'rework-untouched': Object.freeze({ stage: 'build', label: 'rework touched no file the failed findings cited' }),
 });
 
 // The kinds checkBuildNote's problems may record (detectedSloppy's 'build-note' source): the seven it raises that the
@@ -2638,7 +2640,7 @@ export function sloppyEntry(kind, opts) {
 const SPEC_LOOP_KINDS = { repeated: 'spec-repeated', unchanged: 'spec-unchanged', reworded: 'spec-reworded', 'same-failure': 'spec-same-failure' };
 const REVIEW_LOOP_KINDS = { repeated: 'rework-repeated', unchanged: 'rework-unchanged' };
 
-const DETECTOR_SOURCES = ['spec-loop', 'review-loop', 'gate', 'build-note', 'run-claims', 'citations'];
+const DETECTOR_SOURCES = ['spec-loop', 'review-loop', 'gate', 'build-note', 'run-claims', 'citations', 'rework-scope'];
 const REFUSAL_SOURCES = ['spec-done', 'grill', 'verdict'];
 const SPEC_DONE_KINDS = { 'spec-missing': 'spec-missing', 'no-criteria': 'spec-no-criteria' };
 // grill's four checks of a spec check file, as the facts key that holds its problems and the name its detail uses.
@@ -2698,6 +2700,13 @@ const citationSloppy = (facts) => fileSloppy(facts, facts.contradicted,
   (c, review) => (review ? REVIEW_CITATION_RULES : NOTE_CITATION_RULES).includes(c.rule), 'citation',
   ['citation-contradicted', 'review-citation-contradicted']);
 
+/** The one rework-untouched entry when decideReworkScope's rule is 'untouched', its detail the failed reviewers when they fit, or []. */
+function reworkScopeSloppy(facts) {
+  if (facts.rule !== 'untouched') return [];
+  const detail = Array.isArray(facts.failed) ? facts.failed.filter((f) => typeof f === 'string').join(', ') : '';
+  return [SLOPPY_DETAIL.test(detail) ? { kind: 'rework-untouched', detail } : { kind: 'rework-untouched' }];
+}
+
 /**
  * The sloppy work a detector saw, as [{ kind, detail? }] in input order, duplicates kept. `source` is 'spec-loop' or
  * 'review-loop' (facts.rules from decideLoopStall), 'gate' (facts.rule from decideGateFailure) or 'build-note'
@@ -2708,6 +2717,7 @@ const citationSloppy = (facts) => fileSloppy(facts, facts.contradicted,
  * gives at most one item, run-claim-unbacked or review-run-claim-unbacked, whose detail counts the claims and lists their lines.
  * 'citations' (facts.document 'build-note' or 'review', facts.contradicted from contradictedCitations, facts.reviewer for a review)
  * gives at most one item, citation-contradicted or review-citation-contradicted, whose detail counts the contradicted citations and lists their lines.
+ * 'rework-scope' (facts from decideReworkScope) gives at most one item, rework-untouched, when facts.rule is 'untouched', whose detail lists facts.failed.
  * A rule that is not sloppy work is left out. Every detail passes SLOPPY_DETAIL. Never throws.
  */
 export function detectedSloppy(source, facts) {
@@ -2717,6 +2727,7 @@ export function detectedSloppy(source, facts) {
     if (source === 'run-claims') return runClaimSloppy(facts);
     if (source === 'citations') return citationSloppy(facts);
     if (source === 'gate') return facts.rule === 'stall' ? [{ kind: 'gate-stall' }] : [];
+    if (source === 'rework-scope') return reworkScopeSloppy(facts);
     const list = source === 'build-note' ? facts.problems : facts.rules;
     if (!Array.isArray(list)) return [];
     const withDetail = (kind, detail) => (detail === undefined ? { kind } : { kind, detail });
@@ -4525,6 +4536,55 @@ export function documentCitations(arg) {
 // A cited path as written, then without a leading a/ or b/ diff prefix.
 const pathCandidates = (path) => (path.startsWith('a/') || path.startsWith('b/') ? [path, path.slice(2)] : [path]);
 const stringSet = (value) => (Array.isArray(value) ? new Set(value.filter((s) => typeof s === 'string')) : null);
+
+/**
+ * Did the rework since the last failed review touch any file that review's failed findings cited? `input` is
+ * { previous (job.verdicts[R - 1]), head (the gated commit), texts ({ <reviewer>: review file text }), files (the tree
+ * at the failed commit), changed (the paths the branch's own first-parent, non-merge commits changed since then, both
+ * rename sides), ancestor (whether the failed commit is an ancestor of head) }. Returns { rule, failed, cited, byReviewer }:
+ * rule is 'first-review', 'none-failed', 'unreadable', 'unchanged', 'not-ancestor', 'touched', 'no-citations' or
+ * 'untouched' (the only sloppy one); failed the reviewers whose verdict was 'fail', in verdict order; cited the distinct
+ * cited paths kept (those the tree or `changed` holds); byReviewer each failed reviewer's own mark. Pure; never throws.
+ */
+export function decideReworkScope(input) {
+  const quiet = (rule, failed = []) => ({ rule, failed, cited: 0, byReviewer: {} });
+  try {
+    if (!isPlain(input) || !isPlain(input.previous)) return quiet('first-review');
+    const { previous, head, files, changed, ancestor } = input;
+    const failed = Object.keys(previous).filter((name) => isPlain(previous[name]) && previous[name].verdict === 'fail');
+    if (!failed.length) return quiet('none-failed');
+    const commit = previous[failed[0]].commit;
+    const readable = typeof commit === 'string' && SHA.test(commit) && failed.every((name) => previous[name].commit === commit)
+      && typeof head === 'string' && SHA.test(head) && Array.isArray(files) && Array.isArray(changed) && typeof ancestor === 'boolean';
+    if (!readable) return quiet('unreadable', failed);
+    if (commit === head) return quiet('unchanged', failed);
+    if (!ancestor) return quiet('not-ancestor', failed);
+    const tree = stringSet(files);
+    const touched = stringSet(changed);
+    const texts = isPlain(input.texts) ? input.texts : {};
+    const kept = new Set();
+    const mark = (name) => {
+      const text = Object.hasOwn(texts, name) ? texts[name] : undefined;
+      if (typeof text !== 'string') return 'unreadable';
+      const own = [];
+      for (const c of documentCitations({ document: 'review', text })) {
+        const path = pathCandidates(c.path).find((p) => tree.has(p) || touched.has(p));
+        if (path !== undefined) own.push(path);
+      }
+      for (const path of own) kept.add(path);
+      if (own.some((p) => touched.has(p))) return 'touched';
+      return own.length ? 'untouched' : 'no-citations';
+    };
+    const marks = failed.map((name) => [name, mark(name)]);
+    const all = marks.map(([, m]) => m);
+    const rule = all.includes('touched') ? 'touched'
+      : all.includes('unreadable') ? 'unreadable'
+        : all.every((m) => m === 'no-citations') ? 'no-citations' : 'untouched';
+    return { rule, failed, cited: kept.size, byReviewer: Object.fromEntries(marks) };
+  } catch {
+    return quiet('unreadable');
+  }
+}
 
 /** A text's line count: 0 when empty, else its LF count plus one, less one when it ends in LF. */
 function lineCount(text) {

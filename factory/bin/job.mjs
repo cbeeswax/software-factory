@@ -56,6 +56,7 @@ import {
   decideReplacement,
   decideReroute,
   decideReviewRanges,
+  decideReworkScope,
   decideSpecScope,
   detectedSloppy,
   earlierGapAnswers,
@@ -213,11 +214,16 @@ function recordMistake(job, stage, kind, detail) {
   job.mistakes.push({ stage, kind, detail: String(detail || '').slice(0, 500), round: job.round, at: new Date().toISOString() });
 }
 
-/** Sloppy work a code check caught (detectedSloppy's items), kept for the per-stage rate in stats. Never posted; no save. */
-function recordSloppy(job, found) {
+/**
+ * Sloppy work a code check caught (detectedSloppy's items), kept for the per-stage rate in stats. Never posted; no save.
+ * With `oncePerRound`, an item whose kind already has an entry for job.round is dropped.
+ */
+function recordSloppy(job, found, { oncePerRound = false } = {}) {
   const at = new Date().toISOString();
-  const entries = found.map(({ kind, detail }) => sloppyEntry(kind, { round: job.round, at, detail }));
-  job.sloppyWork = [...(Array.isArray(job.sloppyWork) ? job.sloppyWork : []), ...entries];
+  const earlier = Array.isArray(job.sloppyWork) ? job.sloppyWork : [];
+  const seen = (kind) => oncePerRound && earlier.some((e) => e?.kind === kind && e.round === job.round);
+  const entries = found.filter(({ kind }) => !seen(kind)).map(({ kind, detail }) => sloppyEntry(kind, { round: job.round, at, detail }));
+  job.sloppyWork = [...earlier, ...entries];
 }
 
 /**
@@ -1224,6 +1230,29 @@ function rangeFacts(last, gated) {
 }
 
 /**
+ * The facts decideReworkScope reads for round job.round: the last round's verdicts, the gated commit, and, when that
+ * round failed at a readable commit, the failed reviewers' review files, the tree at the failed commit, the paths the
+ * branch's own first-parent, non-merge commits changed since then (both rename sides) and their ancestry. Never throws.
+ */
+function reworkScopeFacts(job) {
+  const previous = job.verdicts?.[job.round - 1];
+  const head = job.lastGate?.head ?? null;
+  const failed = previous && typeof previous === 'object' ? Object.keys(previous).filter((name) => previous[name]?.verdict === 'fail') : [];
+  const commit = failed.length ? previous[failed[0]].commit : null;
+  if (typeof commit !== 'string' || !SHA.test(commit) || typeof head !== 'string' || !SHA.test(head)) return { previous, head };
+  const read = (name) => { try { return readFileSync(join(jobDir(job.id), `review-${job.round - 1}-${name}.md`), 'utf8'); } catch { return null; } };
+  const paths = (args) => { const r = gitRaw(args); return r.ok ? r.out.split('\0').filter(Boolean) : null; };
+  return {
+    previous,
+    head,
+    texts: Object.fromEntries(failed.map((name) => [name, read(name)])),
+    files: paths(['ls-tree', '-r', '-z', '--full-tree', '--name-only', commit]),
+    changed: paths(['log', '--no-color', '--no-show-signature', '--first-parent', '--no-merges', '--no-renames', '--name-only', '-z', '--format=', `${commit}..${head}`]),
+    ancestor: isAncestor(commit, head),
+  };
+}
+
+/**
  * Adds the surfaces and reviewers the diff touches but intake missed (decideReroute, add-only), records them in
  * job.reroutes, and says what was added under "## Re-route" in the gate file. Returns what was added.
  */
@@ -1313,6 +1342,7 @@ commands.gate = ({ _ }) => {
   if (pass) {
     const added = applyReroute(job, file, files);
     recordPanel(job, file, target);
+    recordSloppy(job, detectedSloppy('rework-scope', decideReworkScope(reworkScopeFacts(job))), { oncePerRound: true });
     job.verdicts[job.round] = {};
     job.gateSignatures = [];
     transition(job, 'review');
