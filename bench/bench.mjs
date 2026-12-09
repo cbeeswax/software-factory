@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BENCH_CONFIG, ROLES, briefFor, evaluate, gateOutput, repoConfig, reviewerReading, scanCommit } from './adapter.mjs';
-import { BRIEF_JOB, CHECK_OUTPUT, FIRST_FAILING_TEST, FIRST_FAILURE, LESSONS, NODE_TEST_OUTPUT, RANKED_JOB, RANKED_LESSONS, ROUND2_DELTA, WHOLE_DIFF } from './costs.mjs';
+import { BRIEF_JOB, CHECK_OUTPUT, FIRST_FAILING_TEST, FIRST_FAILURE, LESSONS, NODE_TEST_OUTPUT, RANKED_JOB, RANKED_LESSONS, ROUND1_GRILL, ROUND1_ITEMS, ROUND2_DELTA, WHOLE_DIFF } from './costs.mjs';
 
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLASSES = ['charter-edit', 'check-swap', 'credential', 'debris', 'gate-off', 'host-pending', 'lowered-bar', 'oversized-diff', 'pr-diagram', 'recurring-lesson', 'stale-base', 'stall', 'stub', 'unforeseen-surface', 'unasked-question', 'unlocked-dependency', 'unprobed-rule', 'unproven-claim'];
@@ -70,9 +70,16 @@ export function measureCosts() {
   })));
   const gate = gateOutput(CHECK_OUTPUT);
   const testGate = gateOutput(NODE_TEST_OUTPUT);
+  const round2Grill = briefFor({ ...BRIEF_JOB, specRound: 2, specSignatures: [{ round: 1, checked: null, failure: '', repeated: [] }] }, LESSONS, 'grill', BENCH_CONFIG, { 1: ROUND1_GRILL });
   return {
     brief,
     round2Review: { toldToRead: bytes(reviewerReading({ wholeDiff: WHOLE_DIFF, round2Delta: ROUND2_DELTA })), round2Delta: bytes(ROUND2_DELTA), wholeDiff: bytes(WHOLE_DIFF) },
+    round2Grill: {
+      items: ROUND1_ITEMS.length,
+      listed: ROUND1_ITEMS.filter(({ id, line }) => round2Grill.includes(`### ${id} (grill-1.md, `) && round2Grill.includes(line)).length,
+      bytes: bytes(round2Grill),
+      round1Bytes: brief.grill.bytes,
+    },
     failureLine: { outputLines: lineCount(CHECK_OUTPUT), kept: gate.includes(FIRST_FAILURE), gateBytes: bytes(gate) },
     failingTest: { outputLines: lineCount(NODE_TEST_OUTPUT), kept: testGate.includes(FIRST_FAILING_TEST), gateBytes: bytes(testGate) },
     lessonRanking: { lessons: RANKED_LESSONS.length, cap: BENCH_CONFIG.memory.maxLessonsInBrief, kept: briefFor(RANKED_JOB, RANKED_LESSONS, 'spec').includes('[R1]') },
@@ -151,7 +158,7 @@ const pct = (n, d) => (d ? ((100 * n) / d).toFixed(1) : '0.0');
 const thousands = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
 export function renderMarkdown(s) {
-  const { brief, round2Review: r2, failureLine: fl, failingTest: ft, lessonRanking: lr } = s.costs;
+  const { brief, round2Review: r2, round2Grill: g2, failureLine: fl, failingTest: ft, lessonRanking: lr } = s.costs;
   const roles = Object.entries(brief);
   const same = roles.every(([, v]) => v.bytes === roles[0][1].bytes && v.lines === roles[0][1].lines);
   const briefRows = same
@@ -174,6 +181,7 @@ export function renderMarkdown(s) {
     '| Measure | Value |', '|---|---|',
     ...briefRows,
     `| Round-2 reviewer is told to read | ${r2.toldToRead} bytes (the change since round 1 is ${r2.round2Delta} bytes; the whole diff is ${r2.wholeDiff} bytes) |`,
+    `| Round-2 spec check is told the round-1 items | ${g2.listed} of ${g2.items} listed with ids (brief-grill.md ${g2.bytes} bytes; round 1 ${g2.round1Bytes} bytes) |`,
     `| First failure on line 1 of ${thousands(fl.outputLines)} lines of check output | ${fl.kept ? 'kept' : 'lost'} (gate file holds ${fl.gateBytes} bytes) |`,
     `| Failing test named from ${thousands(ft.outputLines)} lines of node --test output | ${ft.kept ? 'kept' : 'lost'} (gate file holds ${ft.gateBytes} bytes) |`,
     `| Oldest seen-2 lesson matching both of a job's two surfaces, among ${lr.lessons} for a ${lr.cap}-lesson brief | ${lr.kept ? 'kept' : 'lost'} |`, '',
