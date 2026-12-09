@@ -10628,6 +10628,7 @@ test('specSubstance is an anchor, directly after decideLoopStall (#246 AC16)', (
   test('restatedSettledItems: which earlier items are candidates (#247 AC4)', () => {
     assert.deepEqual(hits({ settled: ACCEPTED }), [Q11, G11]);
     assert.deepEqual(hits({ settled: [...ANSWERED, ...ACCEPTED] }), [Q11, G11]);
+    assert.deepEqual(hits({ settled: [...ACCEPTED, ...ANSWERED] }), [Q11, G11], 'a later answered record does not undo an accepted one');
     assert.deepEqual(hits({ settled: ACCEPTED, text: GRILL_2_GAP_NO }), [Q11, G11]);
     assert.deepEqual(hits({}), [Q11], 'an answered round does not settle its gaps');
     assert.deepEqual(hits({ settled: [...ANSWERED, ...ANSWERED] }), [Q11]);

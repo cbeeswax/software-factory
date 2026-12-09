@@ -4591,6 +4591,10 @@ test('a question a human answered and the spec check raises again is counted as 
     assert.deepEqual(sloppyOf(r, id), [['grill-reasked', 'grill', 1, 'Q2.1 restates Q1.1']]);
     const { sloppyWork } = JSON.parse(r.job('stats').out);
     assert.deepEqual([sloppyWork.byKind, sloppyWork.byStage.grill], [{ 'grill-reasked': 1 }, { occurrences: 1, visits: 2, rate: 0.5 }]);
+    const clear = rsAsked(r, 'Answered question, clear');
+    assert.equal(r.job('feedback', clear, 'Return null.').code, 0);
+    assert.equal(rsRound2(r, clear, RS_GRILL_2, 'clear').code, 0);
+    assert.deepEqual(sloppyOf(r, clear), [], 'a clear spec check runs no detector');
   } finally { r.cleanup(); }
 });
 
@@ -4638,6 +4642,14 @@ test('approve-human settles every item of its round; feedback that does not resu
     const toDesign = rsAsked(r, 'Back to design');
     assert.equal(r.job('feedback', toDesign, 'rethink it', '--to', 'design').code, 0);
     assert.deepEqual([r.state(toDesign).settledSpecRounds, r.state(toDesign).specRound], [[], 1]);
+
+    // Blocked during the spec check, not waiting for answers: the spec round moves on, but nothing was answered.
+    const grillBlocked = toBuild(r, 'Blocked in grill', undefined, 'feature');
+    assert.equal(r.job('spec-done', grillBlocked).code, 0);
+    r.jobFile(grillBlocked, 'grill-1.md', RS_GRILL_1);
+    assert.equal(r.job('block', grillBlocked, '--reason', 'stuck').code, 0);
+    assert.equal(r.job('feedback', grillBlocked, 'go on').code, 0);
+    assert.deepEqual([r.state(grillBlocked).settledSpecRounds, r.state(grillBlocked).specRound], [[], 2]);
 
     const noFile = rsAsked(r, 'Grill file gone');
     rmSync(join(r.root, 'factory', 'jobs', noFile, 'grill-1.md'));
