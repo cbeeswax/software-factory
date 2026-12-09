@@ -4326,3 +4326,106 @@ test('run claims: a gate with no checks configured judges every claim against no
     assert.deepEqual(sloppyOf(r, id), [['run-claim-unbacked', 'build', 1, '2 claims, lines 6, 7']]);
   } finally { r.cleanup(); }
 });
+
+// ---------------------------------------------------------------- citations (#244)
+
+// Line 5 lists a file the branch never touched, and line 8 quotes a name README.md does not hold.
+const CITE_NOTE = ['# Build, round 1', '', '## What changed', '- `./a.txt`: the new file, written like `src/model.js`.', '- `src/gone.js`: removed.', '',
+  '## Acceptance criteria', '- AC1: met. Proven by `./a.txt` ("v1") and `./README.md` ("demo", "absent name").', ''].join(String.fromCharCode(10));
+const CITE_ENTRY = ['citation-contradicted', 'build', 1, '2 citations, lines 5, 8'];
+
+test('citations: a gate that ran its checks records the build note\'s contradicted citations and changes nothing else (#244 AC13)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Citations');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'v1\n');
+    r.jobFile(id, 'build-1.md', CITE_NOTE);
+    const out = r.job('gate', id);
+    assert.equal(out.code, 0);
+    assert.match(out.out, /Gate PASSED/);
+    const s = r.state(id);
+    assert.equal(s.stage, 'review');
+    assert.deepEqual(sloppyOf(r, id), [CITE_ENTRY]);
+    assert.ok(!/citation/i.test(jobText(r, id, 'gate-1.md')), 'the gate file says nothing of citations');
+    assert.ok(!Object.hasOwn(s.lastGate, 'citations'));
+    const { sloppyWork } = JSON.parse(r.job('stats').out);
+    assert.deepEqual([sloppyWork.byKind, sloppyWork.byStage.build.occurrences], [{ 'citation-contradicted': 1 }, 1]);
+  } finally { r.cleanup(); }
+});
+
+test('citations: a gate that stopped before its checks judges nothing; every gate run that reached them judges again (#244 AC14)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Citations twice');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'v1\n');
+    r.jobFile(id, 'build-1.md', CITE_NOTE);
+    rmSync(join(r.root, 'factory', 'jobs', id, 'pr.md'));
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.ok(!jobText(r, id, 'gate-1.md').includes('## Checks'));
+    assert.deepEqual(sloppyOf(r, id), []);
+
+    r.commit(id, 'BROKEN', 'x\n');
+    r.jobFile(id, 'build-1.md', CITE_NOTE);
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.deepEqual(sloppyOf(r, id), [CITE_ENTRY], 'a failing gate that reached its checks still judges');
+
+    rmSync(join(r.state(id).worktree, 'BROKEN'));
+    r.commit(id, 'b.txt', 'b\n');
+    r.jobFile(id, 'build-1.md', CITE_NOTE);
+    const out = r.job('gate', id);
+    assert.equal(out.code, 0);
+    assert.match(out.out, /Gate PASSED/);
+    assert.deepEqual(sloppyOf(r, id), [CITE_ENTRY, CITE_ENTRY], 'once per gate run, not once per round');
+  } finally { r.cleanup(); }
+});
+
+test('citations: the base check records nothing new (#244 AC15)', () => {
+  const r = makeRepo();
+  try {
+    const id = toApprove(r, 'Add a', 'a.txt', 'a\n');
+    r.jobFile(id, 'build-1.md', CITE_NOTE);
+    onMain(r, 'b.txt', 'b\n');
+    const out = r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out;
+    assert.match(out, /Merged \(factory\)/);
+    assert.match(jobText(r, id, 'base-1.md'), /^# Base check, round 1: PASS/);
+    assert.deepEqual(r.state(id).sloppyWork, []);
+  } finally { r.cleanup(); }
+});
+
+test('citations: verdict judges a reviewer\'s first accepted review in a round against the gated commit, and only counts (#244 AC16)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Review citations');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'v1\n');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    const reviewText = (heading) => [`# Review, round 1: ${heading}`, '', '## Findings', '### [major] Reads past the config',
+      '- **Where:** factory/factory.config.json:9, src/missing.js:3 and `factory/factory.config.json:1`', '- **Repeats:** no', '',
+      '## What I checked', 'The diff and `src/elsewhere.js`.', ''].join('\n');
+    r.jobFile(id, 'review-1-code.md', reviewText('FAIL'));
+    assert.equal(r.job('verdict', id, 'code', 'pass').code, 1);
+    const refused = ['review-refused', 'review', 1, 'code: verdict-contradicts-heading'];
+    assert.deepEqual(sloppyOf(r, id), [refused], 'a refused file is not judged');
+
+    r.jobFile(id, 'review-1-code.md', reviewText('PASS'));
+    let out = r.job('verdict', id, 'code', 'pass');
+    assert.equal(out.code, 0);
+    assert.match(out.out, /Recorded code: pass\. Waiting on: qa\./);
+    const cited = ['review-citation-contradicted', 'review', 1, 'code: 2 citations, lines 5, 5'];
+    assert.deepEqual(sloppyOf(r, id), [refused, cited]);
+
+    out = r.job('verdict', id, 'code', 'pass');
+    assert.equal(out.code, 0);
+    assert.deepEqual(sloppyOf(r, id), [refused, cited], 'a repeated verdict judges nothing');
+
+    editJob(r, id, (s) => { s.lastGate.head = '0'.repeat(40); });
+    r.jobFile(id, 'review-1-qa.md', reviewText('PASS'));
+    assert.equal(r.job('verdict', id, 'qa', 'pass').code, 0);
+    assert.deepEqual(sloppyOf(r, id), [refused, cited], 'a tree git cannot read judges nothing');
+    assert.equal(r.state(id).stage, 'approve');
+    const { sloppyWork } = JSON.parse(r.job('stats').out);
+    assert.deepEqual([sloppyWork.byKind, sloppyWork.byStage.review.occurrences], [{ 'review-refused': 1, 'review-citation-contradicted': 1 }, 2]);
+  } finally { r.cleanup(); }
+});
