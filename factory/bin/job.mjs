@@ -53,6 +53,7 @@ import {
   decideReplacement,
   decideReroute,
   decideReviewRanges,
+  decideSpecScope,
   detectedSloppy,
   earlierGapAnswers,
   earlierGrillItems,
@@ -364,10 +365,35 @@ function earlierFor(job) {
   return earlierGrillItems(job, texts);
 }
 
-/** Writes the full brief.md and one brief-<role>.md per stage, while the job is not finished. */
+/**
+ * A job file's text, null when it does not exist, or false when it cannot be read (a directory, no permission).
+ * Never throws.
+ */
+function jobText(job, name) {
+  try {
+    return readFileSync(join(jobDir(job.id), name), 'utf8');
+  } catch (err) {
+    return err?.code === 'ENOENT' ? null : false;
+  }
+}
+
+/**
+ * The round 2+ spec check's scope for the brief: the spec and the design now and as the previous round checked them,
+ * read here and decided by decideSpecScope. Null outside stage grill or before spec round 2. Never throws.
+ */
+function scopeFor(job) {
+  if (job.stage !== 'grill' || !(job.specRound >= 2)) return null;
+  const since = job.specRound - 1;
+  return decideSpecScope({
+    job, previous: jobText(job, `spec-${since}.md`), current: jobText(job, 'spec.md'),
+    designBefore: jobText(job, `design-${since}.md`), designNow: jobText(job, 'design.md'),
+  }, cfg);
+}
+
+/** Writes the full brief.md and one brief-<role>.md per stage, while the job is not finished. In stage grill from spec round 2 the full and grill briefs also carry scopeFor's spec scope. */
 function writeBrief(job) {
   if (TERMINAL.includes(job.stage)) return;
-  for (const [name, text] of Object.entries(renderBriefs(job, loadLessons(), cfg, baseCharter(job), earlierFor(job)))) writeJobFile(job, name, text);
+  for (const [name, text] of Object.entries(renderBriefs(job, loadLessons(), cfg, baseCharter(job), earlierFor(job), scopeFor(job)))) writeJobFile(job, name, text);
 }
 
 function report(job, headline) {
@@ -757,6 +783,16 @@ commands.grill = ({ _, flags }) => {
   }
   // The spec as this round checked it: the same text the stall brake hashes below, written before any state changes.
   writeJobFile(job, 'spec-' + job.specRound + '.md', spec);
+  // design.md as this round checked it, so the next round can tell whether it changed. A copy that fails is not an
+  // error here: without it the next round's spec check reads the whole spec, which is the safe side.
+  const design = jobText(job, 'design.md');
+  if (typeof design === 'string') {
+    try {
+      writeFileSync(join(jobDir(job.id), `design-${job.specRound}.md`), design);
+    } catch {
+      // The next round names design-<n>.md as missing or unreadable and reads the whole spec.
+    }
+  }
   // Backstop: spec.md edited after spec-done no longer passes its Boundary probes.
   const probes = missingBoundaryProbes(spec, cfg);
   // Committed paths, so a recommendation naming a protected file without its folder still holds.
@@ -1914,7 +1950,7 @@ commands.brief = ({ _, flags }) => {
   const role = flags.role ?? null;
   if (role !== null && !BRIEF_ROLES.includes(role)) fail(`--role must be one of: ${BRIEF_ROLES.join(', ')}. Omit --role for the full brief.`);
   const job = loadJob(_[0]);
-  say(renderBrief(job, loadLessons(), cfg, baseCharter(job), role, earlierFor(job)));
+  say(renderBrief(job, loadLessons(), cfg, baseCharter(job), role, earlierFor(job), scopeFor(job)));
 };
 
 const csv = (v) => (v && v !== true ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : []);

@@ -3650,6 +3650,140 @@ test('earlier items: a job in flight without its snapshot still gets its brief (
   } finally { r.cleanup(); }
 });
 
+// The round 2+ spec check's scope in its brief (#254).
+
+const SPEC_CHANGES = '## Spec changes since round';
+const READ_WHOLE = '## Read the whole spec';
+const BRIEF_FILES = ['brief.md', ...BRIEF_ROLES.map((role) => `brief-${role}.md`)];
+const hasScope = (text) => text.includes(SPEC_CHANGES) || text.includes(READ_WHOLE);
+const SCOPED = [
+  '## Spec changes since round 1', '',
+  "`spec-1.md` holds the spec as round 1's spec check read it. Raise new questions for a human, and new gaps you find by reading the spec, only in the sections listed here as changed or touched, and read the rest of the spec only to check them. The rest of the grill file is not limited by section: each item listed under \"## Earlier spec check items\" still needs its row in \"## Earlier gaps\", each row of \"## Lessons waiting for a check\" judges the whole spec and a gap it finds is raised wherever it sits, and \"## Probes beyond the spec\" and \"## Claims checked\" may cover any section.", '',
+  'Changed sections:', '', '- `(before the first heading)`: changed, 1 line added, 0 removed', '', 'Touched sections: none.', '',
+  '1 of 4 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).',
+].join('\n');
+// brief-grill.md's "## Read the whole spec" section, up to the lessons.
+const wholeSpecSection = (r, id) => {
+  const brief = jobText(r, id, 'brief-grill.md');
+  const at = brief.indexOf(READ_WHOLE);
+  assert.ok(at >= 0, brief);
+  return brief.slice(at, brief.indexOf('## Lessons from earlier jobs'));
+};
+const wholeSpecBecause = (...bullets) => `${READ_WHOLE}\n\nThis round, read the whole spec, not only the sections that changed, because:\n\n${bullets.map((b) => `- ${b}\n`).join('')}\n`;
+const NO_DESIGN_COPY = '`design.md` has no copy from round 1 to compare (the round may predate design copies), so it counts as changed.';
+
+test('spec scope: the round-2 grill and full briefs list the changed sections, and brief prints the same (#254 AC12, AC14)', () => {
+  const r = makeRepo();
+  try {
+    const first = toBuild(r, 'Round one', undefined, 'feature');
+    assert.equal(r.job('spec-done', first).code, 0);
+    for (const name of BRIEF_FILES) assert.equal(hasScope(jobText(r, first, name)), false, `round 1: ${name}`);
+
+    const id = toRound2Check(r, 'Scoped');
+    for (const name of ['brief-grill.md', 'brief.md']) {
+      const text = jobText(r, id, name);
+      const [item, block, lessons] = [text.indexOf(G11), text.indexOf(`${SCOPED}\n`), text.indexOf('## Lessons from earlier jobs')];
+      assert.ok(item >= 0 && item < block && block < lessons, `${name}:\n${text}`);
+    }
+    for (const name of ['brief-spec.md', 'brief-builder.md']) assert.equal(hasScope(jobText(r, id, name)), false, name);
+    assert.deepEqual(r.job('brief', id, '--role', 'grill'), { code: 0, out: `${jobText(r, id, 'brief-grill.md')}\n` });
+    assert.deepEqual(r.job('brief', id), { code: 0, out: `${jobText(r, id, 'brief.md')}\n` });
+
+    r.jobFile(id, 'grill-2.md', withEarlier(r, id, markedGrill()));
+    assert.equal(r.job('grill', id, '--result', 'clear').code, 0);
+    assert.notEqual(r.state(id).stage, 'grill');
+    for (const name of BRIEF_FILES) assert.equal(hasScope(jobText(r, id, name)), false, `after round 2: ${name}`);
+  } finally { r.cleanup(); }
+});
+
+test('spec scope: grill keeps design.md as design-<n>.md, and a copy that fails only widens the next read (#254 AC13)', () => {
+  const r = makeRepo();
+  try {
+    const kept = toBuild(r, 'Design kept', undefined, 'feature');
+    r.jobFile(kept, 'design.md', '# Design\nNo newline at the end.');
+    assert.equal(r.job('spec-done', kept).code, 0);
+    const keptDir = join(r.root, 'factory', 'jobs', kept);
+    assert.equal(r.job('grill', kept, '--result', 'revise').code, 1, 'no grill-1.md: refused');
+    assert.deepEqual([existsSync(join(keptDir, 'spec-1.md')), existsSync(join(keptDir, 'design-1.md'))], [false, false], 'a refused grill writes neither snapshot');
+    r.jobFile(kept, 'grill-1.md', repeatGrill('no'));
+    assert.equal(r.job('grill', kept, '--result', 'revise').code, 0);
+    assert.equal(readFileSync(join(keptDir, 'design-1.md'), 'utf8'), '# Design\nNo newline at the end.');
+
+    const id = toBuild(r, 'Design copy fails', undefined, 'feature');
+    r.jobFile(id, 'design.md', '# Design\n');
+    assert.equal(r.job('spec-done', id).code, 0);
+    r.jobFile(id, 'grill-1.md', repeatGrill('no'));
+    const dir = join(r.root, 'factory', 'jobs', id);
+    mkdirSync(join(dir, 'design-1.md'));
+    assert.equal(r.job('grill', id, '--result', 'revise').code, 0);
+    assert.deepEqual([r.state(id).stage, r.state(id).specRound, statSync(join(dir, 'spec-1.md')).isFile()], ['spec', 2, true]);
+    reviseSpec(r, id);
+    assert.equal(r.job('spec-done', id).code, 0);
+    assert.equal(wholeSpecSection(r, id), wholeSpecBecause('The factory could not read `design-1.md`.'));
+  } finally { r.cleanup(); }
+});
+
+test('spec scope: a design.md that is a directory is named as unreadable and spec-done still exits 0 (#254 AC12)', () => {
+  const r = makeRepo();
+  try {
+    const id = toRound2Check(r, 'Design directory', (dir) => mkdirSync(join(dir, 'design.md')));
+    assert.equal(wholeSpecSection(r, id), wholeSpecBecause('The factory could not read `design.md`.'));
+  } finally { r.cleanup(); }
+});
+
+test('spec scope: a large rewrite, a design change or human feedback reads the whole spec (#254 AC15 a-d)', () => {
+  const r = makeRepo();
+  try {
+    const rewritten = toRound2Check(r, 'Large rewrite', (dir) => writeFileSync(join(dir, 'spec.md'), `# Spec\nA.\nB.\nC.\n${CRITERIA}`));
+    assert.equal(wholeSpecSection(r, rewritten), wholeSpecBecause('4 of 7 lines changed, more than `grill.fullReadAbove` (0.4) of the spec.'));
+
+    const uncopied = toRound2Check(r, 'Design without a copy', (dir) => writeFileSync(join(dir, 'design.md'), '# Design\n'));
+    assert.equal(wholeSpecSection(r, uncopied), wholeSpecBecause(NO_DESIGN_COPY));
+
+    for (const [now, expect] of [['# Design\nChanged.\n', READ_WHOLE], ['# Design  \n\n', '## Spec changes since round 1']]) {
+      const id = toBuild(r, `Design edited to ${JSON.stringify(now)}`, undefined, 'feature');
+      r.jobFile(id, 'design.md', '# Design\n');
+      specRound1(r, id);
+      assert.equal(jobText(r, id, 'design-1.md'), '# Design\n');
+      r.jobFile(id, 'design.md', now);
+      reviseSpec(r, id);
+      assert.equal(r.job('spec-done', id).code, 0);
+      assert.ok(jobText(r, id, 'brief-grill.md').includes(expect), now);
+      if (expect === READ_WHOLE) assert.equal(wholeSpecSection(r, id), wholeSpecBecause('`design.md` changed since round 1.'));
+    }
+
+    const noted = toBuild(r, 'Feedback', undefined, 'feature');
+    specRound1(r, noted);
+    assert.equal(r.job('feedback', noted, 'note').code, 0);
+    reviseSpec(r, noted);
+    assert.equal(r.job('spec-done', noted).code, 0);
+    assert.equal(wholeSpecSection(r, noted), wholeSpecBecause("A human gave feedback since round 1's spec check began."));
+  } finally { r.cleanup(); }
+});
+
+const ASK2 = '# Spec check, round 2: ASK\n\n## Verdict\nOne question for a person.\n\n## Earlier gaps\n| Gap | Closed | Where |\n|---|---|---|\n| G1.1 | yes | Revision line |\n\n'
+  + '## Questions for a human\n1. **Which one?**\n   - Recommended: A\n   - Needs a human: yes, scope\n\n## Gaps the spec writer should close\nNone.\n\n## Claims checked\nThe spec names one file.\n';
+
+test('spec scope: a human accepting the answers still narrows the next round (#254 AC15 e)', () => {
+  const r = makeRepo();
+  try {
+    const id = toRound2Check(r, 'Accepted');
+    r.jobFile(id, 'grill-2.md', ASK2);
+    assert.equal(r.job('grill', id, '--result', 'ask').code, 0);
+    assert.deepEqual([r.state(id).stage, r.state(id).waitingFor], ['needs-human', 'answers']);
+    assert.equal(r.job('approve-human', id).code, 0);
+    assert.deepEqual([r.state(id).stage, r.state(id).specRound], ['spec', 3]);
+    const feedback = readdirSync(join(r.root, 'factory', 'jobs', id)).filter((f) => f.startsWith('feedback-'));
+    assert.equal(feedback.length, 1);
+    assert.ok(jobText(r, id, feedback[0]).startsWith('# Human feedback'));
+    assert.deepEqual((r.state(id).mistakes ?? []).filter((m) => m.kind.startsWith('human-')), []);
+    reviseSpec(r, id);
+    assert.equal(r.job('spec-done', id).code, 0);
+    const brief = jobText(r, id, 'brief-grill.md');
+    assert.ok(brief.includes('## Spec changes since round 2\n') && brief.includes('\n1 of 5 lines changed.'), brief);
+  } finally { r.cleanup(); }
+});
+
 test('loop brake: a repeated question that needs a human gives the stall reason, not the held list (#151, AC9)', () => {
   const r = makeRepo();
   try {
