@@ -69,6 +69,7 @@ import {
   decideReviewRanges,
   detectedSloppy,
   diffCeiling,
+  earlierGapAnswers,
   earlierGrillItems,
   editLesson,
   failureSignature,
@@ -4828,6 +4829,8 @@ const REQUIRED_ANCHORS = [
   'grillItemId',
   'countedSpecRounds',
   'earlierGrillItems',
+  'earlierGapAnswers',
+  'listedEarlierItems',
   'afterGrill',
   'autoAnswerHeld',
   'parseGrill',
@@ -7271,13 +7274,14 @@ test('parseGrill reads each item\'s Repeats: marker to the end of its own line (
   assert.ok(parseGrill(TEMPLATE({ verdict: 'repeats: no' })).unread.includes('under "## Verdict": "repeats: no"'), 'a label under Verdict is unread');
 });
 
-test('grillFormatProblems names every item without a readable Repeats: marker, and never throws (#151, AC2)', () => {
+test('grillFormatProblems names every item marked Repeats: yes, and never throws (#151 AC2, #253 AC7)', () => {
   const unmarked = TEMPLATE({
     questions: '1. **Which?**\n   - Recommended: A\n   - Needs a human: no\n',
     body: '  **Answer:** a.\n  **Repeats:** maybe\n  **Needs a human:** no\n- **Gap:** h.\n  **Answer:** b.\n  **Repeats:** yes, again\n  **Needs a human:** no\n',
   });
-  assert.deepEqual(grillFormatProblems(parseGrill(unmarked)), ['question 1 has no readable "Repeats:" marker', 'gap 1 has no readable "Repeats:" marker']);
-  assert.deepEqual(grillHeld(unmarked).filter((h) => h.includes('Repeats')), ['question 1 has no readable "Repeats:" marker', 'gap 1 has no readable "Repeats:" marker'], 'the hold is never looser');
+  const marked = 'gap 2 is marked "Repeats: yes", but an earlier item that is still open is marked "no" in the "## Earlier gaps" table instead; remove the Repeats: line';
+  assert.deepEqual(grillFormatProblems(parseGrill(unmarked)), [marked]);
+  assert.deepEqual(grillHeld(unmarked).filter((h) => h.includes('Repeats')), [marked], 'the hold is never looser');
   const sections = ['the spec check file has no "## Questions for a human" section', 'the spec check file has no "## Gaps the spec writer should close" section'];
   for (const g of [null, {}, { items: 'x' }]) assert.deepEqual(grillFormatProblems(g), sections, JSON.stringify(g));
 });
@@ -7346,17 +7350,18 @@ test('decideLoopStall compares the current round with the last record only (#151
 test('renderLoopStall says what keeps failing with code-made words only (#151, AC6, AC19)', () => {
   const spec = (over) => ({ round: 2, checked: 'a'.repeat(16), failure: '', repeated: [], ...over });
   const one = { round: 1 };
-  assert.equal(renderLoopStall('spec', spec({ repeated: ['gap 1'] }), one, ['repeated'], ['grill-2.md']),
-    'The spec check in round 2 found the same problems as round 1, so the spec is not converging: gap 1 is marked as raised before. See grill-2.md.');
+  assert.equal(renderLoopStall('spec', spec({ repeated: ['G1.1'] }), one, ['repeated'], ['grill-2.md']),
+    'The spec check in round 2 found the same problems as round 1, so the spec is not converging: G1.1 is not closed. See grill-2.md.');
   assert.equal(renderLoopStall('spec', spec({}), one, ['unchanged', 'same-failure'], ['grill-2.md']),
     'The spec check in round 2 found the same problems as round 1, so the spec is not converging: spec.md did not change since round 1; the Boundary probes fail the same way as in round 1. See grill-2.md.');
   const review = { round: 3, checked: `abc1234${'f'.repeat(33)}`, failure: '', repeated: ['code finding 1', 'security finding 2'], failed: ['code', 'security'] };
   assert.equal(renderLoopStall('review', review, { round: 2 }, ['repeated', 'unchanged'], ['review-3-code.md', 'review-3-security.md']),
     'Review round 3 failed the same way as round 2, so the rework is not converging: code finding 1 and security finding 2 are marked as not fixed; the reviewers saw the same commit (abc1234) as in round 2. See review-3-code.md, review-3-security.md.');
   const labels = (list) => renderLoopStall('spec', spec({ repeated: list }), one, ['repeated'], []);
-  assert.match(labels(['gap 1', 'gap 2', 'question 1']), /: gap 1, gap 2 and question 1 are marked as raised before\.$/);
-  assert.match(labels(['a', 'b', 'c', 'd', 'e', 'f', 'g']), /: a, b, c, d, e and 2 more are marked as raised before\.$/);
-  assert.match(labels(['code\nfinding 1']), /: code finding 1 is marked/);
+  assert.match(labels(['G1.1', 'G1.2', 'Q1.1']), /: G1\.1, G1\.2 and Q1\.1 are not closed\.$/);
+  assert.match(labels(['a', 'b', 'c', 'd', 'e', 'f', 'g']), /: a, b, c, d, e and 2 more are not closed\.$/);
+  assert.match(labels(['code\nfinding 1']), /: code finding 1 is not closed/);
+  assert.match(renderLoopStall('review', review, { round: 2 }, ['repeated'], []), /security finding 2 are marked as not fixed\.$/, 'the review clause is unchanged');
   assert.match(renderLoopStall('review', { ...review, checked: 'C:\\work\\x.js' }, { round: 2 }, ['unchanged'], []), /same commit \(unknown\)/);
   assert.match(renderLoopStall('spec', spec({}), one, ['unchanged', 'nonsense'], ['../x.md', 'C:/x.md', 'grill-2.md']), /since round 1\. See grill-2\.md\.$/);
   assert.match(renderLoopStall('spec', spec({}), one, ['unchanged'], ['../x.md']), /since round 1\.$/);
@@ -7371,16 +7376,16 @@ const gapMarked = (repeats, human = 'no') => `  **Answer:** a.\n  **Repeats:** $
 test('afterGrill builds a record of every round but a clean clear, with a normalised spec hash (#151, AC7)', () => {
   const job = { risk: 'low', pain: 'low', specRound: 1, history: [] };
   assert.deepEqual(afterGrill(job, 'clear', cfg, loopGrill('clear', gapMarked('yes')), [], null, LOOP_SPEC), { stage: 'build' }, 'a clean clear has no record');
-  const record = (spec, result = 'revise', probes = []) => afterGrill(job, result, cfg, loopGrill(result, gapMarked('yes')), probes, null, spec).record;
+  const record = (spec, result = 'revise', probes = []) => afterGrill(job, result, cfg, loopGrill(result, gapMarked('no')), probes, null, spec, ['G1.1']).record;
   const hash = createHash('sha256').update(LOOP_SPEC.trimEnd()).digest('hex').slice(0, 16);
-  assert.deepEqual(record(LOOP_SPEC), { round: 1, checked: hash, failure: '', repeated: ['gap 1'] });
+  assert.deepEqual(record(LOOP_SPEC), { round: 1, checked: hash, failure: '', repeated: ['G1.1'] });
   const bom = String.fromCharCode(0xfeff);
   const same = [LOOP_SPEC.replace(/\n/g, '\r\n'), LOOP_SPEC.replace(/\n/g, '\r'), LOOP_SPEC.replace(/\n/g, '  \n'), `${LOOP_SPEC}\n\n\n`, `${bom}${LOOP_SPEC}`, LOOP_SPEC.replace('thing.', `thing.${String.fromCharCode(0xa0)}`)];
   for (const s of same) assert.equal(record(s).checked, hash, JSON.stringify(s));
   for (const s of [`\n${LOOP_SPEC}`, LOOP_SPEC.replace('thing', 'thinG')]) assert.notEqual(record(s).checked, hash, JSON.stringify(s));
   assert.equal(record(null).checked, null);
   assert.equal(record(undefined).checked, null);
-  assert.deepEqual(record(LOOP_SPEC, 'clear', [{ message: 'p' }]).repeated, [], 'a clear file is never read for items');
+  assert.deepEqual(record(LOOP_SPEC, 'clear', [{ message: 'p' }]).repeated, [], 'a clear round repeats nothing');
   assert.equal(afterGrill(job, 'revise', cfg, null, [], null, LOOP_SPEC).record.repeated.length, 0, 'no grill');
   assert.deepEqual(afterGrill({}, 'clear', DEFAULT_CONFIG, null, 'x'), { stage: 'spec', specRound: 2, record: { round: 1, checked: null, failure: '', repeated: [] } });
   assert.equal(afterGrill({}, 'clear', DEFAULT_CONFIG, null, [null, { message: 7 }]).record.failure, '');
@@ -7394,25 +7399,38 @@ test('afterGrill stops a round that repeats the last one before the caps and the
   const three = mergeConfig(cfg, { maxSpecRounds: 3 });
   const base = { risk: 'low', pain: 'low', specRound: 2, history: [] };
   const first = (spec = LOOP_SPEC) => afterGrill({ ...base, specRound: 1 }, 'revise', three, loopGrill('revise', gapMarked('no')), [], null, spec).record;
-  const round2 = (result, items, spec = `${LOOP_SPEC}More.\n`, job = { ...base, specSignatures: [first()] }) => afterGrill(job, result, three, loopGrill(result, items), [], null, spec);
-  assert.equal(afterGrill({ ...base, specRound: 1, specSignatures: [] }, 'revise', three, loopGrill('revise', gapMarked('yes')), [], null, LOOP_SPEC).stall, undefined, 'no earlier record');
-  const stalled = round2('revise', gapMarked('yes, same as grill-1.md at C:\\work\\x.js'));
+  const round2 = (result, items, open = [], spec = `${LOOP_SPEC}More.\n`, job = { ...base, specSignatures: [first()] }) => afterGrill(job, result, three, loopGrill(result, items), [], null, spec, open);
+  assert.equal(afterGrill({ ...base, specRound: 1, specSignatures: [] }, 'revise', three, loopGrill('revise', gapMarked('no')), [], null, LOOP_SPEC, ['G1.1']).stall, undefined, 'no earlier record');
+  // #253 AC9: the table wins over the marker. A gap marked Repeats: no with G1.1 open stalls ...
+  const stalled = round2('revise', gapMarked('no'), ['G1.1']);
   assert.deepEqual(stalled, {
     stage: 'needs-human',
     waitingFor: 'answers',
-    stall: { rules: ['repeated'], reason: 'The spec check in round 2 found the same problems as round 1, so the spec is not converging: gap 1 is marked as raised before. See grill-2.md.' },
-    record: { ...stalled.record, round: 2, failure: '', repeated: ['gap 1'] },
+    stall: { rules: ['repeated'], reason: 'The spec check in round 2 found the same problems as round 1, so the spec is not converging: G1.1 is not closed. See grill-2.md.' },
+    record: { ...stalled.record, round: 2, failure: '', repeated: ['G1.1'] },
   });
-  assert.doesNotMatch(stalled.stall.reason, /same as|work|x\.js/, 'no marker note or path');
-  const ask = round2('ask', gapMarked('yes'));
+  // ... and a gap marked Repeats: yes with nothing open goes on, while its format still holds.
+  assert.deepEqual(withoutRecord(round2('revise', gapMarked('yes'))), { stage: 'spec', specRound: 3 }, 'the marker is not read');
+  assert.ok(grillFormatProblems(loopGrill('revise', gapMarked('yes'))).includes('gap 1 is marked "Repeats: yes", but an earlier item that is still open is marked "no" in the "## Earlier gaps" table instead; remove the Repeats: line'));
+  const ask = round2('ask', gapMarked('no'), ['G1.1']);
   assert.deepEqual([ask.stage, ask.autoAnswered, ask.held, ask.stall.rules], ['needs-human', undefined, undefined, ['repeated']], 'an ask round is not auto-answered');
-  const human = round2('ask', gapMarked('yes', 'yes, scope'));
+  const human = round2('ask', gapMarked('no', 'yes, scope'), ['G1.1']);
   assert.deepEqual(Object.keys(human).sort(), ['record', 'stage', 'stall', 'waitingFor'], 'no held list');
-  assert.equal(round2('revise', gapMarked('no'), LOOP_SPEC.replace(/\n/g, '\r\n')).stall.rules[0], 'unchanged');
+  assert.equal(round2('revise', gapMarked('no'), [], LOOP_SPEC.replace(/\n/g, '\r\n')).stall.rules[0], 'unchanged');
   assert.deepEqual(withoutRecord(round2('revise', gapMarked('no'))), { stage: 'spec', specRound: 3 }, 'a changed spec with no repeat goes on as today');
-  for (const specSignatures of [undefined, null, {}, [null]]) assert.equal(round2('revise', gapMarked('yes'), LOOP_SPEC, { ...base, specSignatures }).stall, undefined, JSON.stringify(specSignatures));
-  const twice = round2('revise', `${gapMarked('yes')}- **Gap:** h.\n${gapMarked('no')}`).stall.reason;
-  assert.match(twice, /: gap 1 is marked as raised before\./);
+  for (const specSignatures of [undefined, null, {}, [null]]) assert.equal(round2('revise', gapMarked('no'), ['G1.1'], LOOP_SPEC, { ...base, specSignatures }).stall, undefined, JSON.stringify(specSignatures));
+  assert.match(round2('revise', gapMarked('no'), ['G1.1', 'Q1.1']).stall.reason, /: G1\.1 and Q1\.1 are not closed\./);
+});
+
+test('afterGrill takes the repeated ids from open, never from the Repeats: marker (#253 AC8)', () => {
+  const base = { risk: 'low', pain: 'low', specRound: 1, history: [] };
+  const repeated = (open, marker = 'no', result = 'revise', probes = []) => afterGrill(base, result, cfg, loopGrill(result, gapMarked(marker)), probes, null, LOOP_SPEC, open).record.repeated;
+  assert.deepEqual(afterGrill(base, 'revise', cfg, loopGrill('revise', gapMarked('yes')), [], null, LOOP_SPEC).record.repeated, [], 'no open: the marker is ignored');
+  assert.deepEqual(repeated(['G1.1']), ['G1.1']);
+  assert.deepEqual(repeated([null, '', 7, 'G1.1', 'Q1.1']), ['G1.1', 'Q1.1']);
+  assert.deepEqual(repeated('G1.1'), []);
+  assert.deepEqual(repeated(null), []);
+  assert.deepEqual(repeated(['G1.1'], 'no', 'clear', [{ message: 'p' }]), [], 'a clear round repeats nothing');
 });
 
 test('afterReviews records a failed round and stops one that repeats the last before the cap (#151, AC14, AC18, AC19)', () => {
@@ -7865,7 +7883,7 @@ test('grill format: each table heading keeps its own first-table count, and only
 // ---------------------------------------------------------------- sloppy work (#240)
 
 const SLOPPY_TABLE = [
-  ['spec-repeated', 'spec', 'spec check raised the same item again'],
+  ['spec-repeated', 'spec', 'an earlier spec check item is still not closed'],
   ['spec-unchanged', 'spec', 'spec.md unchanged after a failed spec check'],
   ['spec-same-failure', 'spec', 'Boundary probes failed the same way again'],
   ['spec-checks-refused', 'spec', 'spec-done refused the Boundary probes or I/O trace'],
@@ -8003,6 +8021,11 @@ const REFUSAL_CASES = [
   ['beyond any', 'grill', { beyond: [P] }, [{ kind: 'grill-refused', detail: 'probes beyond' }]],
   ['lesson any', 'grill', { lessonRows: [P] }, [{ kind: 'grill-refused', detail: 'lesson rows' }]],
   ['format any', 'grill', { format: ['x'] }, [{ kind: 'grill-refused', detail: 'format' }]],
+  ['AC11 earlier gaps', 'grill', { earlierGaps: [P] }, [{ kind: 'grill-refused', detail: 'earlier gaps' }]],
+  ['AC11 all four', 'grill', { beyond: [P], lessonRows: [P], earlierGaps: [P], format: ['x'] }, [{ kind: 'grill-refused', detail: 'probes beyond, lesson rows, earlier gaps, format' }]],
+  ['AC11 earlier gaps a string', 'grill', { earlierGaps: 'x' }, []],
+  ['AC11 earlier gaps an object', 'grill', { earlierGaps: {} }, []],
+  ['AC11 missing wins over earlier gaps', 'grill', { missing: true, specRound: 2, earlierGaps: [P] }, [{ kind: 'grill-missing', detail: 'spec round 2' }]],
   ['S4 missing', 'verdict', {}, []],
   ['S4 twice: missing wins', 'verdict', { missing: true, reviewer: 'code', problems: [{ rule: 'nothing-checked' }] }, [{ kind: 'review-missing', detail: 'code' }]],
   ['S4 stray', 'verdict', { missing: 1, reviewer: 'code' }, []],
@@ -8034,6 +8057,7 @@ test('detectedSloppy: spec-done, grill and verdict refusals give at most one ite
   const longest = 'code: verdict-contradicts-heading, nothing-checked, finding-without-repeats';
   assert.equal(longest.length, 75);
   assert.equal('probes beyond, lesson rows, format'.length, 34);
+  assert.equal('probes beyond, lesson rows, earlier gaps, format'.length, 48);
   assert.equal('abcdefghijk: verdict-contradicts-heading, nothing-checked, fail-without-findings'.length, 80);
 });
 
@@ -8722,4 +8746,200 @@ test('brief: a job not yet through intake still gets the earlier items, after th
   const chartered = renderBrief(pre, [], DEFAULT_CONFIG, ['PRODUCT.md'], 'grill', earlier);
   const at = (text) => chartered.indexOf(text);
   assert.ok(at('This job has not been through intake yet.') < at('## Product charter') && at('## Product charter') < at('## Earlier spec check items') && at('## Earlier spec check items') < at('## Lessons from earlier jobs'), chartered);
+});
+
+// ---------------------------------------------------------------- the spec check answers every earlier item (#253)
+
+const EG_R1 = '# Spec check, round 1: REVISE\n\n## Verdict\nOne gap.\n\n## Questions for a human\nNone.\n\n'
+  + '## Gaps the spec writer should close\n- **Gap:** what an empty list returns.\n  **Answer:** return null.\n  **Needs a human:** no\n\n'
+  + '## Claims checked\nThe claim about `src/app.js` holds.\n';
+const EG_R1_QG = EG_R1.replace('## Questions for a human\nNone.\n', '## Questions for a human\n1. **Which row comes first?**\n   - Recommended: the oldest.\n   - Needs a human: no\n');
+const EG_ROW = '| G1.1 | yes | AC1 now says an empty list gives null |';
+const EG_SECTION = `## Earlier gaps\n| Gap | Closed | Where |\n|---|---|---|\n${EG_ROW}\n\n`;
+const EG_R2 = '# Spec check, round 2: REVISE\n\n## Verdict\nOne new gap.\n\n' + EG_SECTION + '## Questions for a human\nNone.\n\n'
+  + '## Gaps the spec writer should close\n- **Gap:** what a list of one returns.\n  **Answer:** its only row.\n  **Needs a human:** no\n\n'
+  + '## Claims checked\nThe claim about `src/app.js` holds.\n';
+const EARLIER_G = earlierGrillItems(J2, { 1: EG_R1 });
+const EARLIER_QG = earlierGrillItems(J2, { 1: EG_R1_QG });
+const EARLIER_UNREAD = earlierGrillItems(J2, {});
+const EARLIER_NONE = earlierGrillItems({ specRound: 1, specSignatures: [] }, {});
+const EG_EMPTY = { problems: [], open: [], closed: [] };
+
+const answers = (text, over = {}) => earlierGapAnswers({ text, file: 'grill-2.md', result: 'revise', earlier: EARLIER_G, ...over });
+// EG_R2 with its "## Earlier gaps" section replaced by `section` (which brings its own trailing blank line).
+const egWith = (section) => EG_R2.replace(EG_SECTION, section);
+const egBody = (...lines) => egWith(`${lines.join('\n')}\n\n`);
+const egRows = (...rows) => egBody('## Earlier gaps', '| Gap | Closed | Where |', '|---|---|---|', ...rows);
+const egHeading = (heading) => egWith(EG_SECTION.replace('## Earlier gaps', heading));
+const egMarker = (...markers) => EG_R2.replace('  **Answer:** its only row.\n', `  **Answer:** its only row.\n${markers.map((m) => `  **Repeats:** ${m}\n`).join('')}`);
+const MARKER_MESSAGE = 'gap 1 is marked "Repeats: yes", but an earlier item that is still open is marked "no" in the "## Earlier gaps" table instead; remove the Repeats: line';
+const FULL_G11 = `${String.fromCharCode(0xff27)}${String.fromCharCode(0xff11)}.${String.fromCharCode(0xff11)}`;
+const NO_ROW = '| G1.1 | no | |';
+const closedAs = (cell) => egRows(`| G1.1 | ${cell} | AC1 |`);
+const whereAs = (cell, closed = 'yes') => egRows(`| G1.1 | ${closed} | ${cell} |`);
+const gapAs = (cell) => egRows(`| ${cell} | yes | AC1 |`);
+const MISSING_UNKNOWN = ['earlier-gap-row-missing', 'earlier-gap-row-unknown'];
+
+// Every row of the spec's Boundary probes table: [label, text, overrides, rules, { open, closed, format, ends }].
+const EG_PROBES = [
+  ['S1 missing', egWith(''), {}, ['earlier-gap-row-missing']],
+  ['S1 missing, clear', egWith(''), { result: 'clear' }, ['earlier-gap-row-missing']],
+  ['S1 missing, round 1', egWith(''), { earlier: EARLIER_NONE }, []],
+  ['S1 missing, after a human resume', egWith(''), { earlier: earlierGrillItems({ specRound: 3, specSignatures: [] }, { 1: EG_R1, 2: EG_R2 }) }, []],
+  ['S1 missing, round 1 had no items', egWith(''), { earlier: earlierGrillItems(J2, { 1: EG_R1.replace(/- \*\*Gap:\*\*[\s\S]*?\n\n/, 'None.\n\n') }) }, []],
+  ['S1 missing, round 1 unreadable', egWith(''), { earlier: EARLIER_UNREAD }, []],
+  ['S1 twice', egBody('## Earlier gaps', '| Gap | Closed | Where |', '|---|---|---|', '', '## Earlier gaps', '| Gap | Closed | Where |', '|---|---|---|', EG_ROW), {}, ['earlier-gap-row-missing'], { format: [unreadUnder('## Earlier gaps')] }],
+  ['S1 twice, clear', egBody('## Earlier gaps', '| Gap | Closed | Where |', '|---|---|---|', '', '## Earlier gaps', '| Gap | Closed | Where |', '|---|---|---|', EG_ROW), { result: 'clear' }, ['earlier-gap-row-missing']],
+  ['S1 stray: trailing colon', egHeading('## Earlier gaps:'), {}, ['earlier-gap-row-missing'], { format: [unreadUnder('## Earlier gaps:')] }],
+  ['S1 stray: singular', egHeading('## Earlier gap'), {}, ['earlier-gap-row-missing'], { format: [unreadUnder('## Earlier gap')] }],
+  ['S1 stray: two spaces', egHeading('##  Earlier gaps'), {}, ['earlier-gap-row-missing'], { format: [unreadUnder('##  Earlier gaps')] }],
+  ['S1 stray: level 3', egHeading('### Earlier gaps'), {}, ['earlier-gap-row-missing'], { format: [unreadUnder('### Earlier gaps')] }],
+  ['S1 stray: capital G', egHeading('## Earlier Gaps'), {}, [], { closed: ['G1.1'], format: [unreadUnder('## Earlier Gaps')] }],
+  ['S1 stray: capital G, clear', egHeading('## Earlier Gaps'), { result: 'clear' }, [], { closed: ['G1.1'] }],
+  ['S1 stray: trailing space', egHeading('## Earlier gaps '), {}, [], { format: [unreadUnder('## Earlier gaps')] }],
+  ['S1 stray: trailing space, clear', egHeading('## Earlier gaps '), { result: 'clear' }, []],
+  ['S1 stray: zero-width space after the space', egHeading(`## Earlier ${ZWSP}gaps`), {}, [], { closed: ['G1.1'] }],
+  ['S1 stray: zero-width space for the space', egHeading(`## Earlier${ZWSP}gaps`), {}, ['earlier-gap-row-missing'], { format: [unreadUnder('## Earliergaps')] }],
+  ['S1 missing: the table under the lessons heading, clear', egHeading('## Lessons waiting for a check'), { result: 'clear' }, ['earlier-gap-row-missing']],
+  ['S1 stray: before Verdict', egWith('').replace('REVISE\n\n', `REVISE\n\n${EG_SECTION}`), {}, []],
+  ['S1 stray: CR LF', EG_R2.replace(/\n/g, '\r\n'), {}, [], { closed: ['G1.1'] }],
+  ['S2 missing', egBody('## Earlier gaps', '|---|---|---|', EG_ROW), {}, ['earlier-gap-row-missing']],
+  ['S2 twice', egRows('| Gap | Closed | Where |', EG_ROW), {}, ['earlier-gap-row-unknown']],
+  ['S2 stray: Why', egBody('## Earlier gaps', '| Gap | Closed | Why |', '|---|---|---|', EG_ROW), {}, ['earlier-gap-row-missing']],
+  ['S2 stray: bold header', egBody('## Earlier gaps', '| **Gap** | Closed | Where |', '|---|---|---|', EG_ROW), {}, ['earlier-gap-row-missing']],
+  ['S2 stray: upper case', egBody('## Earlier gaps', '| GAP | CLOSED | WHERE |', '|---|---|---|', EG_ROW), {}, []],
+  ['S2 stray: prose first', egBody('## Earlier gaps', 'Each earlier item:', '| Gap | Closed | Where |', '|---|---|---|', EG_ROW), {}, [], { format: [unreadUnder('## Earlier gaps')] }],
+  ['S3 missing', egBody('## Earlier gaps', '| Gap | Closed | Where |', EG_ROW), {}, ['earlier-gap-row-missing']],
+  ['S3 twice', egRows('|---|---|---|', EG_ROW), {}, ['earlier-gap-row-unknown']],
+  ['S3 stray: two cells', egBody('## Earlier gaps', '| Gap | Closed | Where |', '|---|---|', EG_ROW), {}, ['earlier-gap-row-missing']],
+  ['S3 stray: alignment colons', egBody('## Earlier gaps', '| Gap | Closed | Where |', '|:--|:-:|--:|', EG_ROW), {}, []],
+  ['S4 missing', egRows(), {}, ['earlier-gap-row-missing']],
+  ['S4 twice: two yes rows', egRows('| G1.1 | yes | AC1 |', '| G1.1 | yes | AC1 |'), {}, ['earlier-gap-row-repeated'], { closed: [] }],
+  ['S4 twice: yes and no', egRows('| G1.1 | yes | AC1 |', NO_ROW), {}, ['earlier-gap-row-repeated'], { open: [], closed: [] }],
+  ['S4 twice: a four-cell row', egRows(EG_ROW, '| G1.1 | yes | AC1 | extra |'), {}, ['earlier-gap-row-repeated']],
+  ['S4 twice: a second table', egRows(EG_ROW, '', '| Gap | Closed | Where |', '|---|---|---|', NO_ROW), {}, [], { open: [], format: [unreadUnder('## Earlier gaps')] }],
+  ['S4 stray: HTML comment', egBody('## Earlier gaps', '<!--', '| Gap | Closed | Where |', '|---|---|---|', EG_ROW, '-->'), {}, ['earlier-gap-row-missing'], { format: [unreadUnder('## Earlier gaps')] }],
+  ['S4 stray: HTML comment, clear', egBody('## Earlier gaps', '<!--', '| Gap | Closed | Where |', '|---|---|---|', EG_ROW, '-->'), { result: 'clear' }, ['earlier-gap-row-missing']],
+  ['S4 stray: code fence', egBody('## Earlier gaps', '```', '| Gap | Closed | Where |', '|---|---|---|', EG_ROW, '```'), {}, ['earlier-gap-row-missing'], { format: [unreadUnder('## Earlier gaps')] }],
+  ['S4 stray: indented row', egRows(` ${EG_ROW}`), {}, ['earlier-gap-row-missing'], { format: [unreadUnder('## Earlier gaps')] }],
+  ['S4 stray: blank before the row', egRows('', EG_ROW), {}, ['earlier-gap-row-missing'], { format: [unreadUnder('## Earlier gaps')] }],
+  ['S4 stray: blank before the row, clear', egRows('', EG_ROW), { result: 'clear' }, ['earlier-gap-row-missing']],
+  ['S4 stray: blockquote', egRows('> | G1.1 | yes | AC1 |'), {}, ['earlier-gap-row-missing'], { format: [unreadUnder('## Earlier gaps')] }],
+  ['S4 stray: four cells', egRows('| G1.1 | yes | AC1 | extra |'), {}, ['earlier-gap-row-unreadable']],
+  ['S4 stray: an empty fourth cell', egRows('| G1.1 | yes | AC1 | |'), {}, ['earlier-gap-row-unreadable']],
+  ['S4 stray: one cell', egRows('| G1.1 |'), {}, ['earlier-gap-row-unreadable']],
+  ['S4 stray: two cells, clear', egRows('| G1.1 | no |'), { result: 'clear' }, ['earlier-gap-row-unreadable']],
+  ['S4 stray: no closing pipe', egRows('| G1.1 | yes | AC1'), {}, [], { closed: ['G1.1'] }],
+  ['S4 stray: tabs', egRows('|\tG1.1\t|\tyes\t|\tAC1\t|'), {}, [], { closed: ['G1.1'] }],
+  ['S4 stray: prose under the row', egRows(EG_ROW, 'More to say.'), {}, [], { format: [unreadUnder('## Earlier gaps')] }],
+  ['S4 stray: a bare pipe', egRows('|'), {}, MISSING_UNKNOWN],
+  ['gap any: lower case', gapAs('g1.1'), {}, [], { closed: ['G1.1'] }],
+  ['gap any: bold', gapAs('**G1.1**'), {}, []],
+  ['gap any: code', gapAs('`G1.1`'), {}, []],
+  ['gap any: underscore', gapAs('G_1.1'), {}, []],
+  ['gap any: fullwidth', gapAs(FULL_G11), {}, []],
+  ['gap any: brackets', gapAs('[G1.1]'), {}, MISSING_UNKNOWN],
+  ['gap any: round zero', gapAs('G01.1'), {}, MISSING_UNKNOWN],
+  ['gap any: n zero', gapAs('G1.01'), {}, MISSING_UNKNOWN],
+  ['gap any: full stop', gapAs('G1.1.'), {}, MISSING_UNKNOWN],
+  ['gap any: space', gapAs('G 1.1'), {}, MISSING_UNKNOWN],
+  ['gap any: G9.9', gapAs('G9.9'), {}, MISSING_UNKNOWN, { ends: 'The ids it lists are G1.1.' }],
+  ['gap any: strikethrough', gapAs('~~G1.1~~'), {}, [], { closed: ['G1.1'] }],
+  ['gap any: Q1.1', gapAs('Q1.1'), {}, MISSING_UNKNOWN],
+  ['gap any: the current round', gapAs('G2.1'), {}, MISSING_UNKNOWN],
+  ['gap any: two ids in one row', gapAs('G1.1, Q1.1'), { earlier: EARLIER_QG }, ['earlier-gap-row-missing', 'earlier-gap-row-missing', 'earlier-gap-row-unknown']],
+  ['gap any: both answered', egRows('| G1.1 | yes | AC1 |', '| Q1.1 | no | |'), { earlier: EARLIER_QG }, [], { open: ['Q1.1'], closed: ['G1.1'] }],
+  ['gap any: unreadable round, yes', EG_R2, { earlier: EARLIER_UNREAD }, [], { closed: ['G1.1'] }],
+  ['gap any: unreadable round, no', egRows('| g1.1 | no | |'), { earlier: EARLIER_UNREAD }, [], { open: ['G1.1'] }],
+  ['gap any: unreadable round, another round', gapAs('G3.1'), { earlier: EARLIER_UNREAD }, ['earlier-gap-row-unknown'], { ends: 'The ids it lists are none.' }],
+  ['gap any: unreadable round, twice', egRows(EG_ROW, EG_ROW), { earlier: EARLIER_UNREAD }, ['earlier-gap-row-repeated']],
+  ['gap any: an id grillItemId disagrees with', egWith(''), { earlier: { rounds: [1], items: [{ id: 'G1.1', round: 1, section: 'gap', n: 2, quote: 'q' }], unreadable: [] } }, []],
+  ['closed any: Yes', closedAs('Yes'), {}, []],
+  ['closed any: YES', closedAs('YES'), {}, []],
+  ['closed any: bold no', closedAs('**no**'), {}, [], { open: ['G1.1'] }],
+  ...['y', 'closed', 'yes, AC3', 'yes.', 'no.', ''].map((c) => [`closed any: ${JSON.stringify(c)}`, closedAs(c), {}, ['earlier-gap-row-unreadable']]),
+  ...['', '-', '—', 'TBD', '<where>', 'TBD.', '...'].map((w) => [`where any: ${JSON.stringify(w)}`, whereAs(w), {}, ['earlier-gap-row-unreadable']]),
+  ['where any: a digit', whereAs('7'), {}, [], { closed: ['G1.1'] }],
+  ['where any: an escaped pipe', whereAs('a \\| b'), {}, []],
+  ['where any: empty with no', whereAs('', 'no'), {}, [], { open: ['G1.1'] }],
+  ['outcome any: no, clear', egRows(NO_ROW), { result: 'clear' }, ['earlier-gap-open-cleared'], { open: ['G1.1'] }],
+  ['outcome any: no, ask', egRows(NO_ROW), { result: 'ask' }, [], { open: ['G1.1'] }],
+  ['outcome any: yes, clear', EG_R2, { result: 'clear' }, [], { closed: ['G1.1'] }],
+  ['S5 missing', egRows(NO_ROW), { result: undefined }, [], { open: ['G1.1'] }],
+  ['S5 twice', egRows(NO_ROW), { result: ['clear', 'clear'] }, [], { open: ['G1.1'] }],
+  ['S5 stray', egRows(NO_ROW), { result: 'CLEAR' }, [], { open: ['G1.1'] }],
+  ['S6 missing', EG_R2, {}, []],
+  ['S6 twice', egMarker('no', 'no'), {}, []],
+  ['S6 stray: maybe', egMarker('maybe'), {}, []],
+  ['S6 stray: yes, clear', egMarker('yes'), { result: 'clear' }, []],
+  ['marker any: yes', egMarker('yes'), {}, [], { format: [MARKER_MESSAGE] }],
+  ['marker any: yes with a note', egMarker('yes, same as G1.1'), {}, [], { format: [MARKER_MESSAGE] }],
+  ['marker any: YES', egMarker('YES'), {}, [], { format: [MARKER_MESSAGE] }],
+  ['marker any: no then yes', egMarker('no', 'yes'), {}, [], { format: [MARKER_MESSAGE] }],
+  ['marker any: no', egMarker('no'), {}, []],
+];
+
+test('earlierGapAnswers and the grill format: every row of the Boundary probes table (#253 AC5)', () => {
+  for (const [label, text, over, rules, want = {}] of EG_PROBES) {
+    const got = answers(text, over);
+    assert.deepEqual(got.problems.map((p) => p.rule), rules, label);
+    if (want.open) assert.deepEqual(got.open, want.open, `${label}: open`);
+    if (want.closed) assert.deepEqual(got.closed, want.closed, `${label}: closed`);
+    if (want.ends) assert.ok(got.problems.at(-1).message.endsWith(want.ends), `${label}: ${got.problems.at(-1).message}`);
+    const result = Object.hasOwn(over, 'result') ? over.result : 'revise';
+    if (result === 'clear') continue;
+    const format = grillFormatProblems(parseGrill(text)).map((p) => p.replace(/^the spec check file has /, ''));
+    assert.deepEqual(format, want.format || [], `${label}: format`);
+  }
+  const both = answers(gapAs('G1.1, Q1.1'), { earlier: EARLIER_QG }).problems.map((p) => p.message);
+  assert.ok(both[0].includes('no row for Q1.1') && both[1].includes('no row for G1.1'), 'the listed order: questions before gaps');
+});
+
+test('earlierGapAnswers: pure, never throws, takes its argument whole (#253 AC1)', () => {
+  assert.deepEqual(EARLIER_G.items.map((i) => i.id), ['G1.1']);
+  assert.deepEqual(EARLIER_QG.items.map((i) => i.id), ['Q1.1', 'G1.1']);
+  assert.deepEqual(EARLIER_UNREAD, { rounds: [1], items: [], unreadable: [1] });
+  const throwing = { text: EG_R2, get earlier() { throw new Error('boom'); } };
+  for (const arg of [null, undefined, [null], 'x', { text: EG_R2 }, { text: EG_R2, earlier: null }, { text: EG_R2, earlier: { items: 'x' } }, { text: EG_R2, earlier: EARLIER_NONE }, throwing]) {
+    assert.deepEqual(earlierGapAnswers(arg), EG_EMPTY, String(arg && Object.keys(arg)));
+  }
+  assert.deepEqual(earlierGapAnswers(), EG_EMPTY);
+  const odd = earlierGapAnswers({ text: 7, file: 7, result: 'revise', earlier: EARLIER_G });
+  assert.deepEqual(odd.problems.map((p) => p.rule), ['earlier-gap-row-missing']);
+  assert.ok(odd.problems[0].message.startsWith('the spec check file has no row for G1.1'));
+  assert.deepEqual(answers(EG_R2), { problems: [], open: [], closed: ['G1.1'] });
+  const twice = { ...EARLIER_G, items: [...EARLIER_G.items, ...EARLIER_G.items] };
+  assert.deepEqual(answers(egWith(''), { earlier: twice }).problems.map((p) => p.rule), ['earlier-gap-row-missing'], 'a listed id twice is required once');
+});
+
+test('earlierGapAnswers: the exact messages, and the order of problems and answers (#253 AC3, AC4)', () => {
+  const message = (text, over) => answers(text, over).problems.map((p) => p.message);
+  assert.deepEqual(message(egWith('')), ['grill-2.md has no row for G1.1 in its "## Earlier gaps" table (header | Gap | Closed | Where |, then |---|---|---|). Add "| G1.1 | yes or no | the spec line or section that closes it |": brief-grill.md lists G1.1 under "## Earlier spec check items".']);
+  assert.deepEqual(message(egRows(EG_ROW, EG_ROW, EG_ROW)), ['grill-2.md has 3 rows for G1.1 in its "## Earlier gaps" table; give it exactly one.']);
+  assert.deepEqual(message(egRows('|  G1.1 | maybe | x |')), ['The row for G1.1 in grill-2.md cannot be read: Closed must be yes or no, and a yes needs a Where that names the spec line or section that closes it. The row is: |  G1.1 | maybe | x |']);
+  assert.deepEqual(message(gapAs('G9.9')).at(-1), 'grill-2.md has a row in its "## Earlier gaps" table for an id brief-grill.md does not list: | G9.9 | yes | AC1 |. The ids it lists are G1.1.');
+  assert.deepEqual(message(egRows(NO_ROW), { result: 'clear' }), ['grill-2.md says G1.1 is not closed, but the result is clear. Use --result revise (or ask, when it needs a human), or answer yes with the spec line or section that closes it.']);
+  // Required ids first, in listed order; then accepted and unknown keys by their first row; one unknown per key.
+  const mixed = answers(egRows('| x | yes | AC1 |', '| G1.2 | yes | AC1 |', '| x | no | |', '| Q1.1 | no | |'), { earlier: { ...EARLIER_QG, unreadable: [1] } });
+  assert.deepEqual(mixed.problems.map((p) => p.rule), ['earlier-gap-row-missing', 'earlier-gap-row-unknown']);
+  assert.ok(mixed.problems[1].message.includes('| x | yes | AC1 |'), 'the unknown key quotes its first row');
+  assert.deepEqual([mixed.open, mixed.closed], [['Q1.1'], ['G1.2']]);
+  const order = answers(egRows('| Q1.1 | no | |', '| G1.1 | no | |'), { earlier: EARLIER_QG });
+  assert.deepEqual(order.open, ['Q1.1', 'G1.1'], 'open in row order');
+  const late = answers(egRows('| G1.1 | no | |', '| Q1.1 | no | |'), { earlier: EARLIER_QG });
+  assert.deepEqual(late.open, ['G1.1', 'Q1.1']);
+  assert.deepEqual(answers(egRows(NO_ROW, '| G9.9 | yes | AC1 |')).open, ['G1.1'], 'filled even when there are problems');
+});
+
+test('the grill file reads "## Earlier gaps" as a table only (#253 AC6)', () => {
+  assert.deepEqual(grillFormatProblems(parseGrill(EG_R2)), []);
+  assert.deepEqual(parseGrill(EG_R2).items.map((i) => i.quote.split('\n')[0]), ['- **Gap:** what a list of one returns.']);
+});
+
+test('factory-grill.md answers every earlier item first, in an "## Earlier gaps" table (#253 AC16)', () => {
+  const agent = readFileSync(new URL('../.claude/agents/factory-grill.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  for (const phrase of ['**Answer every earlier item first.**', '| Gap | Closed | Where |', '## Earlier gaps']) assert.ok(agent.includes(phrase), phrase);
+  const template = agent.match(/^```markdown\n([\s\S]*?)\n```$/m)?.[1].replace('<n>: CLEAR | REVISE | ASK', '2: REVISE');
+  assert.ok(!template.includes('Repeats: no'), 'the template has no Repeats: marker');
+  assert.deepEqual(earlierGapAnswers({ text: template, file: 'grill-2.md', result: 'revise', earlier: EARLIER_G }), { problems: [], open: [], closed: ['G1.1'] });
 });

@@ -249,6 +249,8 @@ export const DEFAULT_CONFIG = {
       'grillItemId',
       'countedSpecRounds',
       'earlierGrillItems',
+      'earlierGapAnswers',
+      'listedEarlierItems',
       'specCriteria',
       'noteItems',
       'itemEvidence',
@@ -606,13 +608,14 @@ export function waivedNote(waived, grillFile, feedbackFile) {
  * instead of stopping, when no item needs a human; otherwise `held` says why it did not. While a plan review is
  * ahead, an auto-answer lists in `waived` (only when non-empty) the protected-path reasons it did not hold for.
  * `probes` (missingBoundaryProbes' problems) turns a `clear` into a gap: the spec's Boundary probes do not pass.
+ * `open` (earlierGapAnswers' open) is the earlier items still not closed: the record's `repeated`.
  */
-export function afterGrill(job, result, cfg = DEFAULT_CONFIG, grill = null, probes = [], files = null, spec = null) {
+export function afterGrill(job, result, cfg = DEFAULT_CONFIG, grill = null, probes = [], files = null, spec = null, open = []) {
   const probed = result === 'clear' && probes?.length > 0;
   if (result === 'clear' && !probed) return planReviewAhead(job, cfg) ? { stage: 'needs-human', waitingFor: 'plan' } : { stage: 'build' };
   const round = job.specRound || 1;
-  const items = result !== 'clear' && Array.isArray(grill?.items) ? grill.items : [];
-  const record = { round, checked: specHash(spec), failure: probeHash(probes), repeated: items.filter((it) => it?.repeats === true).map((it) => `${it.section} ${it.n}`) };
+  const repeated = result !== 'clear' && Array.isArray(open) ? open.filter(filled) : [];
+  const record = { round, checked: specHash(spec), failure: probeHash(probes), repeated };
   // The stall brake comes before every other stop, so a round that repeats the last one is never auto-answered.
   const { stall, rules } = decideLoopStall(job.specSignatures, record);
   if (stall) return { stage: 'needs-human', waitingFor: 'answers', stall: { rules, reason: renderLoopStall('spec', record, job.specSignatures.at(-1), rules, [`grill-${round}.md`]) }, record };
@@ -2262,12 +2265,14 @@ export function renderStall(parts, file) {
 /*
  * The stall brake for the spec-check and review loops. A LoopRecord is one failed round, with no prose in it:
  * { round, checked (16-hex spec hash or reviewed commit; null = unknown), failure (16-hex probe hash; '' = none),
- *   repeated (code-made labels of items or findings an agent marked `Repeats: yes`), failed? (review loop: reviewers) }.
+ *   repeated (code-made labels: the ids of earlier spec check items marked not closed in the `## Earlier gaps` table,
+ *   or the review findings a reviewer marked `Repeats: yes`), failed? (review loop: reviewers) }.
  */
 const filled = (v) => typeof v === 'string' && v !== '';
 
 /**
- * Does `current` repeat the last record in `previous`? `repeated`: an agent marked something as raised before;
+ * Does `current` repeat the last record in `previous`? `repeated`: an earlier spec check item is not closed, or a
+ * reviewer marked a finding as not fixed;
  * `unchanged`: the same spec or commit was checked again; `same-failure`: the same exact probe failure.
  * No last record never stalls. Pure; never throws.
  */
@@ -2298,7 +2303,7 @@ export function renderLoopStall(loop, current, last, rules, files) {
   const labels = (Array.isArray(current?.repeated) ? current.repeated : []).filter(filled).map((s) => s.replace(LINE_BREAKERS, ' '));
   const commit = typeof current?.checked === 'string' && /^[0-9a-f]{7,64}$/i.test(current.checked) ? current.checked.slice(0, 7) : 'unknown';
   const clauses = {
-    repeated: labels.length ? `${labelList(labels)} ${labels.length > 1 ? 'are' : 'is'} marked as ${review ? 'not fixed' : 'raised before'}` : '',
+    repeated: labels.length ? `${labelList(labels)} ${labels.length > 1 ? 'are' : 'is'} ${review ? 'marked as not fixed' : 'not closed'}` : '',
     unchanged: review ? `the reviewers saw the same commit (${commit}) as in round ${l}` : `spec.md did not change since round ${l}`,
     'same-failure': `the Boundary probes fail the same way as in round ${l}`,
   };
@@ -2318,7 +2323,7 @@ export function renderLoopStall(loop, current, last, rules, files) {
  * { kind, stage (copied from this table), round, at, detail? (a code-made label) }. It is not job.mistakes.
  */
 export const SLOPPY_WORK_KINDS = Object.freeze({
-  'spec-repeated': Object.freeze({ stage: 'spec', label: 'spec check raised the same item again' }),
+  'spec-repeated': Object.freeze({ stage: 'spec', label: 'an earlier spec check item is still not closed' }),
   'spec-unchanged': Object.freeze({ stage: 'spec', label: 'spec.md unchanged after a failed spec check' }),
   'spec-same-failure': Object.freeze({ stage: 'spec', label: 'Boundary probes failed the same way again' }),
   'spec-checks-refused': Object.freeze({ stage: 'spec', label: 'spec-done refused the Boundary probes or I/O trace' }),
@@ -2376,8 +2381,8 @@ const REVIEW_LOOP_KINDS = { repeated: 'rework-repeated', unchanged: 'rework-unch
 const DETECTOR_SOURCES = ['spec-loop', 'review-loop', 'gate', 'build-note'];
 const REFUSAL_SOURCES = ['spec-done', 'grill', 'verdict'];
 const SPEC_DONE_KINDS = { 'spec-missing': 'spec-missing', 'no-criteria': 'spec-no-criteria' };
-// grill's three checks of a spec check file, as the facts key that holds its problems and the name its detail uses.
-const GRILL_CHECKS = [['beyond', 'probes beyond'], ['lessonRows', 'lesson rows'], ['format', 'format']];
+// grill's four checks of a spec check file, as the facts key that holds its problems and the name its detail uses.
+const GRILL_CHECKS = [['beyond', 'probes beyond'], ['lessonRows', 'lesson rows'], ['earlierGaps', 'earlier gaps'], ['format', 'format']];
 
 /** The one entry a write-time refusal of an agent's file records (spec-done, grill, verdict), or []. Reads plain facts. */
 function refusalSloppy(source, facts) {
@@ -2407,7 +2412,7 @@ function refusalSloppy(source, facts) {
  * 'review-loop' (facts.rules from decideLoopStall), 'gate' (facts.rule from decideGateFailure) or 'build-note'
  * (facts.problems from checkBuildNote). The write-time refusals give at most one item: 'spec-done' (facts.rule,
  * 'spec-missing' or checkSpecCriteria's 'no-criteria'), 'grill' (facts.missing and specRound, or the problem lists
- * beyond, lessonRows and format) and 'verdict' (facts.missing and reviewer, or reviewer and checkReview's problems).
+ * beyond, lessonRows, earlierGaps and format) and 'verdict' (facts.missing and reviewer, or reviewer and checkReview's problems).
  * A rule that is not sloppy work is left out. Every detail passes SLOPPY_DETAIL. Never throws.
  */
 export function detectedSloppy(source, facts) {
@@ -3141,17 +3146,28 @@ const countable = (v) => Number.isSafeInteger(v) && v >= 1;
 const ascendingUnique = (list) => [...new Set(list)].sort((a, b) => a - b);
 
 /**
+ * What the brief lists from earlierGrillItems' result, and so what the spec check must answer (earlierGapAnswers):
+ * each item whose id is the one grillItemId makes from it, first one kept, and the unreadable rounds, ascending.
+ * May throw on a hostile getter; both callers catch.
+ */
+function listedEarlierItems(earlier) {
+  if (!isPlain(earlier)) return { items: [], unreadable: [] };
+  const ids = new Set();
+  const items = (Array.isArray(earlier.items) ? earlier.items : [])
+    .map((i) => (isPlain(i) ? { id: i.id, round: i.round, section: i.section, n: i.n, quote: i.quote } : null))
+    .filter((i) => i && typeof i.quote === 'string' && typeof i.id === 'string' && i.id === grillItemId(i) && !ids.has(i.id) && ids.add(i.id));
+  const unreadable = ascendingUnique((Array.isArray(earlier.unreadable) ? earlier.unreadable : []).filter(countable));
+  return { items, unreadable };
+}
+
+/**
  * The brief's "## Earlier spec check items" section from earlierGrillItems' result, or [] when it lists nothing.
- * An item is listed only when its id is the one grillItemId makes from it, so the heading holds only code-made text;
- * each quote sits in a fence longer than any backtick run in it. Never throws.
+ * Only listedEarlierItems' items are listed, so the heading holds only code-made text; each quote sits in a fence
+ * longer than any backtick run in it. Never throws.
  */
 function earlierLines(earlier) {
   try {
-    if (!isPlain(earlier)) return [];
-    const items = (Array.isArray(earlier.items) ? earlier.items : [])
-      .map((i) => (isPlain(i) ? { id: i.id, round: i.round, section: i.section, n: i.n, quote: i.quote } : null))
-      .filter((i) => i && typeof i.quote === 'string' && typeof i.id === 'string' && i.id === grillItemId(i));
-    const unreadable = ascendingUnique((Array.isArray(earlier.unreadable) ? earlier.unreadable : []).filter(countable));
+    const { items, unreadable } = listedEarlierItems(earlier);
     if (!items.length && !unreadable.length) return [];
     const given = Array.isArray(earlier.rounds) ? earlier.rounds.filter(countable) : [];
     const files = ascendingUnique([...given, ...items.map((i) => i.round), ...unreadable]).map((r) => `\`grill-${r}.md\``).join(', ');
@@ -4102,24 +4118,26 @@ export function missingProbesBeyond({ spec, text, file, diff = '' } = {}, cfg = 
 const LESSON_RESULTS = ['met', 'gap', 'not applicable'];
 
 /**
- * The rows of the first `| Lesson | Result | Reason |` table under "## Lessons waiting for a check", grouped by the
- * lesson cell as compared (probeKey). Only the first run of pipe lines outside a fence or an HTML comment is read,
- * and nothing at all without that exact header and a three-cell separator.
+ * The rows of the first three-cell table under the first `## <section>` heading, grouped by the first cell as compared
+ * (probeKey), keys in the order of their first row; each row is `{ cells, line, at }`, `at` its place in the table.
+ * `header` is the header's cells, lower case, joined by `|`. Only the first run of pipe lines outside a fence or an
+ * HTML comment is read, and nothing at all without that exact header and a three-cell separator.
  */
-function lessonTableRows(text) {
+function sectionTableRows(text, section, header) {
   const lines = commentedLines(fenced(text.normalize('NFKC').replace(INVISIBLE, ''), true)).map((l) => (l.commented ? { ...l, inFence: true } : l));
-  const body = sectionLines(lines, 'Lessons waiting for a check') || [];
+  const body = sectionLines(lines, section) || [];
   const rows = new Map();
   const isRow = (l) => l && !l.inFence && l.line.startsWith('|');
   const start = body.findIndex(isRow);
-  if (start < 0 || tableCells(body[start].line).join('|').toLowerCase() !== 'lesson|result|reason') return rows;
+  if (start < 0 || tableCells(body[start].line).join('|').toLowerCase() !== header) return rows;
   if (!isRow(body[start + 1]) || !TABLE_SEPARATOR.test(body[start + 1].line)) return rows;
+  let at = 0;
   for (const l of body.slice(start + 2)) {
     if (!isRow(l)) break;
     const cells = tableCells(l.line);
     const key = probeKey(cells[0] ?? '');
     if (!rows.has(key)) rows.set(key, []);
-    rows.get(key).push({ cells, line: l.line.trim() });
+    rows.get(key).push({ cells, line: l.line.trim(), at: at++ });
   }
   return rows;
 }
@@ -4134,7 +4152,7 @@ export function missingLessonRows(arg) {
   const waiting = arg.waiting.filter((w) => isPlain(w) && typeof w.id === 'string');
   if (!waiting.length) return [];
   const file = typeof arg.file === 'string' ? arg.file : 'the spec check file';
-  const rows = lessonTableRows(typeof arg.text === 'string' ? arg.text : '');
+  const rows = sectionTableRows(typeof arg.text === 'string' ? arg.text : '', 'Lessons waiting for a check', 'lesson|result|reason');
   return waiting.flatMap(({ id, text }) => {
     const mine = rows.get(probeKey(id)) || [];
     if (!mine.length) {
@@ -4151,6 +4169,71 @@ export function missingLessonRows(arg) {
     }
     return [];
   });
+}
+
+// An earlier item's id as compared (probeKey): `q<round>.<n>` or `g<round>.<n>`, no leading zeros.
+const EARLIER_ID = /^([qg])([1-9]\d*)\.([1-9]\d*)$/;
+
+/**
+ * How grill-<n>.md answers the earlier spec check items its brief lists, in its "## Earlier gaps" table:
+ * `{ problems, open, closed }`. Every listed id (listedEarlierItems) needs exactly one readable row; an id of a round
+ * the brief says could not be read is read but not required; any other row is unknown. A `no` row is `open`, and is a
+ * problem with `result` exactly 'clear'. `open` and `closed` hold canonical ids in row order, filled even when there
+ * are problems. Pure; never throws; takes its argument whole.
+ * arg: { text, file, result: 'clear' | 'revise' | 'ask', earlier: earlierGrillItems' result }
+ */
+export function earlierGapAnswers(arg) {
+  const empty = { problems: [], open: [], closed: [] };
+  try {
+    if (!isPlain(arg)) return empty;
+    const { items, unreadable } = listedEarlierItems(arg.earlier);
+    if (!items.length && !unreadable.length) return empty;
+    const file = typeof arg.file === 'string' ? arg.file : 'the spec check file';
+    const required = items.map((i) => i.id);
+    const rows = sectionTableRows(typeof arg.text === 'string' ? arg.text : '', 'Earlier gaps', 'gap|closed|where');
+    // Required ids first, in listed order; then each other key in the order of its first row. `id` null is unknown.
+    const groups = new Map(required.map((id) => [probeKey(id), { id, rows: [] }]));
+    for (const [key, list] of rows) {
+      if (groups.has(key)) {
+        groups.get(key).rows = list;
+        continue;
+      }
+      const [, letter, round, n] = EARLIER_ID.exec(key)?.map((v, i) => (i > 1 ? Number(v) : v)) || [];
+      const accepted = Number.isSafeInteger(round) && Number.isSafeInteger(n) && unreadable.includes(round);
+      groups.set(key, { id: accepted ? `${letter.toUpperCase()}${round}.${n}` : null, rows: list });
+    }
+    const problems = [];
+    const answered = { yes: [], no: [] };
+    for (const { id, rows: mine } of groups.values()) {
+      if (id === null) {
+        problems.push(probe('earlier-gap-row-unknown', `${file} has a row in its "## Earlier gaps" table for an id brief-grill.md does not list: ${mine[0].line}. The ids it lists are ${required.join(', ') || 'none'}.`));
+        continue;
+      }
+      if (!mine.length) {
+        if (required.includes(id)) problems.push(probe('earlier-gap-row-missing', `${file} has no row for ${id} in its "## Earlier gaps" table (header | Gap | Closed | Where |, then |---|---|---|). Add "| ${id} | yes or no | the spec line or section that closes it |": brief-grill.md lists ${id} under "## Earlier spec check items".`));
+        continue;
+      }
+      if (mine.length > 1) {
+        problems.push(probe('earlier-gap-row-repeated', `${file} has ${mine.length} rows for ${id} in its "## Earlier gaps" table; give it exactly one.`));
+        continue;
+      }
+      const [{ cells, line, at }] = mine;
+      const closed = probeKey(cells[1] ?? '');
+      if (cells.length !== 3 || (closed !== 'yes' && closed !== 'no') || (closed === 'yes' && !NEW_PROBE.test(probeKey(cells[2])))) {
+        problems.push(probe('earlier-gap-row-unreadable', `The row for ${id} in ${file} cannot be read: Closed must be yes or no, and a yes needs a Where that names the spec line or section that closes it. The row is: ${line}`));
+        continue;
+      }
+      // A no row stays open with clear too (the spec's Boundary probes row); the problem keeps job.mjs from using it.
+      if (closed === 'no' && arg.result === 'clear') {
+        problems.push(probe('earlier-gap-open-cleared', `${file} says ${id} is not closed, but the result is clear. Use --result revise (or ask, when it needs a human), or answer yes with the spec line or section that closes it.`));
+      }
+      answered[closed].push({ id, at });
+    }
+    const inRowOrder = (list) => list.sort((a, b) => a.at - b.at).map((a) => a.id);
+    return { problems, open: inRowOrder(answered.no), closed: inRowOrder(answered.yes) };
+  } catch {
+    return empty;
+  }
 }
 
 const CITE_HOW = 'Cite a committed file in backticks (`path/to/file`, or `./name` at the root), or write "Verified by hand: <how>".';
@@ -4358,10 +4441,11 @@ const NONE_LINE = /^\s*(?:\*\*)?none\.?(?:\*\*)?\s*$/i;
 const GRILL_HEADINGS = ['verdict', ...GRILL_SECTIONS.map(([, name]) => name.toLowerCase()), 'claims checked'];
 // The only heading lines a grill file may have: the title as its first line, and the template's `## ` headings exactly.
 const GRILL_TITLE = /^# Spec check, round [1-9]\d*: (?:CLEAR|REVISE|ASK)$/;
-const GRILL_HEADING = /^## (?:Verdict|Questions for a human|Gaps the spec writer should close|Claims checked|Probes beyond the spec|Lessons waiting for a check)$/;
-// The two sections read as a table only. Each keeps its own count: only its first occurrence is read.
+const GRILL_HEADING = /^## (?:Verdict|Questions for a human|Gaps the spec writer should close|Claims checked|Probes beyond the spec|Lessons waiting for a check|Earlier gaps)$/;
+// The three sections read as a table only. Each keeps its own count: only its first occurrence is read.
 const PROBES_TABLE = 'probes beyond the spec';
 const LESSONS_TABLE = 'lessons waiting for a check';
+const EARLIER_TABLE = 'earlier gaps';
 const HEADING_LIKE = /^[ \t>]*#/;
 const SETEXT = /^ {0,3}(?:=+|-+)[ \t]*$/;
 // Under Verdict and Claims checked (code spans blanked): a question mark, or a field label anywhere.
@@ -4371,13 +4455,14 @@ const GRILL_RESULT = /^RESULT: result=(?:clear|revise|ask) summary=".*"$/;
 
 /**
  * Is this line part of the table its section is read as? Under "## Probes beyond the spec" every pipe line outside a
- * fence is; under "## Lessons waiting for a check" only the first run of consecutive ones, as missingLessonRows reads it.
+ * fence is; under "## Lessons waiting for a check" and "## Earlier gaps" only the first run of consecutive ones, as
+ * missingLessonRows and earlierGapAnswers read them.
  * Updates `current.run` ('before', 'open', 'ended'), so it is called for every line of the section, blank ones too.
  */
 function readAsTable(current, l) {
   const pipe = !l.inFence && l.line.startsWith('|');
   if (current.table === PROBES_TABLE) return pipe;
-  if (current.table !== LESSONS_TABLE) return false;
+  if (current.table !== LESSONS_TABLE && current.table !== EARLIER_TABLE) return false;
   if (pipe && current.run !== 'ended') current.run = 'open';
   else if (current.run === 'open') current.run = 'ended';
   return pipe && current.run === 'open';
@@ -4398,7 +4483,7 @@ function grillOutline(lines) {
   const unread = [];
   let current = { label: 'before its first heading', known: false };
   let seen = false;
-  const tables = { [PROBES_TABLE]: 0, [LESSONS_TABLE]: 0 };
+  const tables = { [PROBES_TABLE]: 0, [LESSONS_TABLE]: 0, [EARLIER_TABLE]: 0 };
   let prev = null;
   const once = new Set();
   // Is this line (outside a fence) one the template does not have? `once` collects the Verdict and Claims checked headings seen.
@@ -4425,7 +4510,7 @@ function grillOutline(lines) {
       const name = l.line.match(/^## (.*?)\s*$/)?.[1].toLowerCase();
       const section = GRILL_SECTIONS.find(([, n]) => n.toLowerCase() === name)?.[0];
       if (section) sections[section]++;
-      // The first "## Probes beyond the spec" and the first "## Lessons waiting for a check" are read as a table only
+      // The first "## Probes beyond the spec", "## Lessons waiting for a check" and "## Earlier gaps" are read as a table only
       // (lesson L10); anything else under them is unread.
       const table = Object.hasOwn(tables, name) && ++tables[name] === 1 ? name : null;
       current = { label: `under "${l.line.trim()}"`, known: GRILL_HEADINGS.includes(name), table, run: 'before', claims: name === 'verdict' || name === 'claims checked' };
@@ -4530,8 +4615,9 @@ export function grillFormatProblems(grill) {
   if (grill?.unclaimed > 0) problems.push(`the spec check file has ${grill.unclaimed} line(s) in its questions or gaps that are not part of an item or a bare "None."`);
   if (grill?.stray > 0) problems.push(`the spec check file has ${grill.stray} "Needs a human:" marker(s) outside the questions and gaps it can read`);
   if (grill?.unclosedFence === true) problems.push('the spec check file has a code fence that never closes');
+  // Whether an earlier item is still open is said once, in the "## Earlier gaps" table; a Repeats: yes would say it twice.
   for (const it of Array.isArray(grill?.items) ? grill.items : []) {
-    if (it?.repeats !== true && it?.repeats !== false) problems.push(`${it?.section} ${it?.n} has no readable "Repeats:" marker`);
+    if (it?.repeats === true) problems.push(`${it.section} ${it.n} is marked "Repeats: yes", but an earlier item that is still open is marked "no" in the "## Earlier gaps" table instead; remove the Repeats: line`);
   }
   return problems;
 }

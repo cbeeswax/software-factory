@@ -54,6 +54,7 @@ import {
   decideReroute,
   decideReviewRanges,
   detectedSloppy,
+  earlierGapAnswers,
   earlierGrillItems,
   editLesson,
   failureSignature,
@@ -747,15 +748,20 @@ commands.grill = ({ _, flags }) => {
   // A clear file's sections are never read; a revise or ask file the factory cannot read goes back to the agent now.
   const format = flags.result === 'clear' ? [] : grillFormatProblems(grill);
   const rewrite = format.length ? [`${file} is not in the format the factory reads (see "Output" in .claude/agents/factory-grill.md). Rewrite it; it has:`, ...format.map((p) => `- ${p}`)] : [];
+  // Every earlier item the brief lists needs its row, for clear too, so no round leaves one unanswered.
+  const earlierGaps = earlierGapAnswers({ text, file, result: flags.result, earlier: earlierFor(job) });
   // A waiting lesson needs its row for clear too: a clear spec check that skipped one is the recurrence this stops.
-  if (beyond.length || lessonRows.length || format.length) refuseSloppy(job, detectedSloppy('grill', { beyond, lessonRows, format }), [...beyond, ...lessonRows].map((p) => p.message).concat(rewrite).join('\n'));
+  if (beyond.length || lessonRows.length || earlierGaps.problems.length || format.length) {
+    const message = [...beyond, ...lessonRows, ...earlierGaps.problems].map((p) => p.message).concat(rewrite).join('\n');
+    refuseSloppy(job, detectedSloppy('grill', { beyond, lessonRows, earlierGaps: earlierGaps.problems, format }), message);
+  }
   // The spec as this round checked it: the same text the stall brake hashes below, written before any state changes.
   writeJobFile(job, 'spec-' + job.specRound + '.md', spec);
   // Backstop: spec.md edited after spec-done no longer passes its Boundary probes.
   const probes = missingBoundaryProbes(spec, cfg);
   // Committed paths, so a recommendation naming a protected file without its folder still holds.
   const files = job.worktree && existsSync(job.worktree) ? git(['ls-files', '-z'], job.worktree).split('\0').filter(Boolean) : null;
-  const next = afterGrill(job, flags.result, cfg, grill, probes.problems, files, spec);
+  const next = afterGrill(job, flags.result, cfg, grill, probes.problems, files, spec, earlierGaps.open);
   if (next.record) job.specSignatures = [...(Array.isArray(job.specSignatures) ? job.specSignatures : []), next.record];
   const probeFile = flags.result === 'clear' && probes.problems.length ? writeProbes(job, [{ title: 'Boundary probes', ...probes }]) : null;
   if (flags.result !== 'clear') recordMistake(job, 'spec', flags.result === 'ask' ? 'spec-open-question' : 'spec-gap', flags.summary === true ? file : flags.summary || file);
