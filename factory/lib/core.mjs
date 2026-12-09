@@ -27,6 +27,8 @@ export const DEFAULT_CONFIG = {
   specReview: true,
   maxSpecRounds: 2,
   maxAutoAnswers: 2,
+  // From spec round 2 the spec check reads only the sections that changed, unless more than this share of the lines did.
+  grill: { fullReadAbove: 0.4 },
   models: {
     intake: 'fable',
     decompose: 'opus',
@@ -251,6 +253,10 @@ export const DEFAULT_CONFIG = {
       'earlierGrillItems',
       'earlierGapAnswers',
       'listedEarlierItems',
+      'decideSpecScope',
+      'specSectionDiff',
+      'touchedSections',
+      'fullReadAbove',
       'specCriteria',
       'noteItems',
       'itemEvidence',
@@ -3182,13 +3188,71 @@ function earlierLines(earlier) {
   }
 }
 
+/** Text as inline code: line breakers made spaces, inside a backtick run longer than any in it, padded when it starts or ends with one. */
+function inlineCode(text) {
+  const s = text.replace(LINE_BREAKERS, ' ');
+  const fence = '`'.repeat((s.match(/`+/g) || []).reduce((n, run) => Math.max(n, run.length), 0) + 1);
+  const pad = s.startsWith('`') || s.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${s}${pad}${fence}`;
+}
+
+const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
+const CHANGE_STATUSES = ['added', 'removed', 'changed'];
+
+/** decideSpecScope's result when it has the shape that function gives, or null. May throw on a hostile getter. */
+function readableScope(scope) {
+  if (!isPlain(scope)) return null;
+  const { round, since, read, reasons, fraction, threshold, changed, touched } = scope;
+  if (!Number.isSafeInteger(round) || round < 2 || since !== round - 1) return null;
+  if (![reasons, changed, touched].every(Array.isArray)) return null;
+  if (!reasons.every((r) => isPlain(r) && SCOPE_RULES.includes(r.rule) && filled(r.detail))) return null;
+  if (!changed.every((c) => isPlain(c) && typeof c.key === 'string' && CHANGE_STATUSES.includes(c.status) && isCount(c.added) && isCount(c.removed))) return null;
+  if (!touched.every((t) => isPlain(t) && typeof t.key === 'string' && Array.isArray(t.by) && t.by.length && t.by.every(filled))) return null;
+  if (read === 'full') return reasons.length ? { read, reasons } : null;
+  if (read !== 'sections' || reasons.length || !changed.length) return null;
+  if (!isPlain(fraction) || !isCount(fraction.unmatched) || !isCount(fraction.larger) || fraction.larger < 1 || fraction.unmatched > fraction.larger) return null;
+  if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0 || threshold > 1) return null;
+  return { since, read, fraction, threshold, changed, touched };
+}
+
+const fullReadLines = (details) => [
+  '## Read the whole spec', '', 'This round, read the whole spec, not only the sections that changed, because:', '',
+  ...details.map((d) => `- ${d.replace(LINE_BREAKERS, ' ')}`), '',
+];
+const lineCount = (n) => `${n} line${n === 1 ? '' : 's'}`;
+const changeLine = ({ key, status, added, removed }) => `- ${inlineCode(key)}: ${status === 'changed' ? `changed, ${lineCount(added)} added, ${removed} removed` : `${status}, ${lineCount(status === 'added' ? added : removed)}`}`;
+
+/** The brief's "## Spec changes since round <n>" or "## Read the whole spec" section from decideSpecScope's result; [] for null. Never throws. */
+function scopeLines(scope) {
+  if (scope === null || scope === undefined) return [];
+  let s = null;
+  try {
+    s = readableScope(scope);
+  } catch {
+    s = null;
+  }
+  if (!s) return fullReadLines([SCOPE_ERROR]);
+  if (s.read === 'full') return fullReadLines(s.reasons.map((r) => r.detail));
+  const touched = s.touched.length
+    ? ['Touched sections, unchanged but naming something the change added or changed:', '', ...s.touched.map((t) => `- ${inlineCode(t.key)}, naming ${t.by.map(inlineCode).join(', ')}`), '']
+    : ['Touched sections: none.', ''];
+  return [
+    `## Spec changes since round ${s.since}`, '',
+    `\`spec-${s.since}.md\` holds the spec as round ${s.since}'s spec check read it. Raise new questions for a human, and new gaps you find by reading the spec, only in the sections listed here as changed or touched, and read the rest of the spec only to check them. The rest of the grill file is not limited by section: each item listed under "## Earlier spec check items" still needs its row in "## Earlier gaps", each row of "## Lessons waiting for a check" judges the whole spec and a gap it finds is raised wherever it sits, and "## Probes beyond the spec" and "## Claims checked" may cover any section.`, '',
+    'Changed sections:', '', ...s.changed.map(changeLine), '',
+    ...touched,
+    `${s.fraction.unmatched} of ${s.fraction.larger} lines changed. The whole spec is read when more than ${s.threshold} of them change (\`grill.fullReadAbove\`).`, '',
+  ];
+}
+
 /**
  * The page an agent reads first: what kind of job this is, how to approach it, what was learned before.
  * charter: the product charter files on the base branch ([] prints nothing), or null when they could not be listed.
  * role: null for the full brief, or one of BRIEF_ROLES for a copy with only that stage's skills and the lessons for it and for everyone.
  * earlier: earlierGrillItems' result, listed in the full and grill briefs; null, or nothing listable, adds nothing.
+ * scope: decideSpecScope's result, shown in the full and grill briefs; null adds nothing.
  */
-export function renderBrief(job, lessons, cfg = DEFAULT_CONFIG, charter = [], role = null, earlier = null) {
+export function renderBrief(job, lessons, cfg = DEFAULT_CONFIG, charter = [], role = null, earlier = null, scope = null) {
   if (role != null && !BRIEF_ROLES.includes(role)) throw new Error(`Unknown brief role ${JSON.stringify(role)}: expected one of ${BRIEF_ROLES.join(', ')}`);
   const plan = job.plan;
   const lines = [`# Job brief: ${job.title}`, '', 'Generated by the factory from the intake decision and the factory\'s memory. Read it before anything else.', ''];
@@ -3203,7 +3267,7 @@ export function renderBrief(job, lessons, cfg = DEFAULT_CONFIG, charter = [], ro
   } else lines.push('This job has not been through intake yet.', '');
   lines.push(...charterLines(charter, cfg));
   if (waiting.length) lines.push(...waitingLines(waiting, plan.specCheck === true, cfg));
-  if (!role || role === 'grill') lines.push(...earlierLines(earlier));
+  if (!role || role === 'grill') lines.push(...earlierLines(earlier), ...scopeLines(scope));
   const readable = (role ? lessons.filter((l) => l.agents.includes(role) || l.agents.includes('all')) : lessons).filter((l) => !waiting.includes(l));
   const picked = selectLessons(readable, { type: job.type, surfaces: job.surfaces }, cfg.memory.maxLessonsInBrief);
   lines.push('## Lessons from earlier jobs', '');
@@ -3212,10 +3276,10 @@ export function renderBrief(job, lessons, cfg = DEFAULT_CONFIG, charter = [], ro
   return lines.join('\n').trimEnd() + '\n';
 }
 
-/** Every brief file a job folder holds, in a fixed order: the full brief.md, then brief-<role>.md for each of BRIEF_ROLES. */
-export function renderBriefs(job, lessons, cfg = DEFAULT_CONFIG, charter = [], earlier = null) {
-  const files = { 'brief.md': renderBrief(job, lessons, cfg, charter, null, earlier) };
-  for (const role of BRIEF_ROLES) files[`brief-${role}.md`] = renderBrief(job, lessons, cfg, charter, role, earlier);
+/** Every brief file a job folder holds, in a fixed order: the full brief.md, then brief-<role>.md for each of BRIEF_ROLES. scope as renderBrief. */
+export function renderBriefs(job, lessons, cfg = DEFAULT_CONFIG, charter = [], earlier = null, scope = null) {
+  const files = { 'brief.md': renderBrief(job, lessons, cfg, charter, null, earlier, scope) };
+  for (const role of BRIEF_ROLES) files[`brief-${role}.md`] = renderBrief(job, lessons, cfg, charter, role, earlier, scope);
   return files;
 }
 
@@ -3832,6 +3896,189 @@ function codeSpans(line) {
     runs.lastIndex = spans.at(-1).end;
   }
   return spans;
+}
+
+/**
+ * The bodies codeSpans gives for `line`, in the same order, in linear time: each backtick run looks up the next run
+ * of its length through a forward-only pointer per length, where codeSpans scans the rest of the line per run.
+ */
+function spanBodies(line) {
+  const runs = [...line.matchAll(/`+/g)].map((m) => ({ at: m.index, end: m.index + m[0].length }));
+  const byLength = new Map();
+  runs.forEach((r, i) => {
+    const length = r.end - r.at;
+    if (!byLength.has(length)) byLength.set(length, { list: [], next: 0 });
+    byLength.get(length).list.push(i);
+  });
+  const bodies = [];
+  for (let i = 0; i < runs.length;) {
+    const same = byLength.get(runs[i].end - runs[i].at);
+    while (same.next < same.list.length && same.list[same.next] <= i) same.next++;
+    if (same.next === same.list.length) { i++; continue; }
+    const closer = same.list[same.next];
+    bodies.push(line.slice(runs[i].end, runs[closer].at));
+    i = closer + 1;
+  }
+  return bodies;
+}
+
+// ---------------------------------------------------------------- the round 2+ spec check's scope (#254)
+
+const PREAMBLE = '(before the first heading)';
+const SPEC_HEADING = /^ {0,3}(#{2,3})(?:[ \t]+([\s\S]*))?$/;
+
+/** A heading's text: a closing `#` run dropped by CommonMark's rule (found by a loop, not a regex), whitespace collapsed. */
+function headingText(raw) {
+  let end = raw.length;
+  while (end > 0 && raw[end - 1] === '#') end--;
+  const text = end === 0 || raw[end - 1] === ' ' || raw[end - 1] === '\t' ? raw.slice(0, end) : raw;
+  return text.split(/\s+/).filter(Boolean).join(' ');
+}
+
+/**
+ * A spec's `##` and `###` sections in order, `{ key, heading, body }`: heading is the line as read (null for the
+ * preamble), body the section's other lines. `lines` is every line, and `problems` the rule names specSectionDiff
+ * gives. Lines lose trailing whitespace, and blank ones are dropped.
+ */
+function specSections(text) {
+  const parsed = fenced(text);
+  const sections = [];
+  const lines = [];
+  let parent = PREAMBLE;
+  let section = null;
+  for (const { line: raw, inFence } of parsed) {
+    const line = raw.trimEnd();
+    if (!line.trim()) continue;
+    lines.push(line);
+    const m = inFence ? null : SPEC_HEADING.exec(line);
+    if (m) {
+      const name = headingText(m[2] ?? '');
+      if (m[1] === '##') parent = name;
+      sections.push(section = { key: m[1] === '##' ? `## ${name}` : `## ${parent} > ### ${name}`, heading: line, body: [] });
+      continue;
+    }
+    if (!section) sections.push(section = { key: PREAMBLE, heading: null, body: [] });
+    section.body.push(line);
+  }
+  const keys = new Set(sections.map((s) => s.key));
+  const problems = [
+    ...(parsed.unclosed ? ['unclosed-fence'] : []),
+    ...(keys.size < sections.length ? ['duplicate-heading'] : []),
+    ...(lines.length ? [] : ['empty-spec']),
+  ];
+  return { sections, lines, problems };
+}
+
+/** The lines of `lines` left once each line of `other` has matched one equal line, earliest occurrences first. */
+function unmatchedLines(lines, other) {
+  const left = new Map();
+  for (const l of other) left.set(l, (left.get(l) ?? 0) + 1);
+  return lines.filter((l) => {
+    const n = left.get(l) ?? 0;
+    if (n) left.set(l, n - 1);
+    return !n;
+  });
+}
+
+const pushAll = (list, more) => { for (const x of more) list.push(x); };
+const sameLines = (a, b) => a.length === b.length && a.every((l, i) => l === b[i]);
+
+/**
+ * Which `##`/`###` sections of a spec differ between two texts, and what share of its lines changed:
+ * `{ changed, fraction, changedLines, sections, problems }`. Lines are matched as multisets, so the work is linear.
+ * `changed` lists `{ key, status, added, removed }` in the current text's order, then the removed sections;
+ * `changedLines` holds the lines those entries count, from which touchedSections takes identifiers.
+ * `problems` names rules: unreadable, unclosed-fence, duplicate-heading, empty-spec or error. Pure; never throws.
+ */
+export function specSectionDiff(previous, current) {
+  const none = (problems) => ({ changed: [], fraction: null, changedLines: [], sections: 0, problems });
+  try {
+    const parsed = [previous, current].map((text) => (typeof text === 'string' ? specSections(text) : null));
+    const problems = [...new Set(parsed.flatMap((p) => (p ? p.problems : ['unreadable'])))];
+    if (problems.length) return none(problems);
+    const [before, after] = parsed;
+    const old = new Map(before.sections.map((s) => [s.key, s]));
+    const kept = new Set(after.sections.map((s) => s.key));
+    const changed = [];
+    const changedLines = [];
+    const whole = (s) => (s.heading === null ? s.body : [s.heading, ...s.body]);
+    for (const s of after.sections) {
+      const was = old.get(s.key);
+      if (!was) {
+        const lines = whole(s);
+        changed.push({ key: s.key, status: 'added', added: lines.length, removed: 0 });
+        pushAll(changedLines, lines);
+      } else if (!sameLines(was.body, s.body)) {
+        const added = unmatchedLines(s.body, was.body);
+        const removed = unmatchedLines(was.body, s.body);
+        changed.push({ key: s.key, status: 'changed', added: added.length, removed: removed.length });
+        pushAll(changedLines, added);
+        pushAll(changedLines, removed);
+      }
+    }
+    for (const s of before.sections.filter((s) => !kept.has(s.key))) {
+      const lines = whole(s);
+      changed.push({ key: s.key, status: 'removed', added: 0, removed: lines.length });
+      pushAll(changedLines, lines);
+    }
+    const larger = Math.max(before.lines.length, after.lines.length);
+    const shared = after.lines.length - unmatchedLines(after.lines, before.lines).length;
+    return { changed, fraction: { unmatched: larger - shared, larger }, changedLines, sections: after.sections.length, problems: [] };
+  } catch {
+    return none(['error']);
+  }
+}
+
+// An id such as AC2, S1, Q1.2 or AC9a, standing alone; and the word tokens identifiers and sections are compared in.
+const ID_SHAPE = /(?<![\p{L}\p{N}_])[A-Z]{1,3}\d+(?:\.\d+)*[a-z]?(?![\p{L}\p{N}_])/gu;
+const WORD_TOKEN = /[\p{L}\p{N}_]+/gu;
+const ID_TOKENS = 8;
+const tokensOf = (text) => text.toLowerCase().match(WORD_TOKEN) ?? [];
+
+/**
+ * The sections of `current` that specSectionDiff did not list as changed but that name an identifier from its
+ * `changedLines` (an inline code span's body, or an id such as AC2): `{ touched, problems }`, touched being
+ * `{ key, by }` in the spec's order, `by` in the order the identifiers were found. An identifier matches a run of
+ * whole word tokens, ignoring case, so `ac2` never matches inside `ac20`. Pure; never throws.
+ */
+export function touchedSections(diff, current) {
+  const none = (problems) => ({ touched: [], problems });
+  try {
+    if (!isPlain(diff)) return none(['error']);
+    const { changed, changedLines } = diff;
+    if (!Array.isArray(changed) || !Array.isArray(changedLines) || !changedLines.every((l) => typeof l === 'string')) return none(['error']);
+    if (typeof current !== 'string') return none(['unreadable']);
+    const { sections, problems } = specSections(current);
+    if (problems.length) return none(problems);
+    const ids = new Map();
+    const add = (text) => {
+      const id = tokensOf(text).slice(0, ID_TOKENS).join(' ');
+      if (id && !ids.has(id)) ids.set(id, ids.size);
+    };
+    for (const line of changedLines) {
+      for (const body of spanBodies(line)) add(body);
+      for (const m of line.matchAll(ID_SHAPE)) add(m[0]);
+    }
+    const skip = new Set(changed.filter(isPlain).map((c) => c.key));
+    const touched = [];
+    for (const s of ids.size ? sections : []) {
+      if (skip.has(s.key)) continue;
+      const tokens = (s.heading === null ? s.body : [s.heading, ...s.body]).flatMap(tokensOf);
+      const by = new Set();
+      for (let i = 0; i < tokens.length; i++) {
+        let window = tokens[i];
+        for (let w = 1; ; w++) {
+          if (ids.has(window)) by.add(window);
+          if (w === ID_TOKENS || i + w === tokens.length) break;
+          window = `${window} ${tokens[i + w]}`;
+        }
+      }
+      if (by.size) touched.push({ key: s.key, by: [...by].sort((a, b) => ids.get(a) - ids.get(b)) });
+    }
+    return { touched, problems: [] };
+  } catch {
+    return none(['error']);
+  }
 }
 
 const stringList = (list) => (Array.isArray(list) ? list.filter((a) => typeof a === 'string' && a) : []);
@@ -4597,6 +4844,98 @@ export function earlierGrillItems(job, texts) {
     return { rounds, items, unreadable };
   } catch {
     return { rounds: [], items: [], unreadable: [] };
+  }
+}
+
+// Every reason decideSpecScope gives for a full read, in the order it lists them.
+const SCOPE_RULES = ['no-snapshot', 'unreadable', 'empty-spec', 'unclosed-fence', 'duplicate-heading', 'unchanged', 'over-threshold', 'config', 'design-changed', 'human-feedback', 'error'];
+const SCOPE_ERROR = 'The factory could not work out what changed.';
+const HUMAN_FEEDBACK_KINDS = ['human-answer', 'human-correction'];
+const timeOf = (at) => (typeof at === 'string' ? Date.parse(at) : NaN);
+
+/**
+ * Whether a human gave feedback since the previous spec check began: 'gave', 'unknown' when the history or the
+ * mistakes cannot tell, or null. Every feedback records a human mistake; accepting the recommendations records none.
+ */
+function feedbackSince(history, mistakes) {
+  const grills = Array.isArray(history) ? history.filter((h) => isPlain(h) && h.stage === 'grill') : [];
+  const start = grills.length >= 2 ? timeOf(grills.at(-2).at) : NaN;
+  let unknown = Number.isNaN(start) || !(mistakes === undefined || Array.isArray(mistakes));
+  for (const m of Array.isArray(mistakes) ? mistakes : []) {
+    if (!isPlain(m) || !HUMAN_FEEDBACK_KINDS.includes(m.kind)) continue;
+    const at = timeOf(m.at);
+    if (Number.isNaN(at)) unknown = true;
+    else if (at >= start) return 'gave';
+  }
+  return unknown ? 'unknown' : null;
+}
+
+/**
+ * How much of the spec a round 2+ spec check reads: `{ round, since, read, reasons, fraction, threshold, changed,
+ * touched }`, read being 'sections' (only the changed and touched sections) or 'full' with every reason found.
+ * input: `{ job, previous, current, designBefore, designNow }`, each text a string, null when its file does not
+ * exist, or anything else when it could not be read (spec-<since>.md, spec.md, design-<since>.md, design.md).
+ * Null when the job is not in stage grill from spec round 2. Pure; never throws: a throw is a full read.
+ */
+export function decideSpecScope(input, cfg = DEFAULT_CONFIG) {
+  let job;
+  let round;
+  try {
+    if (!isPlain(input)) return null;
+    job = input.job;
+    if (!isPlain(job) || job.stage !== 'grill') return null;
+    round = job.specRound;
+    if (!Number.isSafeInteger(round) || round < 2) return null;
+  } catch {
+    return null;
+  }
+  const since = round - 1;
+  const full = (reasons) => ({ round, since, read: 'full', reasons, fraction: null, threshold: null, changed: [], touched: [] });
+  try {
+    const { previous, current, designBefore, designNow } = input;
+    const { history, mistakes } = job;
+    const raw = cfg?.grill?.fullReadAbove;
+    const threshold = typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : null;
+    const found = new Map();
+    const textOrNull = (t) => typeof t === 'string' || t === null;
+    if (previous === null) found.set('no-snapshot', `\`spec-${since}.md\`, the spec as round ${since} checked it, is missing, so the factory cannot tell what changed.`);
+    const unread = [[textOrNull(previous), `spec-${since}.md`], [typeof current === 'string', 'spec.md'], [textOrNull(designBefore), `design-${since}.md`], [textOrNull(designNow), 'design.md']]
+      .filter(([ok]) => !ok).map(([, name]) => `\`${name}\``);
+    if (unread.length) found.set('unreadable', `The factory could not read ${unread.join(', ')}.`);
+    const diff = typeof previous === 'string' && typeof current === 'string' ? specSectionDiff(previous, current) : null;
+    const copy = `The spec or its round-${since} copy`;
+    const parseDetails = {
+      'empty-spec': `${copy} has no text.`,
+      'unclosed-fence': `${copy} has a code fence that never closes, so its sections cannot be told apart.`,
+      'duplicate-heading': `${copy} has two sections under the same heading, so they cannot be told apart.`,
+    };
+    for (const p of diff?.problems ?? []) if (Object.hasOwn(parseDetails, p)) found.set(p, parseDetails[p]);
+    const read = diff && !diff.problems.length;
+    const touched = read ? touchedSections(diff, current) : null;
+    if (diff?.problems.includes('error') || touched?.problems.length) found.set('error', SCOPE_ERROR);
+    if (read && !diff.changed.length) found.set('unchanged', `No section changed since round ${since}: the spec is the same, or only its sections moved.`);
+    if (read && threshold === 0) found.set('over-threshold', '`grill.fullReadAbove` is 0, so the whole spec is always read.');
+    else if (read && threshold !== null && diff.fraction.unmatched / diff.fraction.larger > threshold) {
+      found.set('over-threshold', `${diff.fraction.unmatched} of ${diff.fraction.larger} lines changed, more than \`grill.fullReadAbove\` (${threshold}) of the spec.`);
+    }
+    if (threshold === null) found.set('config', '`grill.fullReadAbove` is not a number from 0 to 1, so the factory cannot tell how much change is too much.');
+    if (textOrNull(designBefore) && textOrNull(designNow)) {
+      const flat = (t) => t.replace(/\s+/g, ' ').trim();
+      if (designBefore === null && designNow !== null) found.set('design-changed', `\`design.md\` has no copy from round ${since} to compare (the round may predate design copies), so it counts as changed.`);
+      else if (designBefore !== null && designNow === null) found.set('design-changed', `\`design.md\` was removed since round ${since}.`);
+      else if (designBefore !== null && flat(designBefore) !== flat(designNow)) found.set('design-changed', `\`design.md\` changed since round ${since}.`);
+    }
+    const feedback = feedbackSince(history, mistakes);
+    if (feedback === 'gave') found.set('human-feedback', `A human gave feedback since round ${since}'s spec check began.`);
+    if (feedback === 'unknown') found.set('human-feedback', `The factory could not tell whether a human gave feedback since round ${since}'s spec check began.`);
+    const reasons = SCOPE_RULES.filter((rule) => found.has(rule)).map((rule) => ({ rule, detail: found.get(rule) }));
+    const narrow = !reasons.length;
+    return {
+      round, since, read: narrow ? 'sections' : 'full', reasons, fraction: read ? diff.fraction : null, threshold,
+      changed: narrow ? diff.changed : [], touched: narrow ? touched.touched : [],
+    };
+  } catch {
+    return full([{ rule: 'error', detail: SCOPE_ERROR }]);
   }
 }
 
