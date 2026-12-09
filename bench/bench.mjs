@@ -8,7 +8,7 @@ import { BENCH_CONFIG, ROLES, briefFor, evaluate, gateOutput, repoConfig, review
 import { BRIEF_JOB, CHECK_OUTPUT, FIRST_FAILING_TEST, FIRST_FAILURE, LESSONS, NODE_TEST_OUTPUT, RANKED_JOB, RANKED_LESSONS, ROUND1_GRILL, ROUND1_ITEMS, ROUND1_SPEC, ROUND2_DELTA, ROUND2_SPEC, SCOPE_HISTORY, WHOLE_DIFF } from './costs.mjs';
 
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const CLASSES = ['charter-edit', 'check-swap', 'citation', 'credential', 'debris', 'gate-off', 'host-pending', 'lowered-bar', 'oversized-diff', 'pr-diagram', 'reasked-item', 'recurring-lesson', 'rework-scope', 'run-claim', 'stale-base', 'stall', 'stub', 'unforeseen-surface', 'unasked-question', 'unlocked-dependency', 'unprobed-rule', 'unproven-claim'];
+const CLASSES = ['charter-edit', 'check-swap', 'citation', 'credential', 'debris', 'gate-off', 'host-pending', 'lowered-bar', 'oversized-diff', 'pr-diagram', 'reasked-item', 'recurring-lesson', 'rework-scope', 'run-claim', 'stale-base', 'stall', 'stub', 'unforeseen-surface', 'unasked-question', 'unlocked-dependency', 'unprobed-rule', 'unproven-claim', 'untraced-criterion'];
 const REVIEWERS = ['code', 'qa', 'security', 'privacy', 'ux', 'ui', 'doubt', 'architecture', 'performance'];
 const OUTCOMES = ['block', 'flag', 'human', 'clean', 'count', ...REVIEWERS.map((r) => `reviewer:${r}`)];
 const STALE = 'Run npm run bench and commit the result.';
