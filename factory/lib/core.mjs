@@ -745,7 +745,7 @@ function substanceSections(text) {
       open = add({ type: 'paragraph', lines: [line], indent: indentOf(line) });
     }
     if (!inFence) fence = null;
-    blank = !inFence && !heading && line === '';
+    blank = !inFence && line === '';
     [beforeThat, before] = [before, kind];
   }
   if (new Set(sections.map((s) => s.json)).size < sections.length) return null;
