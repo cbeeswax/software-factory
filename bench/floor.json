@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 80,
+  "detected": 81,
   "falsePositivesMax": 0,
   "replayFindingsMax": 1,
   "byClass": {
@@ -15,7 +15,7 @@
     "pr-diagram": { "detected": 7 },
     "recurring-lesson": { "detected": 4 },
     "stale-base": { "detected": 7 },
-    "stall": { "detected": 10 },
+    "stall": { "detected": 11 },
     "stub": { "detected": 3 },
     "unforeseen-surface": { "detected": 4 },
     "unasked-question": { "detected": 5 },

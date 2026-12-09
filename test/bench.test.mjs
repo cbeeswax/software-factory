@@ -94,6 +94,13 @@ test('each recurring-lesson case blocks only for the unanswered lesson, and the 
   for (const id of ['answered', 'nothing-waiting']) assert.deepEqual(fired(id), [], id);
 });
 
+test('each spec-loop stall case fires only its own rule, an unanswered earlier gap blocks alone, and the clean twins fire nothing (#253)', () => {
+  const fired = (id) => evaluate(cases.find((c) => c.id === `stall/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  assert.deepEqual(fired('spec-earlier-gap-unanswered'), ['grill:block:earlier-gaps']);
+  for (const id of ['spec-earlier-gaps-closed', 'spec-new-gap']) assert.deepEqual(fired(id), [], id);
+  for (const id of ['spec-gap-repeated', 'spec-unchanged', 'spec-same-probe-failure', 'spec-ask-repeated']) assert.deepEqual(fired(id), ['stall:human:spec-stall'], id);
+});
+
 test('each pr-diagram case blocks once per problem in its description, through the pr probe only, and the clean twins fire nothing', () => {
   const signals = (id) => evaluate(cases.find((c) => c.id === `pr-diagram/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
   const block = 'pr:block:pr-description';
