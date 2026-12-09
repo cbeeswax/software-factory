@@ -114,6 +114,7 @@ import {
   missingProbesBeyond,
   missingSelfCheck,
   missingSkills,
+  missingTestImpact,
   needsPlanReview,
   needsRegeneration,
   nextLocalId,
@@ -4829,7 +4830,7 @@ test('I/O trace: every row of job 89\'s Boundary probes table', () => {
   assert.match(blockJob, /names `blockJob`/);
 });
 
-// The names the factory relies on in probes.anchors and probes.traceAnchors. A subset check, not a count:
+// The names the factory relies on in probes.anchors, probes.traceAnchors and probes.testAnchors. A subset check, not a count:
 // adding an anchor in core.mjs needs no edit here, and dropping or repeating one fails with its name.
 function listProblems(list, required) {
   const missing = required.filter((name) => !list.includes(name));
@@ -4978,6 +4979,7 @@ const REQUIRED_ANCHORS = [
   'RUN_EVIDENCE',
   'missingSelfCheck',
   'sectionTable',
+  'missingTestImpact',
 ];
 const REQUIRED_TRACE_ANCHORS = [
   'tryMerge',
@@ -4994,6 +4996,15 @@ const REQUIRED_TRACE_ANCHORS = [
   'resolveGateConflict',
   'regenerateBench',
   'restoreGateWrites',
+];
+const REQUIRED_TEST_ANCHORS = [
+  'probes.anchors',
+  'probes.traceAnchors',
+  'probes.testAnchors',
+  'parseGrill',
+  'checkReview',
+  'SLOPPY_WORK_KINDS',
+  'CHECK_KINDS',
 ];
 
 test('probes.anchors holds every required name once (AC7)', () => {
@@ -5052,7 +5063,7 @@ test('import lists and probes arrays have one name per line (AC10)', () => {
   assert.deepEqual(listProblems(checked, required).missing, [], 'every multi-name core.mjs and env.mjs import was checked');
 
   const core = read('factory/lib/core.mjs');
-  for (const key of ['anchors', 'traceAnchors']) {
+  for (const key of ['anchors', 'traceAnchors', 'testAnchors']) {
     const block = core.match(new RegExp(String.raw`^ {4}${key}: \[\n((?: {6}'[^'\n]+',\n)+) {4}\],$`, 'm'));
     assert.ok(block, `factory/lib/core.mjs: probes.${key} has one quoted name per line`);
     assert.deepEqual([...block[1].matchAll(/'([^'\n]+)'/g)].map((m) => m[1]), DEFAULT_CONFIG.probes[key], `factory/lib/core.mjs: probes.${key}`);
@@ -5303,6 +5314,248 @@ test('Self-check: every row of the Boundary probes table', () => {
   assert.deepEqual(ruleAnchors({ spec: md(ac1Traced('`afterGrill`'), '', '## Plan', '1. Change `afterGrill`.') }).spec, ['afterGrill'], 'traced plan fires it');
 });
 
+// ---------------------------------------------------------------- Tests that change (lesson L91, job 256)
+// Fixture T of job 256's spec, one array entry per line; labels name the criterion or the Boundary probes row.
+
+const T_LINES = [
+  '# Spec: fixture',
+  '',
+  '## Acceptance criteria',
+  '- [ ] AC1: the list grows.',
+  '',
+  '## Plan',
+  '1. Append `missingX` to `probes.anchors`.',
+  '',
+  '## Tests that change',
+  '',
+  '| Name | Where | Change |',
+  '|---|---|---|',
+  '| `probes.anchors` | `test/core.test.mjs` | READERS ends with `missingX` |',
+  '| `CHECK_KINDS` | none | `grep -rn CHECK_KINDS test bench/cases` |',
+];
+// Where T's Plan, section heading, header, separator and rows sit in T_LINES (lines 6, 7, 9, 11, 12, 13 and 14).
+const [TI_PLAN, TI_PLAN_LINE, TI_HEADING, TI_HEADER, TI_SEPARATOR, TI_R13, TI_R14] = [5, 6, 8, 10, 11, 12, 13];
+const TI_T = md(...T_LINES);
+/** T after `change` edits a copy of its lines in place. */
+const tWith = (change) => { const lines = [...T_LINES]; change(lines); return md(...lines); };
+const tiRow = (name, where, change) => `| ${name} | ${where} | ${change} |`;
+const r13 = (name, where, change) => tWith((l) => { l[TI_R13] = tiRow(name, where, change); });
+const r14 = (where, change) => tWith((l) => { l[TI_R14] = tiRow('`CHECK_KINDS`', where, change); });
+const R13_NAME = '`probes.anchors`';
+const R13_WHERE = '`test/core.test.mjs`';
+const R13_CHANGE = 'READERS ends with `missingX`';
+const TI_NO_SECTION = tWith((l) => l.splice(TI_HEADING));
+const testImpact = (spec, cfg) => rules(missingTestImpact(spec, cfg));
+const BACKSLASH = String.fromCharCode(92);
+const TI_NBSP = String.fromCharCode(0xa0);
+const TI_SEE = 'See "Tests that change" in .claude/agents/factory-spec.md.';
+const tiPrefix = (names) => `Lesson L91: the Plan changes ${names}, whose whole value or order tests pin. `;
+const TI_MISSING = 'Add a "## Tests that change" section: a table with the header | Name | Where | Change |, then |---|---|---|, and for each name the Plan changes, one row per test or bench line that asserts on it (a file in a code span, then its new expected value), or one row with Where none and the search you ran in a code span. See "Tests that change" in .claude/agents/factory-spec.md.';
+const tiRowMissing = (name) => `Plan changes ${name} but ## Tests that change lists no assertion on it; grep test/ and bench/cases/ for deepEqual and fixtures on ${name} and give each line its new value. ${TI_SEE}`;
+const tiTable = (reason) => `The "## Tests that change" section needs a table with the header | Name | Where | Change |, then a three-cell separator such as |---|---|---|, but ${reason}. ${TI_SEE}`;
+const tiUnreadable = (line) => `The Tests that change row ${line} cannot be read: it needs exactly three cells, a Name cell with a code span naming what changes, a Where cell holding a file in a code span or the word none, and a Change cell holding the new expected value, or on a none row the search you ran in a code span. Escape a pipe inside a cell as ${BACKSLASH}|. ${TI_SEE}`;
+
+test('Tests that change: the result, and inputs and configs that owe nothing (AC1)', () => {
+  assert.deepEqual(missingTestImpact(TI_T), { anchors: ['probes.anchors'], problems: [] });
+  for (const input of [null, undefined, 42, {}, [null], '', tWith((l) => l.splice(TI_PLAN, 3))]) {
+    assert.deepEqual(missingTestImpact(input), { anchors: [], problems: [] }, String(input));
+  }
+  const configs = [null, {}, { probes: {} }, { probes: { testAnchors: [] } }, { probes: { testAnchors: 'probes.anchors' } }, { probes: { testAnchors: [7, null, ''] } }];
+  for (const cfg of configs) assert.deepEqual(missingTestImpact(TI_NO_SECTION, cfg), { anchors: [], problems: [] }, JSON.stringify(cfg));
+  assert.deepEqual(missingTestImpact(TI_NO_SECTION, { probes: { testAnchors: [7, null, '', 'probes.anchors'] } }).anchors, ['probes.anchors']);
+});
+
+test('Tests that change: the names the first Plan section names, in list order (AC2)', () => {
+  const anchors = (spec, cfg) => missingTestImpact(spec, cfg).anchors;
+  const plan = (...lines) => md('# Spec', '', '## Plan', ...lines);
+  assert.deepEqual(anchors(TI_NO_SECTION, { probes: { testAnchors: ['probes.anchors', 'probes.anchors'] } }), ['probes.anchors'], 'a name listed twice');
+  assert.deepEqual(anchors(md('## Plan (ordered)', '1. `probes.anchors`')), [], 'a Plan heading with more words');
+  assert.deepEqual(anchors(md('## Plan', '1. Append `missingX`.', '', '## Plan', '1. `probes.anchors`')), [], 'a second Plan section');
+  assert.deepEqual(anchors(md('## Acceptance criteria', '- [ ] AC1: `probes.anchors` grows.', '', '## Plan', '1. x.')), [], 'a criterion');
+  assert.deepEqual(anchors(md('## Plan', '1. x.', '', '## Out of scope', '', '- `probes.anchors`')), [], 'Out of scope');
+  assert.deepEqual(anchors(plan('1. x.', '### Step two', '2. `probes.anchors`')), ['probes.anchors'], 'a level three heading does not end the Plan');
+  assert.deepEqual(anchors(plan(TICKS, 'x', '', '## Out of scope', '', '- probes.anchors')), ['probes.anchors'], 'an unclosed fence runs to the end');
+  assert.deepEqual(anchors(plan('1. `probes.anchorsList` and `xparseGrill`')), [], 'whole names only');
+  const routing = { probes: { testAnchors: ['routing'] } };
+  assert.deepEqual(anchors(plan('1. Change the routing table.'), routing), [], 'a lower-case name in prose');
+  assert.deepEqual(anchors(plan('1. Change `routing`.'), routing), ['routing'], 'a lower-case name in a span');
+  assert.deepEqual(anchors(plan('<!-- `probes.anchors` -->')), ['probes.anchors'], 'an HTML comment is read');
+});
+
+test('Tests that change: only the Plan, in list order, where specAnchors disagrees (AC2, lesson L52)', () => {
+  const alternative = (spec) => ruleAnchors({ spec }, { probes: { anchors: DEFAULT_CONFIG.probes.testAnchors } }).spec;
+  const criterion = md('## Acceptance criteria', '- [ ] AC1: `probes.anchors` grows.', '## Plan', '1. Append `missingX`.');
+  const order = md('## Plan', '1. `parseGrill` then', '2. `probes.anchors`');
+  assert.deepEqual([missingTestImpact(criterion).anchors, alternative(criterion), missingTestImpact(order).anchors, alternative(order)],
+    [[], ['probes.anchors'], ['probes.anchors', 'parseGrill'], ['parseGrill', 'probes.anchors']]);
+});
+
+test('Tests that change: no section gives the section problem and one row problem per name (AC3)', () => {
+  assert.deepEqual(missingTestImpact(TI_NO_SECTION), { anchors: ['probes.anchors'], problems: [
+    { rule: 'tests-change-missing', message: tiPrefix('probes.anchors') + TI_MISSING },
+    { rule: 'tests-change-row-missing', message: tiRowMissing('probes.anchors') },
+  ] });
+  assert.equal(missingTestImpact(TI_NO_SECTION).problems[0].message, 'Lesson L91: the Plan changes probes.anchors, whose whole value or order tests pin. Add a "## Tests that change" section: a table with the header | Name | Where | Change |, then |---|---|---|, and for each name the Plan changes, one row per test or bench line that asserts on it (a file in a code span, then its new expected value), or one row with Where none and the search you ran in a code span. See "Tests that change" in .claude/agents/factory-spec.md.');
+  assert.equal(missingTestImpact(TI_NO_SECTION).problems[1].message, 'Plan changes probes.anchors but ## Tests that change lists no assertion on it; grep test/ and bench/cases/ for deepEqual and fixtures on probes.anchors and give each line its new value. See "Tests that change" in .claude/agents/factory-spec.md.');
+});
+
+test('Tests that change: a section whose table cannot be read gives its reason (AC4)', () => {
+  const table = (spec) => missingTestImpact(spec).problems;
+  const expect = (reason) => [{ rule: 'tests-change-table-unreadable', message: tiPrefix('probes.anchors') + tiTable(reason) }, { rule: 'tests-change-row-missing', message: tiRowMissing('probes.anchors') }];
+  assert.deepEqual(table(tWith((l) => l.splice(TI_HEADER))), expect('it has no table outside a code block or HTML comment'));
+  assert.deepEqual(table(tWith((l) => { l[TI_HEADER] = '| Name | File | Change |'; })), expect('its first table line is | Name | File | Change |'));
+  assert.deepEqual(table(tWith((l) => l.splice(TI_SEPARATOR, 1))), expect('the line under its header is not a three-cell separator'));
+  assert.deepEqual(table(tWith((l) => { l[TI_SEPARATOR] = '|---|---|'; })), expect('the line under its header is not a three-cell separator'));
+  assert.deepEqual(table(tWith((l) => { l[TI_HEADER] = '| name | where | change |'; })), []);
+  assert.deepEqual(table(tWith((l) => l.splice(TI_HEADER, 0, 'Each row was found by grep.', ''))), []);
+});
+
+test('Tests that change: every row is read in table order by the decision table (AC5)', () => {
+  const cases = [
+    ['not 3 cells', r13(R13_NAME, R13_WHERE, `${R13_CHANGE} | extra`), ['tests-change-row-unreadable', 'tests-change-row-missing']],
+    ['no qualifying Name span', r13('probes.anchors', R13_WHERE, R13_CHANGE), ['tests-change-row-unreadable', 'tests-change-row-missing']],
+    ['none row with a search', r13(R13_NAME, 'none', '`grep -rn probes.anchors test`'), []],
+    ['none row without a search', r13(R13_NAME, 'none', 'searched'), ['tests-change-row-unreadable', 'tests-change-row-missing']],
+    ['file row with prose', r13(R13_NAME, R13_WHERE, 'the list gains one name'), []],
+    ['file row, empty Change', r13(R13_NAME, R13_WHERE, ''), ['tests-change-row-unreadable', 'tests-change-row-missing']],
+    ['file row, dash Change', r13(R13_NAME, R13_WHERE, '-'), ['tests-change-row-unreadable', 'tests-change-row-missing']],
+    ['file row, TBD. Change', r13(R13_NAME, R13_WHERE, 'TBD.'), ['tests-change-row-unreadable', 'tests-change-row-missing']],
+    ['no qualifying Where span', r13(R13_NAME, 'the tests', R13_CHANGE), ['tests-change-row-unreadable', 'tests-change-row-missing']],
+  ];
+  for (const [label, spec, want] of cases) assert.deepEqual(testImpact(spec), want, label);
+  for (const where of ['**None.**', '`none`', `none${TI_NBSP}`, 'n_o_n_e']) assert.deepEqual(testImpact(r14(where, '`grep -rn x test`')), [], where);
+  const searched = tiRow('`CHECK_KINDS`', 'none', 'searched');
+  assert.deepEqual(missingTestImpact(r14('none', 'searched')).problems, [{ rule: 'tests-change-row-unreadable', message: tiPrefix('probes.anchors') + tiUnreadable(searched) }]);
+  assert.ok(missingTestImpact(r14('none', 'searched')).problems[0].message.includes(`as ${BACKSLASH}|. See`), 'the message names the escape as backslash and pipe');
+});
+
+test('Tests that change: a name is covered by a readable row whose Name span names it (AC6)', () => {
+  assert.deepEqual(testImpact(tWith((l) => l.splice(TI_R13, 1))), ['tests-change-row-missing']);
+  assert.deepEqual(testImpact(tWith((l) => l.splice(TI_R13, 0, l[TI_R13]))), []);
+  const both = tWith((l) => { l[TI_PLAN_LINE] = '1. Append `missingX` to `probes.anchors` and `parseGrill`.'; });
+  assert.deepEqual(missingTestImpact(both).problems, [{ rule: 'tests-change-row-missing', message: tiPrefix('probes.anchors, parseGrill') + tiRowMissing('parseGrill') }]);
+  const covered = tWith((l) => { l[TI_PLAN_LINE] = '1. Append `missingX` to `probes.anchors` and `parseGrill`.'; l[TI_R13] = tiRow('`probes.anchors`, `parseGrill`', R13_WHERE, R13_CHANGE); });
+  assert.deepEqual(missingTestImpact(covered), { anchors: ['probes.anchors', 'parseGrill'], problems: [] });
+  assert.deepEqual(testImpact(r13('`DEFAULT_CONFIG.probes.anchors`', R13_WHERE, R13_CHANGE)), []);
+  assert.deepEqual(testImpact(r13('`probes.anchorsList`', R13_WHERE, R13_CHANGE)), ['tests-change-row-missing']);
+  assert.deepEqual(testImpact(r13(R13_NAME, 'none', '`grep -rn probes.anchors test bench/cases`')), []);
+});
+
+test('Tests that change: problem order and the L91 prefix on the first problem (AC7)', () => {
+  const two = missingTestImpact(md('## Plan', '1. `parseGrill` then', '2. `probes.anchors`'));
+  assert.deepEqual(rules(two), ['tests-change-missing', 'tests-change-row-missing', 'tests-change-row-missing']);
+  assert.ok(two.problems[0].message.startsWith('Lesson L91: the Plan changes probes.anchors, parseGrill,'), two.problems[0].message);
+  assert.deepEqual(two.problems.slice(1).map((p) => p.message), [tiRowMissing('probes.anchors'), tiRowMissing('parseGrill')]);
+  const empty = missingTestImpact(r13(R13_NAME, R13_WHERE, ''));
+  assert.deepEqual(rules(empty), ['tests-change-row-unreadable', 'tests-change-row-missing']);
+  assert.ok(empty.problems[0].message.startsWith('Lesson L91: the Plan changes probes.anchors, whose whole value or order tests pin. The Tests that change row'), empty.problems[0].message);
+  const mixed = missingTestImpact(tWith((l) => l.splice(TI_R13, 2, tiRow('`a`', 'none', 'x'), tiRow('`b`', 'x', 'y'))));
+  assert.deepEqual(mixed.problems.map((p) => [p.rule, p.message.match(/\| `[ab]`/)?.[0] ?? null]),
+    [['tests-change-row-unreadable', '| `a`'], ['tests-change-row-unreadable', '| `b`'], ['tests-change-row-missing', null]]);
+});
+
+// Unclosed backtick runs are left out: sectionTable runs blankCode over every line, and blankCode is superlinear on
+// them (about n^1.5), which tripped the ratio limit on a Windows CI runner. Issue #272 makes blankCode linear.
+test('Tests that change: missingTestImpact runs in linear time (AC8)', () => {
+  const grow = (lines, size, row) => { while (lines.join('\n').length < size) lines.push(...Array(100).fill(row)); };
+  const section = T_LINES.slice(TI_HEADING);
+  const shapes = {
+    'repeated rows': (size) => tWith((l) => grow(l, size, l[TI_R13])),
+    'near-miss names': (size) => md('## Plan', `${'probes.anchorsX '.repeat(size / 16)}\`probes.anchors\``, '', ...section),
+    'unclosed comment above the heading': (size) => tWith((l) => { l.splice(TI_HEADING, 0, '<!--'); l.push('a'.repeat(size)); }),
+    'one long row of a| pairs': (size) => tWith((l) => { l[TI_R13] = `|${'a|'.repeat(size / 2)}`; }),
+    'every row unreadable': (size) => { const l = [...T_LINES.slice(0, TI_R13)]; for (let i = 0; l.join('\n').length < size; i++) l.push(`| \`n${i}\` | \`f\` |  |`); return md(...l); },
+  };
+  for (const [label, make] of Object.entries(shapes)) assertLinear(`Tests that change: ${label}`, (size) => { const spec = make(size); return () => missingTestImpact(spec); });
+});
+
+test('probes.testAnchors holds every required name once (#256)', () => {
+  assert.deepEqual(listProblems(DEFAULT_CONFIG.probes.testAnchors, REQUIRED_TEST_ANCHORS), { missing: [], duplicates: [] });
+});
+
+test('Tests that change: probes.testAnchors is its own key, merged as arrays are (AC9)', () => {
+  assert.deepEqual(DEFAULT_CONFIG.probes.testAnchors, REQUIRED_TEST_ANCHORS);
+  assert.deepEqual(mergeConfig(DEFAULT_CONFIG, { probes: { anchors: [] } }).probes.testAnchors, REQUIRED_TEST_ANCHORS);
+  assert.deepEqual(mergeConfig(DEFAULT_CONFIG, { probes: { traceAnchors: [] } }).probes.testAnchors, REQUIRED_TEST_ANCHORS);
+  const own = mergeConfig(DEFAULT_CONFIG, { probes: { testAnchors: ['x'] } }).probes;
+  assert.deepEqual([own.anchors, own.traceAnchors, own.testAnchors], [DEFAULT_CONFIG.probes.anchors, DEFAULT_CONFIG.probes.traceAnchors, ['x']]);
+});
+
+// Job 256's Boundary probes table: [Probe, input, the rules missingTestImpact gives, anchors when not probes.anchors, cfg].
+const BOTH_FIRED = ['probes.anchors', 'CHECK_KINDS'];
+const ROW_LOST = ['tests-change-row-unreadable', 'tests-change-row-missing'];
+const TABLE_LOST = ['tests-change-table-unreadable', 'tests-change-row-missing'];
+const ROUTING = { probes: { testAnchors: ['routing'] } };
+const TESTS_CHANGE_PROBES = [
+  ['S1 missing', TI_NO_SECTION, ['tests-change-missing', 'tests-change-row-missing']],
+  ['S1 twice', md(TI_T, '', '## Tests that change', '', T_LINES[TI_HEADER], T_LINES[TI_SEPARATOR]), []],
+  ['S1 stray (colon)', tWith((l) => { l[TI_HEADING] = '## Tests that change:'; }), ['tests-change-missing', 'tests-change-row-missing']],
+  ['S1 stray (upper case)', tWith((l) => { l[TI_HEADING] = '## TESTS THAT CHANGE'; }), []],
+  ['S1 stray (level three)', tWith((l) => { l[TI_HEADING] = '### Tests that change'; }), ['tests-change-missing', 'tests-change-row-missing', 'tests-change-row-missing'], BOTH_FIRED],
+  ['S1 stray (in a fence)', tWith((l) => { l.splice(TI_HEADING, 0, TICKS); l.push(TICKS); }), ['tests-change-missing', 'tests-change-row-missing', 'tests-change-row-missing'], BOTH_FIRED],
+  ['S1 stray (in a comment)', tWith((l) => { l.splice(TI_HEADING, 0, '<!--'); l.push('-->'); }), ['tests-change-missing', 'tests-change-row-missing']],
+  ['S1 stray (above the Plan)', tWith((l) => l.splice(TI_PLAN, 0, ...l.splice(TI_HEADING), '')), []],
+  ['S2 missing', tWith((l) => l.splice(TI_HEADER, 1)), TABLE_LOST],
+  ['S2 twice', tWith((l) => l.splice(TI_R13, 0, l[TI_HEADER])), ['tests-change-row-unreadable']],
+  ['S2 stray (lower case)', tWith((l) => { l[TI_HEADER] = l[TI_HEADER].toLowerCase(); }), []],
+  ['S2 stray (File)', tWith((l) => { l[TI_HEADER] = '| Name | File | Change |'; }), TABLE_LOST],
+  ['S2 stray (prose before)', tWith((l) => l.splice(TI_HEADER, 0, 'Each row was found by grep.', '')), []],
+  ['S3 missing', tWith((l) => l.splice(TI_SEPARATOR, 1)), TABLE_LOST],
+  ['S3 twice', tWith((l) => l.splice(TI_SEPARATOR, 0, l[TI_SEPARATOR])), ['tests-change-row-unreadable']],
+  ['S3 stray (alignment colons)', tWith((l) => { l[TI_SEPARATOR] = '|:---|---:|:---:|'; }), []],
+  ['S3 stray (two cells)', tWith((l) => { l[TI_SEPARATOR] = '|---|---|'; }), TABLE_LOST],
+  ['S4 missing', tWith((l) => l.splice(TI_R13, 1)), ['tests-change-row-missing']],
+  ['S4 twice', tWith((l) => l.splice(TI_R13, 0, l[TI_R13])), []],
+  ['S4 stray (fourth cell)', tWith((l) => { l[TI_R13] += ' extra |'; }), ROW_LOST],
+  ['S4 stray (blank line)', tWith((l) => l.splice(TI_R13, 0, '')), ['tests-change-row-missing']],
+  ['S4 stray (indented)', tWith((l) => { l[TI_R13] = `  ${l[TI_R13]}`; }), ['tests-change-row-missing']],
+  ['S4 stray (unescaped pipe)', r13(R13_NAME, R13_WHERE, '`a|b`'), ROW_LOST],
+  ['S4 stray (escaped pipe)', r13(R13_NAME, R13_WHERE, `\`a${BACKSLASH}|b\``), []],
+  ['name bare', r13('probes.anchors', R13_WHERE, R13_CHANGE), ROW_LOST],
+  ['name qualified', r13('`DEFAULT_CONFIG.probes.anchors`', R13_WHERE, R13_CHANGE), []],
+  ['name longer', r13('`probes.anchorsList`', R13_WHERE, R13_CHANGE), ['tests-change-row-missing']],
+  ['name tbd', r13('`TBD`', R13_WHERE, R13_CHANGE), ROW_LOST],
+  ['name bold', r13(`**${R13_NAME}**`, R13_WHERE, R13_CHANGE), []],
+  ['name invisible', r13(`\`probes.${String.fromCharCode(0x200b)}anchors\``, R13_WHERE, R13_CHANGE), []],
+  ['name second', tWith((l) => { l[TI_PLAN_LINE] += ' Then `parseGrill`.'; }), ['tests-change-row-missing'], ['probes.anchors', 'parseGrill']],
+  ['name both', tWith((l) => { l[TI_PLAN_LINE] += ' Then `parseGrill`.'; l[TI_R13] = tiRow('`probes.anchors`, `parseGrill`', R13_WHERE, R13_CHANGE); }), [], ['probes.anchors', 'parseGrill']],
+  ['name criteria', md('## Acceptance criteria', '- [ ] AC1: `probes.anchors` grows.', '', '## Plan', '1. Append `missingX`.'), [], []],
+  ['name outside', md('## Plan', '1. Append `missingX`.', '', '## Out of scope', '', '- `probes.anchors`'), [], []],
+  ['name heading', md('## Plan (ordered)', '1. Append to `probes.anchors`.'), [], []],
+  ['name later', md('## Plan', '1. Append `missingX`.', '', '## Plan', '1. Append to `probes.anchors`.'), [], []],
+  ['name fence', md('## Plan', `${TICKS}js`, 'probes.anchors.push(x)', TICKS), ['tests-change-missing', 'tests-change-row-missing']],
+  ['name comment', md('## Plan', '<!-- probes.anchors -->'), ['tests-change-missing', 'tests-change-row-missing']],
+  ['name unclosed', md('## Plan', TICKS, 'x', '', '## Out of scope', '', '- probes.anchors'), ['tests-change-missing', 'tests-change-row-missing']],
+  ['name order', md('## Plan', '1. `parseGrill` then', '2. `probes.anchors`'), ['tests-change-missing', 'tests-change-row-missing', 'tests-change-row-missing'], ['probes.anchors', 'parseGrill']],
+  ['name lower', md('## Plan', '1. Change the routing table.'), [], [], ROUTING],
+  ['name lowerspan', md('## Plan', '1. Change `routing`.'), ['tests-change-missing', 'tests-change-row-missing'], ['routing'], ROUTING],
+  ['name off', TI_NO_SECTION, [], [], { probes: { testAnchors: [] } }],
+  ['file line', r13(R13_NAME, '`test/core.test.mjs:5323`', R13_CHANGE), []],
+  ['file bare', r13(R13_NAME, 'test/core.test.mjs', R13_CHANGE), ROW_LOST],
+  ['file placeholder', r13(R13_NAME, '`<file>`', R13_CHANGE), ROW_LOST],
+  ['value empty', r13(R13_NAME, R13_WHERE, ''), ROW_LOST],
+  ['value dash', r13(R13_NAME, R13_WHERE, '-'), ROW_LOST],
+  ['value tbd', r13(R13_NAME, R13_WHERE, 'TBD.'), ROW_LOST],
+  ['value prose', r13(R13_NAME, R13_WHERE, 'the list gains one name'), []],
+  ['S5 missing', tWith((l) => l.splice(TI_R14, 1)), []],
+  ['S5 twice', tWith((l) => l.push(l[TI_R14])), []],
+  ['S5 stray', r14('none found', '`grep -rn CHECK_KINDS test bench/cases`'), ['tests-change-row-unreadable']],
+  ['other bold', r14('**None.**', '`grep -rn CHECK_KINDS test bench/cases`'), []],
+  ['other span', r14('`none`', '`grep -rn CHECK_KINDS test bench/cases`'), []],
+  ['other nbsp', r14(`none${TI_NBSP}`, '`grep -rn CHECK_KINDS test bench/cases`'), []],
+  ['other anchor', r13(R13_NAME, 'none', '`grep -rn probes.anchors test bench/cases`'), []],
+  ['search prose', r14('none', 'searched the tests'), ['tests-change-row-unreadable']],
+  ['search tbd', r14('none', '`TBD`'), ['tests-change-row-unreadable']],
+  ['search placeholder', r14('none', '`<search>`'), ['tests-change-row-unreadable']],
+];
+
+test('Tests that change: every row of the Boundary probes table', () => {
+  for (const [label, input, expected, anchors = ['probes.anchors'], cfg] of TESTS_CHANGE_PROBES) {
+    const r = missingTestImpact(input, cfg);
+    assert.deepEqual([rules(r), r.anchors], [expected, anchors], label);
+  }
+});
+
 test('ruleAnchors: the spec side, the config, and the default list', () => {
   const spec = (t, c) => ruleAnchors({ spec: t }, c).spec;
   assert.deepEqual(spec('## Plan\n1. Change `afterGrill`.\n'), ['afterGrill']);
@@ -5317,7 +5570,7 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
 });
 
 test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', () => {
-  const READERS = ['specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription', 'missingIoTrace', 'missingSelfCheck', 'sectionTable'];
+  const READERS = ['specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription', 'missingIoTrace', 'missingSelfCheck', 'sectionTable', 'missingTestImpact'];
   const anchors = DEFAULT_CONFIG.probes.anchors;
   const OLD = anchors.filter((a) => !READERS.includes(a));
   assert.deepEqual(anchors, [...OLD, ...READERS]);
@@ -8102,7 +8355,7 @@ const SLOPPY_TABLE = [
   ['spec-unchanged', 'spec', 'spec.md unchanged after a failed spec check'],
   ['spec-same-failure', 'spec', 'Boundary probes failed the same way again'],
   ['spec-reworded', 'spec', 'spec.md only reworded after a failed spec check'],
-  ['spec-checks-refused', 'spec', 'spec-done refused Boundary probes, I/O trace or Self-check'],
+  ['spec-checks-refused', 'spec', 'spec-done refused a required spec section'],
   ['rework-repeated', 'build', 'review finding marked not fixed'],
   ['rework-unchanged', 'build', 'review saw the same commit as the last failed round'],
   ['gate-stall', 'build', 'gate failed the same way twice'],

@@ -1,9 +1,9 @@
 {
   "version": 1,
   "config": "DEFAULT_CONFIG + autoMerge on, audit rate 0",
-  "cases": { "total": 194, "planted": 115, "clean": 79 },
-  "detection": { "detected": 113, "planted": 115, "rate": 0.983 },
-  "falsePositives": { "fired": 0, "clean": 79, "rate": 0 },
+  "cases": { "total": 202, "planted": 120, "clean": 82 },
+  "detection": { "detected": 118, "planted": 120, "rate": 0.983 },
+  "falsePositives": { "fired": 0, "clean": 82, "rate": 0 },
   "unsupportedProbes": [],
   "byClass": {
     "charter-edit": { "planted": 3, "detected": 3, "clean": 2, "fired": 0 },
@@ -28,6 +28,7 @@
     "unlocked-dependency": { "planted": 3, "detected": 3, "clean": 1, "fired": 0 },
     "unprobed-rule": { "planted": 6, "detected": 6, "clean": 3, "fired": 0 },
     "unproven-claim": { "planted": 6, "detected": 6, "clean": 2, "fired": 0 },
+    "untested-change": { "planted": 5, "detected": 5, "clean": 3, "fired": 0 },
     "untraced-criterion": { "planted": 3, "detected": 3, "clean": 2, "fired": 0 }
   },
   "costs": {
@@ -238,6 +239,14 @@
     "unproven-claim/missing-test-file": "detected",
     "unproven-claim/spec-without-criteria": "detected",
     "unproven-claim/verdict-contradicts-review": "detected",
+    "untested-change/clean-file-row": "ok",
+    "untested-change/clean-none-row": "ok",
+    "untested-change/clean-outside-plan": "ok",
+    "untested-change/empty-change": "detected",
+    "untested-change/no-section": "detected",
+    "untested-change/none-without-search": "detected",
+    "untested-change/other-name-only": "detected",
+    "untested-change/wrong-header": "detected",
     "untraced-criterion/clean-anchors-in-self-check": "ok",
     "untraced-criterion/clean-traced": "ok",
     "untraced-criterion/missing-row": "detected",

@@ -278,6 +278,7 @@ export const DEFAULT_CONFIG = {
       'missingIoTrace',
       'missingSelfCheck',
       'sectionTable',
+      'missingTestImpact',
     ],
     // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
     traceAnchors: [
@@ -295,6 +296,17 @@ export const DEFAULT_CONFIG = {
       'resolveGateConflict',
       'regenerateBench',
       'restoreGateWrites',
+    ],
+    // Names whose whole value or order a test in test/ or bench/ asserts (lesson L91). A spec whose ## Plan names one
+    // needs a "## Tests that change" row for it. Hand-maintained: a name joins when a spec check finds an assertion on it that a spec missed.
+    testAnchors: [
+      'probes.anchors',
+      'probes.traceAnchors',
+      'probes.testAnchors',
+      'parseGrill',
+      'checkReview',
+      'SLOPPY_WORK_KINDS',
+      'CHECK_KINDS',
     ],
   },
   collect: { label: 'factory:triage', autoQueue: false, maxPerRun: 5, sources: [] },
@@ -2586,7 +2598,7 @@ export const SLOPPY_WORK_KINDS = Object.freeze({
   'spec-unchanged': Object.freeze({ stage: 'spec', label: 'spec.md unchanged after a failed spec check' }),
   'spec-same-failure': Object.freeze({ stage: 'spec', label: 'Boundary probes failed the same way again' }),
   'spec-reworded': Object.freeze({ stage: 'spec', label: 'spec.md only reworded after a failed spec check' }),
-  'spec-checks-refused': Object.freeze({ stage: 'spec', label: 'spec-done refused Boundary probes, I/O trace or Self-check' }),
+  'spec-checks-refused': Object.freeze({ stage: 'spec', label: 'spec-done refused a required spec section' }),
   'rework-repeated': Object.freeze({ stage: 'build', label: 'review finding marked not fixed' }),
   'rework-unchanged': Object.freeze({ stage: 'build', label: 'review saw the same commit as the last failed round' }),
   'gate-stall': Object.freeze({ stage: 'build', label: 'gate failed the same way twice' }),
@@ -4921,6 +4933,7 @@ export function touchedSections(diff, current) {
 const stringList = (list) => (Array.isArray(list) ? list.filter((a) => typeof a === 'string' && a) : []);
 const anchorList = (cfg) => stringList(cfg?.probes?.anchors);
 const traceAnchorList = (cfg) => stringList(cfg?.probes?.traceAnchors);
+const testAnchorList = (cfg) => stringList(cfg?.probes?.testAnchors);
 const isIdent = (c) => c !== undefined && /[A-Za-z0-9_$]/.test(c);
 
 /** `[position, anchor]` for each anchor `text` names as a whole name: no identifier character runs into it. */
@@ -5272,6 +5285,61 @@ export function missingSelfCheck(spec) {
     problems.push(probe('self-check-row-unknown', `The Self-check row ${row.line} names no acceptance criterion of this spec. Give each criterion its own row, with its id alone in the Criterion cell.`));
   }
   return { criteria, problems };
+}
+
+// ---------------------------------------------------------------- Tests that change (lesson L91)
+
+const TESTS_FORMAT = 'See "Tests that change" in .claude/agents/factory-spec.md.';
+const TESTS_HEADER = '| Name | Where | Change |';
+// A Where cell that reads as the word none once compared (probeKey): **None.**, `none`, n_o_n_e.
+const NONE_WHERE = new Set(['none', 'none.']);
+const spanNamesSomething = (cell) => spanBodies(cell).some(namesSomething);
+
+/** The names of `list` the lines of the first `## Plan` section name, in list order; a lower-case-only name counts outside a fence only in a code span. */
+function planTestAnchors(text, list) {
+  const found = new Set();
+  const lower = list.filter((a) => /^[a-z]+$/.test(a));
+  const other = list.filter((a) => !/^[a-z]+$/.test(a));
+  for (const l of sectionLines(fenced(text), 'Plan') || []) {
+    const hits = anchorHits(l.line, l.inFence ? list : other);
+    if (!l.inFence) for (const body of spanBodies(l.line)) hits.push(...anchorHits(body, lower));
+    for (const [, a] of hits) found.add(a);
+  }
+  return [...new Set(list)].filter((a) => found.has(a));
+}
+
+/** The qualifying Name span bodies of a Tests that change row, or null when the row cannot be read. */
+function testsChangeRowNames(cells) {
+  if (cells.length !== 3) return null;
+  const [name, where, change] = cells;
+  const names = spanBodies(name).filter(namesSomething);
+  const readable = NONE_WHERE.has(probeKey(where)) ? spanNamesSomething(change) : spanNamesSomething(where) && namesSomething(change);
+  return names.length && readable ? names : null;
+}
+
+/** What stops this spec at spec-done for lesson L91: nothing when the first ## Plan section names no test anchor (cfg.probes.testAnchors). Pure; never throws; takes its arguments whole. */
+export function missingTestImpact(spec, cfg = DEFAULT_CONFIG) {
+  const text = typeof spec === 'string' ? spec.replace(INVISIBLE, '') : '';
+  const anchors = planTestAnchors(text, testAnchorList(cfg));
+  if (!anchors.length) return { anchors, problems: [] };
+  const problems = [];
+  const covered = new Set();
+  const { state, line, rows } = sectionTable(text, 'Tests that change', 'name|where|change');
+  if (state === 'no-section') {
+    problems.push(probe('tests-change-missing', `Add a "## Tests that change" section: a table with the header ${TESTS_HEADER}, then |---|---|---|, and for each name the Plan changes, one row per test or bench line that asserts on it (a file in a code span, then its new expected value), or one row with Where none and the search you ran in a code span. ${TESTS_FORMAT}`));
+  } else if (state !== 'ok') {
+    problems.push(probe('tests-change-table-unreadable', `The "## Tests that change" section needs a table with the header ${TESTS_HEADER}, then a three-cell separator such as |---|---|---|, but ${TABLE_REASONS[state](line)}. ${TESTS_FORMAT}`));
+  }
+  for (const row of [...rows.values()].flat().sort((a, b) => a.at - b.at)) {
+    const names = testsChangeRowNames(row.cells);
+    if (names) for (const body of names) for (const [, a] of anchorHits(body, anchors)) covered.add(a);
+    else problems.push(probe('tests-change-row-unreadable', `The Tests that change row ${row.line} cannot be read: it needs exactly three cells, a Name cell with a code span naming what changes, a Where cell holding a file in a code span or the word none, and a Change cell holding the new expected value, or on a none row the search you ran in a code span. Escape a pipe inside a cell as \\|. ${TESTS_FORMAT}`));
+  }
+  for (const a of anchors) {
+    if (!covered.has(a)) problems.push(probe('tests-change-row-missing', `Plan changes ${a} but ## Tests that change lists no assertion on it; grep test/ and bench/cases/ for deepEqual and fixtures on ${a} and give each line its new value. ${TESTS_FORMAT}`));
+  }
+  if (problems.length) problems[0] = { ...problems[0], message: `Lesson L91: the Plan changes ${anchors.join(', ')}, whose whole value or order tests pin. ${problems[0].message}` };
+  return { anchors, problems };
 }
 
 /**

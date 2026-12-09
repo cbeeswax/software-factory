@@ -88,6 +88,7 @@ import {
   missingLessonRows,
   missingProbesBeyond,
   missingSelfCheck,
+  missingTestImpact,
   needsRegeneration,
   nextLocalId,
   parseDependencies,
@@ -795,6 +796,7 @@ commands['spec-done'] = ({ _ }) => {
     { title: 'Boundary probes', lesson: 'L10', ...missingBoundaryProbes(spec, cfg) },
     { title: 'I/O trace', lesson: 'L14', ...missingIoTrace(spec, cfg) },
     { title: 'Self-check', lesson: 'L39', scope: 'every spec with acceptance criteria', ...missingSelfCheck(spec) },
+    { title: 'Tests that change', lesson: 'L91', ...missingTestImpact(spec, cfg) },
   ].filter((c) => c.problems.length);
   if (failed.length) {
     const file = writeProbes(job, failed);
@@ -810,7 +812,7 @@ commands['spec-done'] = ({ _ }) => {
   specAccepted(job, 'Spec written.');
 };
 
-/** probes-<specRound>.md: one block per check that stops the spec (Boundary probes, I/O trace, Self-check). Returns the file name. */
+/** probes-<specRound>.md: one block per check that stops the spec (Boundary probes, I/O trace, Self-check, Tests that change). Returns the file name. */
 function writeProbes(job, checks) {
   const round = job.specRound || 1;
   const file = `probes-${round}.md`;
