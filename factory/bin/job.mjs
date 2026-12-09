@@ -666,10 +666,10 @@ commands['design-done'] = ({ _ }) => {
 commands['spec-done'] = ({ _ }) => {
   const job = loadJob(_[0]);
   requireStage(job, 'spec');
-  if (!existsSync(join(jobDir(job.id), 'spec.md'))) fail(`spec.md is missing from ${jobDir(job.id)}. The spec agent must write it.`);
+  if (!existsSync(join(jobDir(job.id), 'spec.md'))) refuseSloppy(job, detectedSloppy('spec-done', { rule: 'spec-missing' }), `spec.md is missing from ${jobDir(job.id)}. The spec agent must write it.`);
   const spec = readFileSync(join(jobDir(job.id), 'spec.md'), 'utf8');
   const noCriteria = checkSpecCriteria(spec);
-  if (noCriteria) fail(noCriteria.message);
+  if (noCriteria) refuseSloppy(job, detectedSloppy('spec-done', { rule: noCriteria.rule }), noCriteria.message);
   const failed = [
     { title: 'Boundary probes', lesson: 'L10', ...missingBoundaryProbes(spec, cfg) },
     { title: 'I/O trace', lesson: 'L14', ...missingIoTrace(spec, cfg) },
@@ -713,7 +713,7 @@ commands.grill = ({ _, flags }) => {
   requireStage(job, 'grill');
   if (!['clear', 'revise', 'ask'].includes(flags.result)) fail('--result must be clear, revise or ask');
   const file = 'grill-' + job.specRound + '.md';
-  if (!existsSync(join(jobDir(job.id), file))) fail(file + ' is missing from ' + jobDir(job.id) + '. The spec check agent must write it.');
+  if (!existsSync(join(jobDir(job.id), file))) refuseSloppy(job, detectedSloppy('grill', { missing: true, specRound: job.specRound }), file + ' is missing from ' + jobDir(job.id) + '. The spec check agent must write it.');
   if (!existsSync(join(jobDir(job.id), 'spec.md'))) fail('spec.md is missing from ' + jobDir(job.id) + '. The spec check has nothing to check.');
   const text = readFileSync(join(jobDir(job.id), file), 'utf8');
   const spec = readFileSync(join(jobDir(job.id), 'spec.md'), 'utf8');
@@ -728,7 +728,7 @@ commands.grill = ({ _, flags }) => {
   const format = flags.result === 'clear' ? [] : grillFormatProblems(grill);
   const rewrite = format.length ? [`${file} is not in the format the factory reads (see "Output" in .claude/agents/factory-grill.md). Rewrite it; it has:`, ...format.map((p) => `- ${p}`)] : [];
   // A waiting lesson needs its row for clear too: a clear spec check that skipped one is the recurrence this stops.
-  if (beyond.length || lessonRows.length || format.length) fail([...beyond, ...lessonRows].map((p) => p.message).concat(rewrite).join('\n'));
+  if (beyond.length || lessonRows.length || format.length) refuseSloppy(job, detectedSloppy('grill', { beyond, lessonRows, format }), [...beyond, ...lessonRows].map((p) => p.message).concat(rewrite).join('\n'));
   // Backstop: spec.md edited after spec-done no longer passes its Boundary probes.
   const probes = missingBoundaryProbes(spec, cfg);
   // Committed paths, so a recommendation naming a protected file without its folder still holds.
@@ -1297,10 +1297,10 @@ commands.verdict = ({ _, flags }) => {
   if (!panel.some((r) => r.name === name)) fail(`"${name}" is not on the round ${job.round} review panel. Reviewers this round: ${panel.map((r) => r.name).join(', ')}`);
   if (!['pass', 'fail'].includes(verdict)) fail('Verdict must be pass or fail');
   const file = `review-${job.round}-${name}.md`;
-  if (!existsSync(join(jobDir(job.id), file))) fail(`${file} is missing from ${jobDir(job.id)}. The reviewer must write its findings there first.`);
+  if (!existsSync(join(jobDir(job.id), file))) refuseSloppy(job, detectedSloppy('verdict', { missing: true, reviewer: name }), `${file} is missing from ${jobDir(job.id)}. The reviewer must write its findings there first.`);
   const text = readFileSync(join(jobDir(job.id), file), 'utf8');
   const refused = checkReview(text, verdict);
-  if (refused.length) fail(`${file} cannot be recorded as ${verdict}:\n${refused.map((p) => `- ${p.message}`).join('\n')}\nRe-run the ${name} reviewer, or record the verdict its file states.`);
+  if (refused.length) refuseSloppy(job, detectedSloppy('verdict', { reviewer: name, problems: refused }), `${file} cannot be recorded as ${verdict}:\n${refused.map((p) => `- ${p.message}`).join('\n')}\nRe-run the ${name} reviewer, or record the verdict its file states.`);
   job.verdicts[job.round] = { ...(job.verdicts[job.round] || {}), [name]: { verdict, at: new Date().toISOString(), summary: flags.summary === true ? '' : flags.summary || '', commit: job.lastGate?.head ?? null, ...(verdict === 'fail' ? { repeated: reviewFindings(text).filter((f) => f.repeats === true).map((f) => f.n) } : {}) } };
 
   if (verdict === 'fail') recordMistake(job, 'build', `review-fail:${name}`, flags.summary === true ? file : flags.summary || file);

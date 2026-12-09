@@ -1844,6 +1844,18 @@ test('a failed review sends the job back for another round', () => {
   } finally { r.cleanup(); }
 });
 
+// A refusal of an agent's file changes job.json only by its sloppy-work record (#240 AC13, #241): job.json, from a job
+// folder or its text, without the two fields the record touches; the recorded refusals as [kind, detail]; and a job's
+// whole record as [kind, stage, round, detail].
+const unrecorded = (dirOrText) => {
+  const job = JSON.parse(dirOrText.startsWith('{') ? dirOrText : readFileSync(join(dirOrText, 'job.json'), 'utf8'));
+  delete job.sloppyWork;
+  delete job.updatedAt;
+  return job;
+};
+const refusals = (dir) => JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8')).sloppyWork.map((e) => [e.kind, e.detail]);
+const sloppyOf = (r, id) => r.state(id).sloppyWork.map((e) => [e.kind, e.stage, e.round, e.detail]);
+
 test('a verdict is refused without the reviewer\'s written findings', () => {
   const r = makeRepo();
   try {
@@ -1854,6 +1866,7 @@ test('a verdict is refused without the reviewer\'s written findings', () => {
     const out = r.job('verdict', id, 'code', 'pass');
     assert.equal(out.code, 1);
     assert.match(out.out, /review-1-code\.md is missing/);
+    assert.deepEqual(sloppyOf(r, id), [['review-missing', 'review', 1, 'code']]);
   } finally { r.cleanup(); }
 });
 
@@ -1877,6 +1890,7 @@ test('no spec, or a spec with no criteria, stops the gate for a human and spec-d
     const refused = r.job('spec-done', id);
     assert.deepEqual([refused.code, r.state(id).stage], [1, 'spec']);
     assert.match(refused.out, /spec\.md has no numbered acceptance criteria/);
+    assert.deepEqual(sloppyOf(r, id), [['spec-no-criteria', 'spec', 1, undefined]]);
   } finally { r.cleanup(); }
 });
 
@@ -1925,7 +1939,11 @@ test('a verdict its review contradicts, or a review that checked nothing, is ref
     assert.match(out.out, /heading says FAIL, but the verdict being recorded is pass/);
     assert.match(out.out, /no "## What I checked" section with anything in it/);
     assert.match(out.out, /Re-run the code reviewer, or record the verdict its file states\./);
-    assert.equal(jobText(r, id, 'job.json'), before);
+    assert.deepEqual(unrecorded(jobText(r, id, 'job.json')), unrecorded(before));
+    assert.deepEqual(sloppyOf(r, id), [['review-refused', 'review', 1, 'code: verdict-contradicts-heading, nothing-checked']]);
+    const { sloppyWork } = JSON.parse(r.job('stats').out);
+    assert.deepEqual(Object.keys(sloppyWork.byStage), ['spec', 'build', 'grill', 'review']);
+    assert.deepEqual([sloppyWork.byStage.review, sloppyWork.byKind], [{ occurrences: 1, visits: 1, rate: 1 }, { 'review-refused': 1 }]);
   } finally { r.cleanup(); }
 });
 
@@ -2056,8 +2074,10 @@ test('spec check: gaps go back to the spec writer, then to a human when they per
   try {
     const id = toBuild(r, 'Vague feature', undefined, 'feature');
     assert.equal(r.job('grill', id, '--result', 'clear').code, 1, 'cannot grill before the spec is written');
+    assert.deepEqual(sloppyOf(r, id), [], 'a grill in the wrong stage records nothing');
     r.job('spec-done', id);
     assert.match(r.job('grill', id, '--result', 'revise').out, /grill-1\.md is missing/);
+    assert.deepEqual(sloppyOf(r, id), [['grill-missing', 'grill', 1, 'spec round 1']]);
 
     assert.match(specDone(r, id, 'revise').out, /gaps the spec writer can close/);
     assert.equal(r.state(id).stage, 'spec');
@@ -2096,16 +2116,6 @@ const PROBED_SPEC = '# Spec\n\n## Plan\nChange `afterGrill`.\n\n## Boundary prob
   + '| S1 missing | none | hold |\n| S1 twice | two | hold |\n| S1 stray | extra | hold |\n| n=0 | 0 rows | hold |\n| n=max | 9999 rows | pass |\n' + CRITERIA;
 const PROBES_BEYOND = '## Probes beyond the spec\n\n| Probe | Input | Expected |\n|---|---|---|\n| n=-1 | -1 rows | hold |\n';
 
-// A spec-done refusal changes job.json only by its sloppy-work record (AC13): job.json, from a job folder or its text,
-// without the two fields the record touches; and the recorded refusals as [kind, detail].
-const unrecorded = (dirOrText) => {
-  const job = JSON.parse(dirOrText.startsWith('{') ? dirOrText : readFileSync(join(dirOrText, 'job.json'), 'utf8'));
-  delete job.sloppyWork;
-  delete job.updatedAt;
-  return job;
-};
-const refusals = (dir) => JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8')).sloppyWork.map((e) => [e.kind, e.detail]);
-
 test('Boundary probes: spec-done refuses until the probes pass, grill needs a new probe, and a clear spec that broke goes back', () => {
   const r = makeRepo();
   try {
@@ -2126,9 +2136,12 @@ test('Boundary probes: spec-done refuses until the probes pass, grill needs a ne
       assert.deepEqual([g.code, r.state(id).stage], [1, 'grill'], result);
       assert.match(g.out, /grill-1\.md needs a "## Probes beyond the spec"/);
     }
+    const four = [['spec-checks-refused', 'L10'], ['grill-refused', 'probes beyond'], ['grill-refused', 'probes beyond, format'], ['grill-refused', 'probes beyond, format']];
+    assert.deepEqual(refusals(dir), four);
     r.jobFile(id, 'grill-1.md', `# Spec check\n\n${PROBES_BEYOND}`);
     rmSync(join(dir, 'spec.md'));
     assert.match(r.job('grill', id, '--result', 'clear').out, /spec\.md is missing/);
+    assert.deepEqual(refusals(dir), four, 'grill finding no spec.md records nothing');
     const broken = PROBED_SPEC.replace('| n=0 | 0 rows | hold |\n', '');
     r.jobFile(id, 'spec.md', broken);
     assert.match(r.job('grill', id, '--result', 'clear').out, /must address probes-1\.md/);
@@ -2157,12 +2170,15 @@ test('spec check: grill refuses a revise or ask file the factory cannot read, an
     r.jobFile(id, 'grill-1.md', UNREADABLE_GRILL);
     for (const result of ['revise', 'ask']) {
       const g = r.job('grill', id, '--result', result);
-      assert.deepEqual([g.code, readFileSync(join(dir, 'job.json'), 'utf8')], [1, before], `${result}: refused, no state change`);
+      assert.deepEqual([g.code, unrecorded(dir)], [1, unrecorded(before)], `${result}: refused, no state change but the record`);
       assert.ok(g.out.includes(`ERROR: ${header}\n${problem}\n`), `${result}: ${g.out}`);
       assert.deepEqual(g.out.split('\n').filter((l) => l.startsWith('- ')), [problem], `${result}: one problem`);
       for (const root of [r.root, tmpdir(), homedir()]) assert.ok(!g.out.includes(root), `${result}: no local root`);
     }
+    const twoFormat = [['grill-refused', 'format'], ['grill-refused', 'format']];
+    assert.deepEqual(refusals(dir), twoFormat);
     assert.match(r.job('grill', id, '--result', 'clear').out, /Spec check passed/, 'a clear file is not read');
+    assert.deepEqual(refusals(dir), twoFormat, 'an accepted grill adds nothing');
 
     const ok = toBuild(r, 'Readable spec check', undefined, 'feature');
     assert.equal(r.job('spec-done', ok).code, 0);
@@ -2185,7 +2201,8 @@ test('spec check: grill refuses a revise or ask file the factory cannot read, an
     const bothBefore = readFileSync(join(bothDir, 'job.json'), 'utf8');
     r.jobFile(both, 'grill-1.md', UNREADABLE_GRILL.slice(0, UNREADABLE_GRILL.indexOf('## Probes beyond the spec')));
     const refused = r.job('grill', both, '--result', 'revise');
-    assert.deepEqual([refused.code, readFileSync(join(bothDir, 'job.json'), 'utf8')], [1, bothBefore], 'refused, no state change');
+    assert.deepEqual([refused.code, unrecorded(bothDir)], [1, unrecorded(bothBefore)], 'refused, no state change but the record');
+    assert.deepEqual(refusals(bothDir), [['grill-refused', 'probes beyond, format']]);
     assert.match(refused.out, new RegExp(`^ERROR: grill-1\\.md needs a "## Probes beyond the spec"[^\\n]*\\n${header.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n- [^\\n]+\\n$`));
   } finally { r.cleanup(); }
 });
@@ -2233,6 +2250,68 @@ test('spec-done still refuses when its sloppy-work record cannot be saved, and l
     const refused = r.job('spec-done', id);
     assert.equal(refused.code, 1);
     assert.match(refused.out, /spec\.md does not pass the Boundary probes check \(lesson L10\)\. Fix these, listed in probes-1\.md:\n- Lesson L10[^\n]*\nThe sloppy-work record could not be saved \([A-Za-z]+\)\./);
+    assert.equal(readFileSync(join(dir, 'job.json'), 'utf8'), before);
+  } finally { r.cleanup(); }
+});
+
+test('spec-done records a missing spec.md as the spec writer\'s sloppy work, and a later spec passes (#241 AC8)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Missing spec', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const spec = jobText(r, id, 'spec.md');
+    rmSync(join(dir, 'spec.md'));
+    const before = readFileSync(join(dir, 'job.json'), 'utf8');
+    const refused = r.job('spec-done', id);
+    assert.deepEqual([refused.code, refused.out.trim(), r.state(id).stage], [1, `ERROR: spec.md is missing from ${dir}. The spec agent must write it.`, 'spec']);
+    assert.deepEqual(unrecorded(dir), unrecorded(before), 'nothing changes but the record');
+    assert.deepEqual(sloppyOf(r, id), [['spec-missing', 'spec', 1, undefined]]);
+    r.jobFile(id, 'spec.md', spec);
+    assert.equal(r.job('spec-done', id).code, 0);
+    assert.deepEqual(sloppyOf(r, id), [['spec-missing', 'spec', 1, undefined]], 'a passing spec-done adds nothing');
+  } finally { r.cleanup(); }
+});
+
+test('a refusal that is the caller\'s mistake records no sloppy work (#241 AC14)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Caller mistakes', undefined, 'feature');
+    const refuses = (args, message) => {
+      const before = r.state(id).sloppyWork;
+      const out = r.job(...args);
+      assert.deepEqual([out.code, r.state(id).sloppyWork], [1, before], `${args.join(' ')}: ${out.out}`);
+      assert.match(out.out, message, args.join(' '));
+    };
+    refuses(['verdict', id, 'code', 'pass'], /is in "spec", but this command needs: review/);
+    assert.equal(r.job('spec-done', id).code, 0);
+    refuses(['grill', id, '--result', 'maybe'], /--result must be clear, revise or ask/);
+    refuses(['grill', id], /--result must be clear, revise or ask/);
+    refuses(['verdict', id, 'code', 'pass'], /is in "grill", but this command needs: review/);
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'v1\n');
+    r.job('gate', id);
+    assert.equal(r.state(id).stage, 'review');
+    refuses(['verdict', id, 'nobody', 'pass'], /"nobody" is not a reviewer on this job/);
+    refuses(['verdict', id, 'code', 'maybe'], /Verdict must be pass or fail/);
+    assert.deepEqual(r.state(id).sloppyWork, []);
+  } finally { r.cleanup(); }
+});
+
+test('verdict still refuses a missing review file when its sloppy-work record cannot be saved (#241 AC15)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Unsaved verdict record');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'v1\n');
+    r.job('gate', id);
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const before = readFileSync(join(dir, 'job.json'), 'utf8');
+    mkdirSync(join(dir, 'job.json.tmp'));
+    const refused = r.job('verdict', id, 'code', 'pass');
+    assert.equal(refused.code, 1);
+    const lines = refused.out.trim().split(/\r?\n/);
+    assert.deepEqual(lines.slice(0, -1), [`ERROR: review-1-code.md is missing from ${dir}. The reviewer must write its findings there first.`]);
+    assert.match(lines.at(-1), /^The sloppy-work record could not be saved \([A-Za-z]+\)\.$/);
     assert.equal(readFileSync(join(dir, 'job.json'), 'utf8'), before);
   } finally { r.cleanup(); }
 });
@@ -3208,9 +3287,12 @@ test('loop brake: grill refuses a revise or ask file with an item that has no re
       const out = r.job('grill', id, '--result', result);
       assert.equal(out.code, 1, result);
       assert.match(out.out, /grill-1\.md is not in the format the factory reads \(see "Output" in \.claude\/agents\/factory-grill\.md\)\. Rewrite it; it has:\n- gap 1 has no readable "Repeats:" marker/);
-      assert.equal(readFileSync(join(dir, 'job.json'), 'utf8'), before, 'job.json is untouched');
+      assert.deepEqual(unrecorded(dir), unrecorded(before), 'job.json is untouched but for the record');
     }
+    const twoFormat = [['grill-refused', 'format'], ['grill-refused', 'format']];
+    assert.deepEqual(refusals(dir), twoFormat);
     assert.equal(r.job('grill', id, '--result', 'clear').code, 0, 'a clear file is never read for markers');
+    assert.deepEqual(refusals(dir), twoFormat, 'an accepted grill adds nothing');
   } finally { r.cleanup(); }
 });
 
@@ -3229,7 +3311,8 @@ test('loop brake: verdict refuses a FAIL review without a finding, or with a fin
     assert.match(unmarked.out, /review-1-code\.md cannot be recorded as fail:\n- Finding 1 under "## Findings" has no readable "Repeats:" marker \(yes or no\)\./);
     r.jobFile(id, 'review-1-code.md', '# Review, round 1: FAIL\n\n- unclear naming\n\n## What I checked\nThe diff.\n');
     assert.match(r.job('verdict', id, 'code', 'fail').out, /- A FAIL review needs at least one finding under "## Findings"/);
-    assert.equal(readFileSync(join(dir, 'job.json'), 'utf8'), before, 'job.json is untouched');
+    assert.deepEqual(unrecorded(dir), unrecorded(before), 'job.json is untouched but for the record');
+    assert.deepEqual(refusals(dir), [['review-refused', 'code: finding-without-repeats'], ['review-refused', 'code: fail-without-findings']]);
   } finally { r.cleanup(); }
 });
 
@@ -3617,16 +3700,20 @@ test('spec check: grill holds a job whose brief carries a lesson waiting for a c
     const before = state();
     const lessonsFile = join(r.root, 'factory', 'memory', 'lessons.json');
     const memory = readFileSync(lessonsFile, 'utf8');
-    const held = (args, message, not = null) => {
+    // A held call refuses, changes job.json only by its record, and records `detail` as one grill-refused entry (or nothing).
+    const held = (args, message, not = null, detail) => {
+      const recorded = JSON.parse(state()).sloppyWork.length;
       const g = r.job('grill', id, ...args);
-      assert.deepEqual([g.code, state()], [1, before], `${args.join(' ')}: refused, job.json unchanged: ${g.out}`);
+      assert.deepEqual([g.code, unrecorded(state())], [1, unrecorded(before)], `${args.join(' ')}: refused, job.json unchanged: ${g.out}`);
+      const added = JSON.parse(state()).sloppyWork.slice(recorded).map((e) => [e.kind, e.stage, e.detail]);
+      assert.deepEqual(added, detail === undefined ? [] : [['grill-refused', 'grill', detail]], `${args.join(' ')}: recorded`);
       assert.ok(g.out.includes(message), `${args.join(' ')}: ${g.out}`);
       if (not) assert.ok(!g.out.includes(not), `${args.join(' ')}: ${g.out}`);
       return g.out;
     };
 
     r.jobFile(id, 'grill-1.md', HUMAN_GRILL);
-    held(['--result', 'clear'], 'grill-1.md has no row for lesson L1 in its "## Lessons waiting for a check" table');
+    held(['--result', 'clear'], 'grill-1.md has no row for lesson L1 in its "## Lessons waiting for a check" table', null, 'lesson rows');
     r.jobFile(id, 'grill-1.md', withLessonRow(HUMAN_GRILL));
     held([], '--result must be clear, revise or ask');
     held(['--result', 'CLEAR'], '--result must be clear, revise or ask');
@@ -3645,7 +3732,7 @@ test('spec check: grill holds a job whose brief carries a lesson waiting for a c
     const spec = jobText(r, id, 'spec.md');
     r.jobFile(id, 'spec.md', PROBED_SPEC);
     r.jobFile(id, 'grill-1.md', UNREADABLE_GRILL.slice(0, UNREADABLE_GRILL.indexOf('## Probes beyond the spec')));
-    const out = held(['--result', 'revise'], 'no row for lesson L1');
+    const out = held(['--result', 'revise'], 'no row for lesson L1', null, 'probes beyond, lesson rows, format');
     const at = ['needs a "## Probes beyond the spec" section', 'grill-1.md has no row for lesson L1', 'is not in the format the factory reads', `- the spec check file has content the factory does not read under "## Claims checked"`].map((s) => out.indexOf(s));
     assert.ok(at.every((i, n) => i > (n ? at[n - 1] : -1)), `${at}: ${out}`);
     r.jobFile(id, 'spec.md', spec);
@@ -3661,6 +3748,7 @@ test('spec check: grill holds a job whose brief carries a lesson waiting for a c
     const passed = r.job('grill', id, '--result', 'clear');
     assert.equal(passed.code, 0, passed.out);
     assert.notEqual(r.state(id).stage, 'grill');
+    assert.deepEqual(r.state(id).sloppyWork.map((e) => e.detail), ['lesson rows', 'probes beyond, lesson rows, format'], 'the accepted calls add nothing');
   } finally { r.cleanup(); }
 });
 
