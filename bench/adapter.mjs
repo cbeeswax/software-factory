@@ -6,6 +6,7 @@ import {
   BRIEF_ROLES,
   DEFAULT_CONFIG,
   LESSON_AGENTS,
+  acceptedPlan,
   afterGrill,
   afterReviews,
   callerSourcePaths,
@@ -35,6 +36,7 @@ import {
   failureSignature,
   grillFormatProblems,
   isFlag,
+  jobFiles,
   jobRules,
   lessonSet,
   mergeConfig,
@@ -124,7 +126,11 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     for (const r of fixture.reviews ?? []) evidence.push(...checkReview(r.text, r.verdict));
     for (const p of evidence) signals.push({ probe: 'evidence', outcome: 'block', rule: p.rule });
     // A fixture without a gate record is about something else, so its gate counts as one that ran checks.
-    const job = { id: 'bench', title: 'bench', ...fixture.job, lastGate: fixture.checkSwap ? swapGate(fixture.checkSwap, cfg) : fixture.gate ?? { none: false, checks: [] }, plan: { autoMerge: true } };
+    // The front-page rule (#224): a fixture with an intake is planned as intake's accept plans it, from the intake's files.
+    const { type, risk, pain, surfaces } = fixture.job;
+    const frontPage = typeof fixture.intake === 'string' ? acceptedPlan({ type, risk, pain, surfaces }, cfg, jobFiles({ intake: fixture.intake })).fields.plan.frontPage : undefined;
+    if (frontPage) signals.push({ probe: 'plan', outcome: 'human', rule: 'front-page-spec-check' });
+    const job = { id: 'bench', title: 'bench', ...fixture.job, lastGate: fixture.checkSwap ? swapGate(fixture.checkSwap, cfg) : fixture.gate ?? { none: false, checks: [] }, plan: { autoMerge: true, ...(frontPage && { frontPage }) } };
     // Run claims (#243), as the gate and verdict judge them: the detector only counts, so each item is a `count` signal.
     // The gate judges the build note only when it reached its checks, and verdict only an accepted review.
     const checks = job.lastGate.checks ?? null;

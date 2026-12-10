@@ -73,7 +73,8 @@ export const DEFAULT_CONFIG = {
     docs: ['**/*.md', '**/*.mdx', '**/*.rst', '**/*.adoc', '**/docs/**'],
   },
   // The fast lane (decideFastLane): a job of one of these types, risk and pain low, docs only, gets no design stage, no spec
-  // check and one reviewer. At the gate each changed path must match `paths` and none of `exclude` (behaviour-bearing prose).
+  // check (unless frontPage adds it to a docs job) and one reviewer. At the gate each changed path must match `paths` and none
+  // of `exclude` (behaviour-bearing prose).
   fastLane: {
     types: ['docs', 'chore'],
     paths: ['**/*.md', '**/*.mdx', '**/*.rst', '**/*.adoc'],
@@ -132,6 +133,9 @@ export const DEFAULT_CONFIG = {
   // The product charter: durable intent files at the repository root, matched case-insensitively. The brief
   // lists the ones on the base branch, and any change to one needs a human (decideApproval). [] turns it off.
   charter: ['PRODUCT.md', 'DESIGN.md', 'CONSTRAINTS.md', 'GLOSSARY.md', 'CONTEXT.md', 'docs/adr/**'],
+  // Front-page files: root globs, case ignored. A docs job whose expected files include one gets the spec check, even in the
+  // fast lane, and its spec check's questions go to a human (planJob, autoAnswerHeld). [] turns it off.
+  frontPage: ['README.md'],
   slop: {
     mode: 'fail',
     maxDiffLines: 800,
@@ -306,6 +310,9 @@ export const DEFAULT_CONFIG = {
       'planCallers',
       'callerSourcePaths',
       'ioTraceSteps',
+      'frontPage',
+      'frontPageGlobs',
+      'frontPageFiles',
     ],
     // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
     traceAnchors: [
@@ -425,13 +432,29 @@ export function charterGlobs(cfg = DEFAULT_CONFIG) {
   return Array.isArray(c) && c.every((g) => typeof g === 'string' && g) ? c : DEFAULT_CONFIG.charter;
 }
 
-/** The paths that are product charter files, case-insensitively, in input order without duplicates and in their original spelling. */
-export function charterFiles(paths, cfg = DEFAULT_CONFIG) {
+/** The string entries of `paths` that match one of `globs`, case-insensitively, in input order without duplicates and in their original spelling. */
+function rootGlobFiles(paths, globs) {
   if (!Array.isArray(paths)) return [];
-  const res = charterGlobs(cfg).map((g) => new RegExp(globToRegExp(g).source, 'i'));
+  const res = globs.map((g) => new RegExp(globToRegExp(g).source, 'i'));
   const found = new Set();
   for (const p of paths) if (typeof p === 'string' && res.some((re) => re.test(p.replace(/\\/g, '/')))) found.add(p);
   return [...found];
+}
+
+/** The paths that are product charter files, case-insensitively, in input order without duplicates and in their original spelling. */
+export function charterFiles(paths, cfg = DEFAULT_CONFIG) {
+  return rootGlobFiles(paths, charterGlobs(cfg));
+}
+
+/** The effective front-page globs: cfg.frontPage when it is a list of non-empty strings ([] turns the rule off), else the default. */
+export function frontPageGlobs(cfg = DEFAULT_CONFIG) {
+  const g = cfg?.frontPage;
+  return Array.isArray(g) && g.every((x) => typeof x === 'string' && x) ? g : DEFAULT_CONFIG.frontPage;
+}
+
+/** The paths that are front-page files, case-insensitively, in input order without duplicates and in their original spelling. */
+export function frontPageFiles(paths, cfg = DEFAULT_CONFIG) {
+  return rootGlobFiles(paths, frontPageGlobs(cfg));
 }
 
 const isPlain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -547,10 +570,10 @@ export function jobOnlyFindings(main, own) {
 }
 
 /**
- * Is this job in the fast lane: no design stage, no spec check, one reviewer (code)? Decided from type, risk, pain and
- * surfaces, and at the gate also from the changed paths (`files`): each must be trivial, that is under fastLane.paths,
- * outside fastLane.exclude, approval.escalatePaths and the charter, and of no surface but docs. Never throws; anything
- * it cannot read keeps the job out of the lane.
+ * Is this job in the fast lane: no design stage, one reviewer (code), and no spec check unless planJob's front-page rule
+ * adds one? Decided from type, risk, pain and surfaces, and at the gate also from the changed paths (`files`): each must
+ * be trivial, that is under fastLane.paths, outside fastLane.exclude, approval.escalatePaths and the charter, and of no
+ * surface but docs. Never throws; anything it cannot read keeps the job out of the lane.
  */
 export function decideFastLane(input, cfg = DEFAULT_CONFIG) {
   try {
@@ -3831,30 +3854,38 @@ export function retroReason(job) {
 /**
  * Turns a classification (intake's, or a pre-scoped ticket's) into the job's whole plan: which stages run, who reviews,
  * how the work should be approached, and which skills fit. Decided once, in code. A fast-lane job (decideFastLane) has
- * no design stage and no spec check, whatever its playbook says; `lane` says so and is not stored.
+ * no design stage, whatever its playbook says, and no spec check unless the front-page rule adds one: a docs job whose
+ * `files` include a front-page file (frontPageFiles) gets the spec check whenever cfg.specReview is on, and `frontPage`
+ * lists those files ([] otherwise). `lane` and `frontPage` are decisions; acceptedPlan stores `frontPage` only when it
+ * is non-empty.
  */
-export function planJob({ type, risk, pain, surfaces = [] }, cfg = DEFAULT_CONFIG) {
+export function planJob({ type, risk, pain, surfaces = [], files = [] }, cfg = DEFAULT_CONFIG) {
   const pb = cfg.playbooks[type] || cfg.playbooks.feature;
   const lane = decideFastLane({ type, risk, pain, surfaces }, cfg).lane;
   const design = !lane && (pb.design === 'auto' ? pain === 'high' || risk !== 'low' : Boolean(pb.design));
-  const specCheck = !lane && Boolean(cfg.specReview) && pb.specCheck !== false;
+  const frontPage = type === 'docs' && cfg.specReview ? frontPageFiles(files, cfg) : [];
+  const specCheck = Boolean(cfg.specReview) && (frontPage.length > 0 || (!lane && pb.specCheck !== false));
   const reviewers = route({ type, risk, pain, surfaces }, cfg);
   const planReview = needsPlanReview({ risk, pain }, cfg);
   const stages = ['intake', ...(design ? ['design'] : []), 'spec', ...(specCheck ? ['spec check'] : []), ...(planReview ? ['human plan review'] : []), 'build', 'gate', `review (${reviewers.map((r) => r.name).join(', ')})`, 'approve'];
-  return { design, specCheck, lane, planReview, reviewers, autoMerge: pb.autoMerge !== false, approach: pb.approach, skills: pb.skills || {}, stages };
+  return { design, specCheck, lane, planReview, reviewers, autoMerge: pb.autoMerge !== false, approach: pb.approach, skills: pb.skills || {}, stages, frontPage };
 }
 
 /**
  * What an accepted classification assigns a job: the job fields, in the order commands.intake has always written them,
  * and the stage it moves to. Used by intake's accept and by a pre-scoped ticket's child. Assumes a valid classification.
+ * `files` are the job's expected files (jobFiles); plan.frontPage is stored, after stages, only when planJob's frontPage is non-empty.
  */
-export function acceptedPlan(classification, cfg = DEFAULT_CONFIG) {
+export function acceptedPlan(classification, cfg = DEFAULT_CONFIG, files = []) {
   const { type, risk, pain, surfaces } = classification;
-  const plan = planJob({ type, risk, pain, surfaces }, cfg);
-  const { design, specCheck, autoMerge, approach, skills, stages } = plan;
+  const plan = planJob({ type, risk, pain, surfaces, files }, cfg);
+  const { design, specCheck, autoMerge, approach, skills, stages, frontPage } = plan;
   return {
     stage: design ? 'design' : 'spec',
-    fields: { type, risk, pain, surfaces: [...surfaces], reviewers: plan.reviewers, planReview: plan.planReview, plan: { design, specCheck, autoMerge, approach, skills, stages } },
+    fields: {
+      type, risk, pain, surfaces: [...surfaces], reviewers: plan.reviewers, planReview: plan.planReview,
+      plan: { design, specCheck, autoMerge, approach, skills, stages, ...(frontPage.length ? { frontPage } : {}) },
+    },
   };
 }
 
@@ -3865,14 +3896,15 @@ const PLAN_FAILED = 'No plan could be made from this classification with the cur
  * Only when its ticket carries its own, valid `classification`: the child is
  * then planned as an accepted intake would plan it (acceptedPlan), minus the intake stage, and marked classifiedBy
  * 'decompose'. Otherwise it runs intake: rule no-classification, invalid-classification (with the problems), or
- * plan-failed when the config cannot plan it. Never throws.
+ * plan-failed when the config cannot plan it. Its expected files are the paths its `body` names (pathsIn), so a docs
+ * ticket naming a front-page file gets the spec check. Never throws.
  */
 export function decideTicketIntake(ticket, cfg = DEFAULT_CONFIG) {
   try {
     if (!isPlain(ticket) || !Object.hasOwn(ticket, 'classification') || ticket.classification === undefined) return { skip: false, rule: 'no-classification' };
     const problems = classificationProblems(ticket.classification);
     if (problems.length) return { skip: false, rule: 'invalid-classification', problems };
-    const { stage, fields } = acceptedPlan(ticket.classification, cfg);
+    const { stage, fields } = acceptedPlan(ticket.classification, cfg, typeof ticket.body === 'string' ? pathsIn(ticket.body) : []);
     const stages = fields.plan.stages.filter((s, i) => !(i === 0 && s === 'intake'));
     return { skip: true, stage, fields: { ...fields, plan: { ...fields.plan, stages }, classifiedBy: 'decompose' } };
   } catch {
@@ -7515,10 +7547,13 @@ export function autoAnswerCount(job) {
 /**
  * Why the factory may not accept this spec check's recommendations itself: `held`, empty when it may. A protected path
  * does not hold while a plan review is ahead (a human reads the plan before any code); it goes to `waived` instead.
+ * A job whose stored plan.frontPage lists a front-page file always holds, even while a plan review is ahead.
  */
 function autoAnswerHeld(job, cfg, grill, files = null) {
   const held = [];
   const waived = [];
+  const frontPage = isPlain(job.plan) && Array.isArray(job.plan.frontPage) ? job.plan.frontPage.filter((p) => typeof p === 'string' && p) : [];
+  if (frontPage.length) held.push(`this docs job changes the front page (${frontPage.join(', ')}), so a human answers its spec check`);
   const guard = planReviewAhead(job, cfg) ? waived : held;
   const max = cfg.maxAutoAnswers;
   const done = autoAnswerCount(job);
