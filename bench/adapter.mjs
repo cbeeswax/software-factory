@@ -25,6 +25,7 @@ import {
   decideReviewRanges,
   decideReworkScope,
   decideSpecScope,
+  decideTicketIntake,
   detectedSloppy,
   earlierGapAnswers,
   earlierGrillItems,
@@ -159,6 +160,8 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
       const d = decideHostMerge(view, pinned, when, wait, cfg);
       if (d.next === 'wait') signals.push({ probe: 'host', outcome: 'human', rule: d.rule });
     }
+    // A local split's ticket: a classification that cannot be used refuses the skip, so the child runs intake.
+    if (fixture.ticket !== undefined && decideTicketIntake(fixture.ticket, cfg).rule === 'invalid-classification') signals.push({ probe: 'prescope', outcome: 'block', rule: 'invalid-classification' });
     if (fixture.gateBase) {
       const d = decideGateBase(fixture.gateBase);
       if (d.next === 'build') signals.push({ probe: 'gate-base', outcome: 'block', rule: d.rule });
