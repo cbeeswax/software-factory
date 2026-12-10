@@ -6255,7 +6255,7 @@ function headOf(line) {
  */
 function indexSources(sources, names) {
   const heads = new Map();
-  const uses = new Map([...names].map((n) => [n, []]));
+  const uses = new Map(names.map((n) => [n, []]));
   for (const { path, lines } of sources) {
     let open = null;
     lines.forEach((line, index) => {
@@ -6308,8 +6308,9 @@ function callersEntry(c, defs, uses, sourceLines) {
   for (const u of uses.slice(0, 5)) {
     const where = u.open === null ? 'at top level' : `in \`${u.open}\``;
     const prefix = `- ${u.path}:${u.index + 1} ${where}: `;
-    const text = sourceLines.get(u.path)[u.index].trim();
-    out.push(packLine(prefix + cutLine(text), at(u.path, u.index), text.length > LINE_MAX ? sourceLines.get(u.path)[u.index] : null));
+    const raw = sourceLines.get(u.path)[u.index];
+    const text = raw.trim();
+    out.push(packLine(prefix + cutLine(text), at(u.path, u.index), text.length > LINE_MAX ? raw : null));
   }
   if (uses.length > 5) out.push(packLine(`- and ${uses.length - 5} more`, first));
   if (!uses.length) out.push(packLine('None found.'));
