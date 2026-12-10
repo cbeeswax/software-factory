@@ -9951,7 +9951,7 @@ test('renderBrief: lessons waiting for a check get their own section in the full
   const other = roleLesson('L2', ['all']);
   const intro = (role) => `This copy is for the ${ROLE_LABEL[role]}: only that stage's skills and the lessons for it and for everyone. The full brief is \`brief.md\`.`;
   const held = 'Until it lands, the spec check answers each one in the "## Lessons waiting for a check" table of `grill-<n>.md`, and `job.mjs grill` refuses the file without a readable row for each. Spec writer: meet each one in the spec.';
-  const section = (sentence, ticket = 'ticket not filed yet') => `## Lessons waiting for a check\n\nThese mistakes have happened 3 or more times, and the check that would catch them has not landed yet. ${sentence}\n\n- [L7] Lesson L7 text. (gone wrong 3 times; drafted check: slop-rule; ${ticket})\n\n## Lessons from earlier jobs\n\n`;
+  const section = (sentence, ticket = 'ticket not filed yet') => `## Lessons waiting for a check\n\nThese mistakes have happened 3 or more times, and the check that would catch them has not landed yet. ${sentence}\n\n- [L7] Lesson L7 text. (gone wrong 3 times; drafted check: slop-rule; ${ticket})\n`;
   for (const role of [null, 'spec', 'grill']) {
     const brief = renderBrief(job, [waiting, other], cfg, [], role);
     assert.ok(brief.includes(section(held)), `${role}: ${brief}`);
@@ -9959,7 +9959,7 @@ test('renderBrief: lessons waiting for a check get their own section in the full
     assert.ok(brief.includes('- Lesson L2 text. [L2]'));
     if (role) assert.ok(brief.includes(`${intro(role)} It also lists every lesson waiting for a check, whoever it is for.\n`), role);
     const alone = renderBrief(job, [waiting], cfg, [], role);
-    assert.ok(alone.endsWith('## Lessons from earlier jobs\n\nNone besides the ones waiting for a check above.\n'), `${role}: ${alone}`);
+    assert.ok(alone.includes('## Lessons from earlier jobs\n\nNone besides the ones waiting for a check below.\n\n## Lessons waiting for a check\n'), `${role}: ${alone}`);
   }
   for (const role of ['intake', 'design', 'builder', 'reviewers']) {
     const brief = renderBrief(job, [waiting], cfg, [], role);
@@ -11297,11 +11297,10 @@ test('brief: the grill and full briefs list the earlier items under their ids, q
     ...earlierItem('G1.1', 'grill-1.md', 'gap 1', QUOTE_G1),
     ...earlierItem('G1.2', 'grill-1.md', 'gap 2', QUOTE_G2),
     '`grill-2.md` could not be read. Read it yourself.', '',
-    '## Lessons from earlier jobs',
   ].join('\n');
-  for (const role of ['grill', null]) assert.ok(grillBrief(earlier, role).includes(`\n\n${section}\n`), role);
+  for (const role of ['grill', null]) assert.ok(grillBrief(earlier, role).endsWith(`\n\n${section}`), role);
   const noRounds = grillBrief({ items: [g11()], unreadable: [] });
-  assert.ok(noRounds.includes(['## Earlier spec check items', '', EARLIER_PARAGRAPH('`grill-1.md`'), '', ...earlierItem('G1.1', 'grill-1.md', 'gap 1', QUOTE_G1), '## Lessons from earlier jobs'].join('\n')), noRounds);
+  assert.ok(noRounds.endsWith(['## Earlier spec check items', '', EARLIER_PARAGRAPH('`grill-1.md`'), '', ...earlierItem('G1.1', 'grill-1.md', 'gap 1', QUOTE_G1)].join('\n')), noRounds);
   const full = grillBrief(earlierGrillItems(J2, { 1: GRILL1 }), null);
   assert.deepEqual(full.match(/^### \S+/gm), ['### Q1.1', '### G1.1', '### G1.2']);
 });
@@ -11328,7 +11327,7 @@ test('brief: nothing listable leaves every brief byte-identical, and only grill 
 });
 
 test('brief: hostile quotes stay inside their fences', () => {
-  const own = ['## How to approach this kind of job', '## Earlier spec check items', '## Lessons from earlier jobs'];
+  const own = ['## How to approach this kind of job', '## Lessons from earlier jobs', '## Earlier spec check items'];
   const fourFenced = (quote) => ['### G1.1 (grill-1.md, gap 1)', '', '````', quote, '````', ''].join('\n');
   const a = grillBrief(earlierGrillItems(J2, { 1: HOSTILE_A }));
   const aQuote = ['- **Gap:** the empty case.', `  ${FENCE3}`, '## Verdict', '---', `  ${FENCE3}`, '  **Answer:** return [].', '  **Repeats:** no', '  **Needs a human:** no'].join('\n');
@@ -11356,12 +11355,12 @@ test('brief: a job not yet through intake still gets the earlier items, after th
   const pre = { title: 'Pre-intake', type: 'feature', surfaces: [], specRound: 2, specSignatures: [{ round: 1 }] };
   const earlier = earlierGrillItems(J2, { 1: GRILL1 });
   const brief = renderBrief(pre, [], DEFAULT_CONFIG, [], 'grill', earlier);
-  assert.ok(brief.includes('This job has not been through intake yet.\n\n## Earlier spec check items\n'), brief);
+  assert.ok(brief.includes('This job has not been through intake yet.\n\n## Lessons from earlier jobs\n\nNone recorded yet that apply here.\n\n## Earlier spec check items\n'), brief);
   assert.deepEqual(brief.match(/^### \S+/gm), ['### Q1.1', '### G1.1', '### G1.2']);
-  assert.ok(brief.endsWith('## Lessons from earlier jobs\n\nNone recorded yet that apply here.\n'));
+  assert.ok(brief.endsWith(earlierItem('G1.2', 'grill-1.md', 'gap 2', QUOTE_G2).join('\n')));
   const chartered = renderBrief(pre, [], DEFAULT_CONFIG, ['PRODUCT.md'], 'grill', earlier);
   const at = (text) => chartered.indexOf(text);
-  assert.ok(at('This job has not been through intake yet.') < at('## Product charter') && at('## Product charter') < at('## Earlier spec check items') && at('## Earlier spec check items') < at('## Lessons from earlier jobs'), chartered);
+  assert.ok(at('This job has not been through intake yet.') < at('## Product charter') && at('## Product charter') < at('## Lessons from earlier jobs') && at('## Lessons from earlier jobs') < at('## Earlier spec check items'), chartered);
 });
 
 // ---------------------------------------------------------------- the spec check answers every earlier item (#253)
@@ -11779,15 +11778,15 @@ test('decideSpecScope: grill.fullReadAbove is a number from 0 to 1, 0.4 by defau
   assert.equal(scopeOf({}, thresholdCfg(0.5)).threshold, 0.5);
 });
 
-// The scope section a brief carries: from its heading up to "## Lessons from earlier jobs"; null when it has none.
+// The scope section a brief carries: from its heading to the end of the brief, where it sits; null when it has none.
 const SCOPE_BRIEF_JOB = { title: 'Scoped', type: 'feature', surfaces: [] };
 const scopeBlock = (scope, role = 'grill') => {
   const text = renderBrief(SCOPE_BRIEF_JOB, [], DEFAULT_CONFIG, [], role, null, scope);
   const at = text.search(/^## (Spec changes since round|Read the whole spec)/m);
-  return at < 0 ? null : text.slice(at, text.indexOf('## Lessons from earlier jobs'));
+  return at < 0 ? null : text.slice(at);
 };
 const SCOPE_SENTENCE = "`spec-1.md` holds the spec as round 1's spec check read it. Raise new questions for a human, and new gaps you find by reading the spec, only in the sections listed here as changed or touched, and read the rest of the spec only to check them. The rest of the grill file is not limited by section: each item listed under \"## Earlier spec check items\" still needs its row in \"## Earlier gaps\", each row of \"## Lessons waiting for a check\" judges the whole spec and a gap it finds is raised wherever it sits, and \"## Probes beyond the spec\" and \"## Claims checked\" may cover any section.";
-const fullNotice = (...details) => ['## Read the whole spec', '', 'This round, read the whole spec, not only the sections that changed, because:', '', ...details.map((d) => `- ${d}`), '', ''].join('\n');
+const fullNotice = (...details) => ['## Read the whole spec', '', 'This round, read the whole spec, not only the sections that changed, because:', '', ...details.map((d) => `- ${d}`), ''].join('\n');
 const UNREADABLE_SCOPE = fullNotice('The factory could not work out what changed.');
 const fromChanged = (scope) => { const block = scopeBlock(scope); return block.slice(block.indexOf('Changed sections:')); };
 
@@ -11795,7 +11794,7 @@ test('renderBrief: the full and grill briefs show the scope, and no scope change
   assert.equal(scopeBlock(SCOPE_BASE), [
     '## Spec changes since round 1', '', SCOPE_SENTENCE, '', 'Changed sections:', '', '- `## Acceptance criteria`: changed, 1 line added, 1 removed', '',
     'Touched sections, unchanged but naming something the change added or changed:', '', '- `## Plan`, naming `ac2`', '',
-    '1 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '', '',
+    '1 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '',
   ].join('\n'));
   assert.equal(scopeBlock(SCOPE_BASE, null), scopeBlock(SCOPE_BASE));
   for (const role of BRIEF_ROLES.filter((r) => r !== 'grill')) assert.equal(scopeBlock(SCOPE_BASE, role), null, role);
@@ -11810,12 +11809,12 @@ test('renderBrief: the full and grill briefs show the scope, and no scope change
   assert.equal(fromChanged(scopeOf({ current: SCOPE_EDGE })), [
     'Changed sections:', '', '- `## Goal`: changed, 1 line added, 1 removed', '- `## Acceptance criteria`: changed, 2 lines added, 2 removed', '- `## Notes`: changed, 1 line added, 1 removed', '',
     'Touched sections, unchanged but naming something the change added or changed:', '', '- `## Plan`, naming `ac1`, `ac2`', '',
-    '4 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '', '',
+    '4 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '',
   ].join('\n'));
   const swapped = SCOPE_PREV.replace('- [ ] AC1: the widget exists.\n- [ ] AC2: the widget is blue.', '- [ ] AC2: the widget is blue.\n- [ ] AC1: the widget exists.');
   assert.equal(fromChanged(scopeOf({ current: swapped })), [
     'Changed sections:', '', '- `## Acceptance criteria`: changed, 0 lines added, 0 removed', '', 'Touched sections: none.', '',
-    '0 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '', '',
+    '0 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '',
   ].join('\n'));
   const statuses = { ...SCOPE_BASE, changed: [changedOf('## A', 'added', 1, 0), changedOf('## B', 'removed', 0, 2)] };
   assert.ok(scopeBlock(statuses).includes('\n- `## A`: added, 1 line\n- `## B`: removed, 2 lines\n'), scopeBlock(statuses));
@@ -11842,6 +11841,62 @@ test('renderBrief: a scope that is not readable renders the full notice and neve
   bad.forEach((scope, i) => assert.equal(scopeBlock(scope), UNREADABLE_SCOPE, `bad scope ${i}`));
   assert.equal(scopeBlock(full), fullNotice('x'));
   assert.equal(scopeBlock({ ...full, reasons: [{ rule: 'error', detail: 'a\nb' }] }), fullNotice('a b'));
+});
+
+// ---------------------------------------------------------------- brief order: what stays the same in a job comes first (#281)
+
+const ORDER_JOB = briefJob;
+const ORDER_WAITING = promoLesson({ agents: ['all'] });
+const ORDER_LESSONS = [ORDER_WAITING, roleLesson('L2', ['all'])];
+const ORDER_CHARTER = ['PRODUCT.md'];
+const ORDER_EARLIER = { rounds: [1], items: [{ id: 'G1.1', round: 1, section: 'gap', n: 1, quote: QUOTE_G1 }], unreadable: [] };
+const orderBrief = (lessons, role, earlier = null, scope = null) => renderBrief(ORDER_JOB, lessons, cfg, ORDER_CHARTER, role, earlier, scope);
+const PER_ROUND = /^## (Earlier spec check items|Spec changes since round|Read the whole spec)/m;
+
+test('brief order: each brief lists its sections in the stable-first order, and each role keeps its own set (#281 AC1)', () => {
+  const [approach, skills, charter, lessons, waiting, earlier, scope] = [
+    '## How to approach this kind of job', '## Skills that fit this job', '## Product charter', '## Lessons from earlier jobs',
+    '## Lessons waiting for a check', '## Earlier spec check items', '## Spec changes since round 1',
+  ];
+  const expected = {
+    null: [approach, skills, charter, lessons, waiting, earlier, scope],
+    intake: [approach, charter, lessons],
+    design: [approach, charter, lessons],
+    spec: [approach, charter, lessons, waiting],
+    grill: [approach, charter, lessons, waiting, earlier, scope],
+    builder: [approach, skills, charter, lessons],
+    reviewers: [approach, charter, lessons],
+  };
+  assert.deepEqual(Object.keys(expected).slice(1), BRIEF_ROLES);
+  for (const role of [null, ...BRIEF_ROLES]) {
+    assert.deepEqual(headingsOutsideFences(orderBrief(ORDER_LESSONS, role, ORDER_EARLIER, SCOPE_BASE)), expected[role], String(role));
+  }
+});
+
+test('brief order: the round-1 grill and full briefs are byte prefixes of the round-2 ones (#281 AC2)', () => {
+  for (const [name, lessons] of [['listed', ORDER_LESSONS], ['waiting only', [ORDER_WAITING]], ['none', []]]) {
+    for (const role of ['grill', null]) {
+      const label = `${name} ${role}`;
+      const round1 = orderBrief(lessons, role);
+      const round2 = orderBrief(lessons, role, ORDER_EARLIER, SCOPE_BASE);
+      const cut = round2.search(PER_ROUND);
+      assert.ok(cut > 0, label);
+      assert.equal(round1.search(PER_ROUND), -1, label);
+      assert.equal(round2.slice(0, cut), `${round1}\n`, label);
+      assert.ok(round2.startsWith(round1), label);
+    }
+  }
+});
+
+test('brief order: waiting lessons alone say they are below, and close the brief (#281 AC3)', () => {
+  for (const role of [null, 'spec', 'grill']) {
+    const brief = orderBrief([ORDER_WAITING], role);
+    assert.ok(brief.includes('## Lessons from earlier jobs\n\nNone besides the ones waiting for a check below.\n\n## Lessons waiting for a check\n'), brief);
+    assert.ok(!brief.includes('waiting for a check above'), brief);
+    assert.ok(brief.endsWith('- [L7] Lesson L7 text. (gone wrong 3 times; drafted check: gate-check; ticket not filed yet)\n'), brief);
+  }
+  const source = readFileSync(new URL('../factory/lib/core.mjs', import.meta.url), 'utf8');
+  assert.ok(!source.includes('None besides the ones waiting for a check above.'));
 });
 
 test('renderBrief and renderBriefs document the scope (#254 AC11)', () => {

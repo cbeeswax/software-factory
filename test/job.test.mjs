@@ -4697,14 +4697,14 @@ const SCOPED = [
   'Changed sections:', '', '- `(before the first heading)`: changed, 1 line added, 0 removed', '', 'Touched sections: none.', '',
   '1 of 8 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).',
 ].join('\n');
-// brief-grill.md's "## Read the whole spec" section, up to the lessons.
+// brief-grill.md's "## Read the whole spec" section, to the end of the brief.
 const wholeSpecSection = (r, id) => {
   const brief = jobText(r, id, 'brief-grill.md');
   const at = brief.indexOf(READ_WHOLE);
   assert.ok(at >= 0, brief);
-  return brief.slice(at, brief.indexOf('## Lessons from earlier jobs'));
+  return brief.slice(at);
 };
-const wholeSpecBecause = (...bullets) => `${READ_WHOLE}\n\nThis round, read the whole spec, not only the sections that changed, because:\n\n${bullets.map((b) => `- ${b}\n`).join('')}\n`;
+const wholeSpecBecause = (...bullets) => `${READ_WHOLE}\n\nThis round, read the whole spec, not only the sections that changed, because:\n\n${bullets.map((b) => `- ${b}\n`).join('')}`;
 const NO_DESIGN_COPY = '`design.md` has no copy from round 1 to compare (the round may predate design copies), so it counts as changed.';
 
 test('spec scope: the round-2 grill and full briefs list the changed sections, and brief prints the same (#254 AC12, AC14)', () => {
@@ -4718,7 +4718,7 @@ test('spec scope: the round-2 grill and full briefs list the changed sections, a
     for (const name of ['brief-grill.md', 'brief.md']) {
       const text = jobText(r, id, name);
       const [item, block, lessons] = [text.indexOf(G11), text.indexOf(`${SCOPED}\n`), text.indexOf('## Lessons from earlier jobs')];
-      assert.ok(item >= 0 && item < block && block < lessons, `${name}:\n${text}`);
+      assert.ok(lessons >= 0 && lessons < item && item < block, `${name}:\n${text}`);
     }
     for (const name of ['brief-spec.md', 'brief-builder.md']) assert.equal(hasScope(jobText(r, id, name)), false, name);
     assert.deepEqual(r.job('brief', id, '--role', 'grill'), { code: 0, out: `${jobText(r, id, 'brief-grill.md')}\n` });

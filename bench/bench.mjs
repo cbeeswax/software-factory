@@ -17,6 +17,13 @@ const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const sortKeys = (o) => Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]]));
 const lf = (text) => String(text).replace(/\r\n/g, '\n');
 const bytes = (text) => Buffer.byteLength(lf(text), 'utf8');
+// How many leading bytes two texts share, compared as UTF-8 so a multi-byte character is never split.
+function sharedBytes(a, b) {
+  const [x, y] = [Buffer.from(lf(a), 'utf8'), Buffer.from(lf(b), 'utf8')];
+  let n = 0;
+  while (n < x.length && n < y.length && x[n] === y[n]) n += 1;
+  return n;
+}
 const lineCount = (text) => (lf(text) === '' ? 0 : lf(text).replace(/\n$/, '').split('\n').length);
 const rate = (n, d) => (d ? Math.round((n / d) * 1000) / 1000 : 0);
 
@@ -75,6 +82,7 @@ export function measureCosts() {
   const specTexts = { previous: ROUND1_SPEC, current: ROUND2_SPEC, designBefore: null, designNow: null };
   const scope = specScope(scopeJob, specTexts);
   const scopeBrief = briefFor(scopeJob, LESSONS, 'grill', BENCH_CONFIG, null, specTexts);
+  const round2Opening = briefFor({ ...scopeJob, specSignatures: [{ round: 1, checked: null, failure: '', repeated: [] }] }, LESSONS, 'grill', BENCH_CONFIG, { 1: ROUND1_GRILL }, specTexts);
   const sections = specSectionCount(ROUND1_SPEC, ROUND2_SPEC);
   const named = [...scope.changed, ...scope.touched].map(({ key }) => key);
   return {
@@ -91,6 +99,7 @@ export function measureCosts() {
       toldToRead: scope.read === 'sections' ? scope.changed.length + scope.touched.length : sections,
       listed: named.filter((key) => scopeBrief.includes(`\n- \`${key}\``)).length,
     },
+    round2GrillOpening: { shared: sharedBytes(briefFor(BRIEF_JOB, LESSONS, 'grill'), round2Opening), round1Bytes: brief.grill.bytes, round2Bytes: bytes(round2Opening) },
     failureLine: { outputLines: lineCount(CHECK_OUTPUT), kept: gate.includes(FIRST_FAILURE), gateBytes: bytes(gate) },
     failingTest: { outputLines: lineCount(NODE_TEST_OUTPUT), kept: testGate.includes(FIRST_FAILING_TEST), gateBytes: bytes(testGate) },
     lessonRanking: { lessons: RANKED_LESSONS.length, cap: BENCH_CONFIG.memory.maxLessonsInBrief, kept: briefFor(RANKED_JOB, RANKED_LESSONS, 'spec').includes('[R1]') },
@@ -169,7 +178,7 @@ const pct = (n, d) => (d ? ((100 * n) / d).toFixed(1) : '0.0');
 const thousands = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
 export function renderMarkdown(s) {
-  const { brief, round2Review: r2, round2Grill: g2, round2GrillScope: gs, failureLine: fl, failingTest: ft, lessonRanking: lr } = s.costs;
+  const { brief, round2Review: r2, round2Grill: g2, round2GrillScope: gs, round2GrillOpening: go, failureLine: fl, failingTest: ft, lessonRanking: lr } = s.costs;
   const roles = Object.entries(brief);
   const same = roles.every(([, v]) => v.bytes === roles[0][1].bytes && v.lines === roles[0][1].lines);
   const briefRows = same
@@ -194,6 +203,7 @@ export function renderMarkdown(s) {
     `| Round-2 reviewer is told to read | ${r2.toldToRead} bytes (the change since round 1 is ${r2.round2Delta} bytes; the whole diff is ${r2.wholeDiff} bytes) |`,
     `| Round-2 spec check is told the round-1 items | ${g2.listed} of ${g2.items} listed with ids (brief-grill.md ${g2.bytes} bytes; round 1 ${g2.round1Bytes} bytes) |`,
     `| Round-2 spec check is told to read | ${gs.toldToRead} of ${gs.sections} spec sections (${gs.changed} changed, ${gs.touched} touched; ${gs.listed} listed in brief-grill.md) |`,
+    `| Round-2 spec check brief opens with the round-1 one | ${go.shared} of ${go.round1Bytes} bytes unchanged (round 2 ${go.round2Bytes} bytes) |`,
     `| First failure on line 1 of ${thousands(fl.outputLines)} lines of check output | ${fl.kept ? 'kept' : 'lost'} (gate file holds ${fl.gateBytes} bytes) |`,
     `| Failing test named from ${thousands(ft.outputLines)} lines of node --test output | ${ft.kept ? 'kept' : 'lost'} (gate file holds ${ft.gateBytes} bytes) |`,
     `| Oldest seen-2 lesson matching both of a job's two surfaces, among ${lr.lessons} for a ${lr.cap}-lesson brief | ${lr.kept ? 'kept' : 'lost'} |`, '',
