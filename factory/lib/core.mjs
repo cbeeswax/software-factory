@@ -6801,8 +6801,8 @@ function grillPaths(text) {
     const p = m[0].replace(/\\/g, '/').replace(/\.+$/, '').replace(/^(?:\.?\/)+/, '');
     if (p && !paths.includes(p)) paths.push(p);
   }
-  // The text as autoAnswerHeld searches it. With HTML tags in it, both readings, so removing a tag never hides a path.
-  const plain = text.normalize('NFKC').replace(INVISIBLE, '').replace(/\\/g, '/').toLowerCase();
+  // The text as autoAnswerHeld searches it, case kept (it lower-cases a copy for protected directories). With HTML tags in it, both readings, so removing a tag never hides a path.
+  const plain = text.normalize('NFKC').replace(INVISIBLE, '').replace(/\\/g, '/');
   const untagged = plain.replace(/<[^<>]*>/g, '');
   return { paths, text: (untagged === plain ? plain : `${plain}\n${untagged}`).replace(MARKS, ''), absolute: ABSOLUTE_PATH.test(text) };
 }
@@ -7234,20 +7234,27 @@ function autoAnswerHeld(job, cfg, grill, files = null) {
   if (!items.length) held.push('the spec check file has no questions or gaps the factory can read');
   held.push(...grillFormatProblems(grill));
   const globs = cfg.approval?.escalatePaths || [];
-  const guarded = new Map(Array.isArray(files) ? files.filter((f) => matchesAny(f, globs)).map((f) => f.split('/').pop().toLowerCase()).map((n) => [n.replace(MARKS, ''), n]).filter(([k]) => k) : []);
+  // A file name without its folder is protected only when every tracked file of that exact name (case kept) is.
+  const everyCopy = new Map();
+  for (const f of Array.isArray(files) ? files : []) {
+    const name = f.split('/').pop();
+    everyCopy.set(name, (everyCopy.get(name) ?? true) && matchesAny(f, globs));
+  }
+  const guarded = new Map([...everyCopy].filter(([, all]) => all).map(([n]) => [n.replace(MARKS, ''), n]).filter(([k]) => k));
   // A protected directory is the last non-empty run of wildcard-free segments before a glob's last one:
   // `src/*/secret/**` gives `secret/`, `src/auth*/**` gives `src/`, and `**/*.pem` gives none.
   const dirOf = (glob) => glob.split('/').slice(0, -1).join('/').split(/(?:^|\/)[^/]*[*?[\]{}][^/]*(?:\/|$)/).filter(Boolean).at(-1) ?? '';
   const dirs = new Set(globs.map((g) => dirOf(g).toLowerCase().replace(MARKS, '')).filter(Boolean).map((d) => `${d}/`));
   // A protected name or directory counts only where no name character comes before it.
-  const named = (key, after = '') => new RegExp(`(?<![a-z0-9_.-])${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${after}`);
+  const named = (key, after = '') => new RegExp(`(?<![A-Za-z0-9_.-])${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${after}`);
   for (const it of items) {
     const label = `${it.section} ${it.n}`;
     const text = it.text || '';
+    const folded = text.toLowerCase();
     if (it.absolute) held.push(`${label} names an absolute path`);
     // A full stop after the name still counts (`edit core.mjs.`); a longer name (`core.mjs.bak`) does not.
-    for (const [key, name] of guarded) if (named(key, String.raw`(?!\.?[a-z0-9_-])`).test(text)) guard.push(`${label} names a protected file without its folder: ${name}`);
-    for (const dir of dirs) if (named(dir).test(text)) guard.push(`${label} names a protected path: ${dir}`);
+    for (const [key, name] of guarded) if (named(key, String.raw`(?!\.?[A-Za-z0-9_-])`).test(text)) guard.push(`${label} names a protected file without its folder: ${name}`);
+    for (const dir of dirs) if (named(dir).test(folded)) guard.push(`${label} names a protected path: ${dir}`);
     if (it.recommendation == null) held.push(`${label} has no recommended answer`);
     if (it.needsHuman !== true && it.needsHuman !== false) held.push(`${label} has no readable "Needs a human:" marker`);
     if (it.needsHuman === true) held.push(`${label} needs a human: ${it.reason || 'no reason given'}`);
