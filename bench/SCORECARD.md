@@ -66,5 +66,6 @@ Planted problems detected: 153 of 155; false positives: 0 of 107; replay finding
 | First failure on line 1 of 1,000 lines of check output | kept (gate file holds 4132 bytes) |
 | Failing test named from 1,000 lines of node --test output | kept (gate file holds 3921 bytes) |
 | Oldest seen-2 lesson matching both of a job's two surfaces, among 15 for a 12-lesson brief | kept |
+| Lessons no job sighted in 30 counted jobs, among 15 (one waiting, one landed, two sighted since) | 11 archived; 0 of them in the next spec brief; a sighting brings one back: yes |
 
 This measures how well the factory's brakes catch bad work and what agents are made to read. It does not measure the quality of the software the factory builds.

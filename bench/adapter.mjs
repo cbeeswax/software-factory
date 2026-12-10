@@ -8,6 +8,7 @@ import {
   LESSON_AGENTS,
   afterGrill,
   afterReviews,
+  archiveLessons,
   callerSourcePaths,
   changedPaths,
   checkBuildNote,
@@ -37,6 +38,7 @@ import {
   isFlag,
   jobRules,
   lessonSet,
+  markSeen,
   mergeConfig,
   missingBoundaryProbes,
   missingIoTrace,
@@ -305,6 +307,16 @@ export function briefFor(job, lessons, role, cfg = BENCH_CONFIG, grillTexts = nu
   const earlier = grillTexts === null ? null : earlierGrillItems(job, grillTexts);
   const plan = planJob(job, cfg);
   return renderBrief({ ...job, plan }, lessons, cfg, [], BRIEF_ROLES.includes(role) ? role : null, earlier, specScope({ ...job, plan }, specTexts, cfg));
+}
+
+/** The retire rule over a memory and a job list, the spec brief of a job planned afterwards, and whether sighting the first archived lesson puts it back in the next set. */
+export function lessonRetirement(lessons, jobs, job, now) {
+  const { lessons: after, archived } = archiveLessons(lessons, jobs, BENCH_CONFIG, now);
+  const setOf = (memory) => JSON.parse(lessonSet(memory, job, BENCH_CONFIG).text).lessons;
+  const brief = briefFor(job, setOf(after), 'spec');
+  const first = archived.length ? archived[0].id : null;
+  const restored = first !== null && setOf(markSeen(after, first, undefined, now, BENCH_CONFIG).lessons).some((l) => l.id === first);
+  return { lessons: lessons.length, archived: archived.length, inBrief: archived.filter(({ id }) => brief.includes(`[${id}]`)).length, restored };
 }
 
 /** What a round-2 reviewer is told to read: the delta when it reviewed round 1 on a linear history, else the whole diff. */
