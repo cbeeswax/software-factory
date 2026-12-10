@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,5 +52,13 @@ test('an existing config is left byte for byte as it was', () => {
     writeFileSync(configPath(dir), before);
     install(dir);
     assert.equal(readFileSync(configPath(dir), 'utf8'), before);
+  });
+});
+
+test('the mermaid oracle, a tool of this repository only, is not installed into a project', () => {
+  withRepo((dir) => {
+    install(dir);
+    assert.equal(existsSync(join(dir, 'test', 'tools', 'mermaid-oracle.mjs')), false);
+    assert.equal(existsSync(join(dir, 'test')), false);
   });
 });
