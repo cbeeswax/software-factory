@@ -261,6 +261,7 @@ export const DEFAULT_CONFIG = {
       'retroBatch',
       'waitingLessonsFor',
       'missingLessonRows',
+      'missingSectionsChecked',
       'grillItemId',
       'countedSpecRounds',
       'earlierGrillItems',
@@ -2829,8 +2830,8 @@ const REVIEW_LOOP_KINDS = { repeated: 'rework-repeated', unchanged: 'rework-unch
 const DETECTOR_SOURCES = ['spec-loop', 'review-loop', 'gate', 'build-note', 'run-claims', 'citations', 'rework-scope', 'settled-items'];
 const REFUSAL_SOURCES = ['spec-done', 'grill', 'verdict'];
 const SPEC_DONE_KINDS = { 'spec-missing': 'spec-missing', 'no-criteria': 'spec-no-criteria' };
-// grill's four checks of a spec check file, as the facts key that holds its problems and the name its detail uses.
-const GRILL_CHECKS = [['beyond', 'probes beyond'], ['lessonRows', 'lesson rows'], ['earlierGaps', 'earlier gaps'], ['format', 'format']];
+// grill's five checks of a spec check file, as the facts key that holds its problems and the name its detail uses.
+const GRILL_CHECKS = [['beyond', 'probes beyond'], ['lessonRows', 'lesson rows'], ['earlierGaps', 'earlier gaps'], ['format', 'format'], ['sectionsChecked', 'sections checked']];
 
 /** The one entry a write-time refusal of an agent's file records (spec-done, grill, verdict), or []. Reads plain facts. */
 function refusalSloppy(source, facts) {
@@ -3625,6 +3626,68 @@ function usageStats(jobs, pricing) {
   };
 }
 
+const SPEC_CHECK_RESULTS = ['clear', 'revise', 'ask'];
+
+/**
+ * The job.specCheckRounds record for one accepted spec check, `{ round, result, questions, gaps, reopened, at }`, or
+ * null. A clear round counts 0 of each, whatever `grill` and `open` hold. Revise and ask count the questions and gaps
+ * among parseGrill's items (`grill.items`) and the string ids of `open` (earlierGapAnswers' open, the earlier items
+ * the file marks no). Pure; never throws, and a throw while reading gives null; takes its argument whole.
+ * arg: { round, result, grill, open, at }
+ */
+export function specCheckRecord(arg) {
+  try {
+    if (!isPlain(arg)) return null;
+    const { round, result, grill, open, at } = arg;
+    if (!countable(round) || !SPEC_CHECK_RESULTS.includes(result) || typeof at !== 'string') return null;
+    if (result === 'clear') return { round, result, questions: 0, gaps: 0, reopened: 0, at };
+    const items = isPlain(grill) ? grill.items : undefined;
+    const sections = Array.isArray(items) ? items.filter(isPlain).map((it) => it.section) : [];
+    const count = (section) => sections.filter((s) => s === section).length;
+    const reopened = Array.isArray(open) ? open.filter((id) => typeof id === 'string').length : 0;
+    return { round, result, questions: count('question'), gaps: count('gap'), reopened, at };
+  } catch {
+    return null;
+  }
+}
+
+const readableSpecCheck = (r) => isPlain(r) && countable(r.round) && SPEC_CHECK_RESULTS.includes(r.result)
+  && [r.questions, r.gaps, r.reopened].every((n) => Number.isSafeInteger(n) && n >= 0);
+
+/**
+ * How many questions and gaps the spec checks raised, per spec round number, from every job's specCheckRounds:
+ * `{ jobs, rounds, byRound: [{ round, rounds, found, newFound, meanFound, meanNewFound }] }`, rounds ascending.
+ * `found` sums questions + gaps; `newFound` sums each record's found minus its reopened earlier items, never below 0.
+ * Unreadable records are skipped; jobs counts the jobs with a readable one. Never throws: a throw gives no records.
+ */
+export function gapsPerSpecRound(jobs) {
+  const none = () => ({ jobs: 0, rounds: 0, byRound: [] });
+  try {
+    if (!Array.isArray(jobs)) return none();
+    const byRound = new Map();
+    let withRecords = 0;
+    let rounds = 0;
+    for (const job of jobs) {
+      if (!isPlain(job)) continue;
+      const list = job.specCheckRounds;
+      const records = Array.isArray(list) ? list.filter(readableSpecCheck) : [];
+      if (records.length) withRecords += 1;
+      for (const { round, questions, gaps, reopened } of records) {
+        rounds += 1;
+        const entry = byRound.get(round) ?? { round, rounds: 0, found: 0, newFound: 0 };
+        entry.rounds += 1;
+        entry.found += questions + gaps;
+        entry.newFound += Math.max(0, questions + gaps - reopened);
+        byRound.set(round, entry);
+      }
+    }
+    const entries = [...byRound.values()].sort((a, b) => a.round - b.round);
+    return { jobs: withRecords, rounds, byRound: entries.map((e) => ({ ...e, meanFound: e.found / e.rounds, meanNewFound: e.newFound / e.rounds })) };
+  } catch {
+    return none();
+  }
+}
+
 /** Aggregate numbers across jobs: the raw material for a factory retro. */
 export function computeStats(jobs, pricing = {}) {
   const stats = { jobs: jobs.length, byStage: {}, merged: 0, rejected: 0, autoMerged: 0, humanMerged: 0, reworkRounds: 0, gateFailures: 0, reviewerFails: {}, blockedReasons: {}, specEscalationsAvoided: 0, avgStageMs: {} };
@@ -3644,7 +3707,7 @@ export function computeStats(jobs, pricing = {}) {
     for (const [stage, ms] of Object.entries(stageDurations(j))) { sums[stage] = (sums[stage] || 0) + ms; counts[stage] = (counts[stage] || 0) + 1; }
   }
   for (const s of Object.keys(sums)) stats.avgStageMs[s] = Math.round(sums[s] / counts[s]);
-  return { ...stats, ...usageStats(jobs, pricing), passCost: passCost(jobs, pricing), sloppyWork: sloppyRates(jobs), sloppyWorkByMonth: sloppyRatesByMonth(jobs) };
+  return { ...stats, ...usageStats(jobs, pricing), passCost: passCost(jobs, pricing), sloppyWork: sloppyRates(jobs), sloppyWorkByMonth: sloppyRatesByMonth(jobs), gapsPerSpecRound: gapsPerSpecRound(jobs) };
 }
 
 /**
@@ -6339,6 +6402,38 @@ export function missingLessonRows(arg) {
   });
 }
 
+const SPEC_CHECK_FILE = 'the spec check file';
+const SECTIONS_HOW = 'Write it as | Section | Checked | Raised |, then |---|---|---|, then one row per spec section this round read (step 11 of .claude/agents/factory-grill.md).';
+
+/**
+ * What keeps job.mjs grill from accepting grill-<n>.md for want of a readable "## Sections checked" table, for every
+ * result: a list of `{ rule, message }` problems, [] when the table has rows and each has three cells that name
+ * something (namesSomething). Messages name the file by `file` only. Pure; never throws, and a throw while reading
+ * refuses the file as missing; takes its argument whole.
+ * arg: { text, file }
+ */
+export function missingSectionsChecked(arg) {
+  const missing = (file) => [probe('sections-checked-missing', `${file} has no "## Sections checked" table outside a code block or HTML comment. ${SECTIONS_HOW}`)];
+  try {
+    const plain = isPlain(arg);
+    const text = plain ? arg.text : undefined;
+    const name = plain ? arg.file : undefined;
+    const file = typeof name === 'string' ? name : SPEC_CHECK_FILE;
+    const { state, line, rows } = sectionTable(typeof text === 'string' ? text : '', 'Sections checked', 'section|checked|raised');
+    if (state === 'no-section' || state === 'no-table') return missing(file);
+    if (state !== 'ok') {
+      return [probe('sections-checked-unreadable', `The "## Sections checked" table in ${file} cannot be read: ${TABLE_REASONS[state](line)}. ${SECTIONS_HOW}`)];
+    }
+    // sectionTable groups rows by their first cell; every row counts here, in table order.
+    const all = [...rows.values()].flat().sort((a, b) => a.at - b.at);
+    if (!all.length) return [probe('sections-checked-empty', `The "## Sections checked" table in ${file} has no rows. ${SECTIONS_HOW}`)];
+    return all.filter(({ cells }) => cells.length !== 3 || !cells.every(namesSomething)).map(({ line: row }) => probe('sections-checked-row-unreadable',
+      `A row of the "## Sections checked" table in ${file} cannot be read: it needs exactly three cells, and Section, Checked and Raised each need a letter or digit and must not be only TBD or a bare <placeholder> (write none in Raised when the section raised nothing). The row is: ${row}`));
+  } catch {
+    return missing(SPEC_CHECK_FILE);
+  }
+}
+
 // An earlier item's id as compared (probeKey): `q<round>.<n>` or `g<round>.<n>`, no leading zeros.
 const EARLIER_ID = /^([qg])([1-9]\d*)\.([1-9]\d*)$/;
 
@@ -6645,11 +6740,12 @@ const NONE_LINE = /^\s*(?:\*\*)?none\.?(?:\*\*)?\s*$/i;
 const GRILL_HEADINGS = ['verdict', ...GRILL_SECTIONS.map(([, name]) => name.toLowerCase()), 'claims checked'];
 // The only heading lines a grill file may have: the title as its first line, and the template's `## ` headings exactly.
 const GRILL_TITLE = /^# Spec check, round [1-9]\d*: (?:CLEAR|REVISE|ASK)$/;
-const GRILL_HEADING = /^## (?:Verdict|Questions for a human|Gaps the spec writer should close|Claims checked|Probes beyond the spec|Lessons waiting for a check|Earlier gaps)$/;
-// The three sections read as a table only. Each keeps its own count: only its first occurrence is read.
+const GRILL_HEADING = /^## (?:Verdict|Questions for a human|Gaps the spec writer should close|Claims checked|Probes beyond the spec|Lessons waiting for a check|Earlier gaps|Sections checked)$/;
+// The four sections read as a table only. Each keeps its own count: only its first occurrence is read.
 const PROBES_TABLE = 'probes beyond the spec';
 const LESSONS_TABLE = 'lessons waiting for a check';
 const EARLIER_TABLE = 'earlier gaps';
+const SECTIONS_TABLE = 'sections checked';
 const HEADING_LIKE = /^[ \t>]*#/;
 const SETEXT = /^ {0,3}(?:=+|-+)[ \t]*$/;
 // Under Verdict and Claims checked (code spans blanked): a question mark, or a field label anywhere.
@@ -6659,14 +6755,14 @@ const GRILL_RESULT = /^RESULT: result=(?:clear|revise|ask) summary=".*"$/;
 
 /**
  * Is this line part of the table its section is read as? Under "## Probes beyond the spec" every pipe line outside a
- * fence is; under "## Lessons waiting for a check" and "## Earlier gaps" only the first run of consecutive ones, as
- * missingLessonRows and earlierGapAnswers read them.
+ * fence is; under "## Lessons waiting for a check", "## Earlier gaps" and "## Sections checked" only the first run of
+ * consecutive ones, as missingLessonRows, earlierGapAnswers and missingSectionsChecked read them.
  * Updates `current.run` ('before', 'open', 'ended'), so it is called for every line of the section, blank ones too.
  */
 function readAsTable(current, l) {
   const pipe = !l.inFence && l.line.startsWith('|');
   if (current.table === PROBES_TABLE) return pipe;
-  if (current.table !== LESSONS_TABLE && current.table !== EARLIER_TABLE) return false;
+  if (![LESSONS_TABLE, EARLIER_TABLE, SECTIONS_TABLE].includes(current.table)) return false;
   if (pipe && current.run !== 'ended') current.run = 'open';
   else if (current.run === 'open') current.run = 'ended';
   return pipe && current.run === 'open';
@@ -6687,7 +6783,7 @@ function grillOutline(lines) {
   const unread = [];
   let current = { label: 'before its first heading', known: false };
   let seen = false;
-  const tables = { [PROBES_TABLE]: 0, [LESSONS_TABLE]: 0, [EARLIER_TABLE]: 0 };
+  const tables = { [PROBES_TABLE]: 0, [LESSONS_TABLE]: 0, [EARLIER_TABLE]: 0, [SECTIONS_TABLE]: 0 };
   let prev = null;
   const once = new Set();
   // Is this line (outside a fence) one the template does not have? `once` collects the Verdict and Claims checked headings seen.
@@ -6714,8 +6810,8 @@ function grillOutline(lines) {
       const name = l.line.match(/^## (.*?)\s*$/)?.[1].toLowerCase();
       const section = GRILL_SECTIONS.find(([, n]) => n.toLowerCase() === name)?.[0];
       if (section) sections[section]++;
-      // The first "## Probes beyond the spec", "## Lessons waiting for a check" and "## Earlier gaps" are read as a table only
-      // (lesson L10); anything else under them is unread.
+      // The first "## Probes beyond the spec", "## Lessons waiting for a check", "## Earlier gaps" and "## Sections checked" are read as
+      // a table only (lesson L10); anything else under them is unread.
       const table = Object.hasOwn(tables, name) && ++tables[name] === 1 ? name : null;
       current = { label: `under "${l.line.trim()}"`, known: GRILL_HEADINGS.includes(name), table, run: 'before', claims: name === 'verdict' || name === 'claims checked' };
     } else if (current.claims && (l.inFence || CLAIM_HELD.test(blankCode(l.line)))) unread.push(`${current.label}: "${l.line.trim()}"`);

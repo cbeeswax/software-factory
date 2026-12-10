@@ -98,6 +98,7 @@ import {
   failureSignature,
   findMark,
   finishPrDescription,
+  gapsPerSpecRound,
   globToRegExp,
   grillFormatProblems,
   grillItemId,
@@ -130,6 +131,7 @@ import {
   missingLessonRows,
   missingNullSafety,
   missingProbesBeyond,
+  missingSectionsChecked,
   missingSelfCheck,
   missingSkills,
   missingTestImpact,
@@ -190,6 +192,7 @@ import {
   sloppyRatesByMonth,
   sloppyTally,
   slugify,
+  specCheckRecord,
   specSectionDiff,
   specSubstance,
   splitTime,
@@ -5711,6 +5714,7 @@ const REQUIRED_ANCHORS = [
   'retroBatch',
   'waitingLessonsFor',
   'missingLessonRows',
+  'missingSectionsChecked',
   'grillItemId',
   'countedSpecRounds',
   'earlierGrillItems',
@@ -10009,6 +10013,10 @@ const REFUSAL_CASES = [
   ['format any', 'grill', { format: ['x'] }, [{ kind: 'grill-refused', detail: 'format' }]],
   ['AC11 earlier gaps', 'grill', { earlierGaps: [P] }, [{ kind: 'grill-refused', detail: 'earlier gaps' }]],
   ['AC11 all four', 'grill', { beyond: [P], lessonRows: [P], earlierGaps: [P], format: ['x'] }, [{ kind: 'grill-refused', detail: 'probes beyond, lesson rows, earlier gaps, format' }]],
+  ['E9.12 AC5 sections checked', 'grill', { sectionsChecked: [P] }, [{ kind: 'grill-refused', detail: 'sections checked' }]],
+  ['E9.12 AC5 all five', 'grill', { beyond: [P], lessonRows: [P], earlierGaps: [P], format: ['x'], sectionsChecked: [P] },
+    [{ kind: 'grill-refused', detail: 'probes beyond, lesson rows, earlier gaps, format, sections checked' }]],
+  ['E9.12 AC5 sections checked empty', 'grill', { sectionsChecked: [] }, []],
   ['AC11 earlier gaps a string', 'grill', { earlierGaps: 'x' }, []],
   ['AC11 earlier gaps an object', 'grill', { earlierGaps: {} }, []],
   ['AC11 missing wins over earlier gaps', 'grill', { missing: true, specRound: 2, earlierGaps: [P] }, [{ kind: 'grill-missing', detail: 'spec round 2' }]],
@@ -13580,3 +13588,205 @@ test('explainSpend lists two failing reviewers in first-seen order and two slopp
   assert.deepEqual([none.reviewerFails, none.rounds], [{}, 2]);
 });
 }
+
+// ---------------------------------------------------------------- Sections checked and gaps per spec round (E9.12)
+
+const SCK_HEADER = '| Section | Checked | Raised |';
+const SCK_SEP = '|---|---|---|';
+const SCK_R1 = '| ## Acceptance criteria | AC1 to AC3 against their Self-check rows | gap 1 |';
+const SCK_R2 = '| ## Plan | steps 1 to 4 | none |';
+const SCK_TITLE = '# Spec check, round 1: REVISE\n\n';
+const SCK_VERDICT = '## Verdict\nOne gap, settled by the code.\n\n';
+const SCK_REST = '## Questions for a human\nNone.\n\n## Gaps the spec writer should close\n- **Gap:** what an empty list returns.\n'
+  + '  **Answer:** return null.\n  **Needs a human:** no\n\n## Claims checked\nThe claim about `src/app.js` holds.\n';
+const sckSection = (...lines) => `## Sections checked\n${lines.map((l) => `${l}\n`).join('')}\n`;
+const SCK_SECTION = sckSection(SCK_HEADER, SCK_SEP, SCK_R1, SCK_R2);
+const sckGrill = (section = SCK_SECTION) => SCK_TITLE + SCK_VERDICT + section + SCK_REST;
+const SCK_GRILL = sckGrill();
+const sckRows = (...rows) => sckGrill(sckSection(SCK_HEADER, SCK_SEP, ...rows));
+const sckUnder = (heading) => sckGrill(SCK_SECTION.replace('## Sections checked', heading));
+const SCK_UNREAD = unreadUnder('## Sections checked');
+const SCK_HOW = 'Write it as | Section | Checked | Raised |, then |---|---|---|, then one row per spec section this round read (step 11 of .claude/agents/factory-grill.md).';
+const SCK_MISSING = (file) => `${file} has no "## Sections checked" table outside a code block or HTML comment. ${SCK_HOW}`;
+const SCK_ROW_PROBLEM = (row) => 'A row of the "## Sections checked" table in grill-1.md cannot be read: it needs exactly three cells, and Section, Checked and Raised '
+  + `each need a letter or digit and must not be only TBD or a bare <placeholder> (write none in Raised when the section raised nothing). The row is: ${row}`;
+const sectionCell = (cell) => sckRows(SCK_R1, `| ${cell} | steps 1 to 4 | none |`);
+const checkedCell = (cell) => sckRows(SCK_R1, `| ## Plan | ${cell} | none |`);
+const raisedCell = (cell) => sckRows(SCK_R1, `| ## Plan | steps 1 to 4 | ${cell} |`);
+const ROW = ['sections-checked-row-unreadable'];
+
+// [probe, text, rules, { format, result, quotes }]: the spec's Boundary probes table, row by row.
+const SCK_PROBES = [
+  ['S1 missing: no section', sckGrill(''), ['sections-checked-missing']],
+  ['S1 missing: no section, clear', sckGrill(''), ['sections-checked-missing'], { result: 'clear' }],
+  ['S1 missing: the table under Claims checked', `${sckGrill('')}${SCK_HEADER}\n${SCK_SEP}\n${SCK_R1}\n`, ['sections-checked-missing']],
+  ['S1 twice', sckGrill(`${sckSection(SCK_HEADER, SCK_SEP)}${sckSection(SCK_HEADER, SCK_SEP, SCK_R1)}`), ['sections-checked-empty'], { format: [SCK_UNREAD] }],
+  ['S1 stray: trailing colon', sckUnder('## Sections checked:'), ['sections-checked-missing'], { format: [unreadUnder('## Sections checked:')] }],
+  ['S1 stray: singular', sckUnder('## Section checked'), ['sections-checked-missing'], { format: [unreadUnder('## Section checked')] }],
+  ['S1 stray: two spaces', sckUnder('##  Sections checked'), ['sections-checked-missing'], { format: [unreadUnder('##  Sections checked')] }],
+  ['S1 stray: level three', sckUnder('### Sections checked'), ['sections-checked-missing'], { format: [unreadUnder('### Sections checked')] }],
+  ['S1 stray: capital C', sckUnder('## Sections Checked'), [], { format: [unreadUnder('## Sections Checked')] }],
+  ['S1 stray: capital C, clear', sckUnder('## Sections Checked'), [], { result: 'clear' }],
+  ['S1 stray: trailing space', sckUnder('## Sections checked '), [], { format: [SCK_UNREAD] }],
+  ['S1 stray: at the end', `${sckGrill('')}\n${SCK_SECTION}`, []],
+  ['S1 stray: under the title', SCK_TITLE + SCK_SECTION + SCK_VERDICT + SCK_REST, []],
+  ['S1 stray: CR LF', SCK_GRILL.replace(/\n/g, '\r\n'), []],
+  ['S2 missing', sckGrill(sckSection(SCK_SEP, SCK_R1, SCK_R2)), ['sections-checked-unreadable']],
+  ['S2 twice', sckRows(SCK_HEADER, SCK_R1, SCK_R2), []],
+  ['S2 stray: bold Section', sckGrill(sckSection('| **Section** | Checked | Raised |', SCK_SEP, SCK_R1, SCK_R2)), ['sections-checked-unreadable']],
+  ['S2 stray: capitals', sckGrill(sckSection('| SECTION | CHECKED | RAISED |', SCK_SEP, SCK_R1, SCK_R2)), []],
+  ['S2 stray: no closing pipe', sckGrill(sckSection('| Section | Checked | Raised', SCK_SEP, SCK_R1, SCK_R2)), []],
+  ['S2 stray: two cells', sckGrill(sckSection('| Section | Checked |', '|---|---|', '| ## Plan | steps |')), ['sections-checked-unreadable']],
+  ['S2 stray: prose before the header', sckGrill(sckSection('Read the spec.', SCK_HEADER, SCK_SEP, SCK_R1, SCK_R2)), [], { format: [SCK_UNREAD] }],
+  ['S3 missing', sckGrill(sckSection(SCK_HEADER, SCK_R1)), ['sections-checked-unreadable']],
+  ['S3 twice', sckRows(SCK_SEP, SCK_R1, SCK_R2), ROW, { quotes: [SCK_SEP] }],
+  ['S3 stray: alignment colons', sckGrill(sckSection(SCK_HEADER, '|:---|:---:|---:|', SCK_R1, SCK_R2)), []],
+  ['S3 stray: two cells', sckGrill(sckSection(SCK_HEADER, '|---|---|', SCK_R1, SCK_R2)), ['sections-checked-unreadable']],
+  ['S4 missing', sckRows(), ['sections-checked-empty']],
+  ['S4 twice: row R2 twice', sckRows(SCK_R2, SCK_R2), []],
+  ['S4 twice: a second table', sckRows(SCK_R1, SCK_R2, '', SCK_HEADER, SCK_SEP, SCK_R2), [], { format: [SCK_UNREAD] }],
+  ['S4 stray: HTML comment', sckGrill(sckSection('<!--', SCK_HEADER, SCK_SEP, SCK_R1, '-->')), ['sections-checked-missing'], { format: [SCK_UNREAD] }],
+  ['S4 stray: HTML comment, clear', sckGrill(sckSection('<!--', SCK_HEADER, SCK_SEP, SCK_R1, '-->')), ['sections-checked-missing'], { result: 'clear' }],
+  ['S4 stray: code fence', sckGrill(sckSection('```', SCK_HEADER, SCK_SEP, SCK_R1, '```')), ['sections-checked-missing'], { format: [SCK_UNREAD] }],
+  ['S4 stray: blank line before the row', sckRows('', SCK_R1), ['sections-checked-empty'], { format: [SCK_UNREAD] }],
+  ['S4 stray: blank line before the row, clear', sckRows('', SCK_R1), ['sections-checked-empty'], { result: 'clear' }],
+  ['S4 stray: indented row', sckRows(` ${SCK_R1}`), ['sections-checked-empty'], { format: [SCK_UNREAD] }],
+  ['S4 stray: blockquote', sckGrill(sckSection(`> ${SCK_HEADER}`, `> ${SCK_SEP}`, `> ${SCK_R1}`)), ['sections-checked-missing'], { format: [SCK_UNREAD] }],
+  ['S4 stray: a fourth cell', sckRows(SCK_R1, '| ## Plan | steps 1 to 4 | none | extra |'), ROW],
+  ['S4 stray: two cells', sckRows(SCK_R1, '| ## Plan | steps 1 to 4 |'), ROW],
+  ['S4 stray: no closing pipe', sckRows(SCK_R1, '| ## Plan | steps 1 to 4 | none'), []],
+  ['S4 stray: tabs around cells', sckRows(SCK_R1, '|\t## Plan\t|\tsteps 1 to 4\t|\tnone\t|'), []],
+  ['S4 stray: prose under the table', sckRows(SCK_R1, SCK_R2, 'More text.'), [], { format: [SCK_UNREAD] }],
+  ['S4 stray: setext underline', sckRows(SCK_R1, SCK_R2, '---'), [], { format: [unreadUnder('---')] }],
+  ['S4 stray: a TBD row between', sckRows(SCK_R1, '| TBD | TBD | TBD |', SCK_R2), ROW, { quotes: ['| TBD | TBD | TBD |'] }],
+  ['section any: TBD', sectionCell('TBD'), ROW],
+  ['section any: TBD.', sectionCell('TBD.'), ROW],
+  ['section any: <section>', sectionCell('<section>'), ROW],
+  ['section any: empty', sectionCell(''), ROW],
+  ['section any: hyphen', sectionCell('-'), ROW],
+  ['section any: zero-width space', sectionCell(ZWSP), ROW],
+  ['section any: no-break space', sectionCell(NBSP), ROW],
+  ['section any: backticks', sectionCell('`## Plan`'), []],
+  ['section any: fullwidth one', sectionCell(String.fromCharCode(0xff11)), []],
+  ['checked any: TBD', checkedCell('TBD'), ROW],
+  ['checked any: three dots', checkedCell('...'), ROW],
+  ['checked any: escaped pipe', checkedCell(`steps 1 ${BACKSLASH}| 2`), []],
+  ['raised any: empty', raisedCell(''), ROW],
+  ['raised any: None.', raisedCell('None.'), []],
+  ['raised any: <id>', raisedCell('<id>'), ROW],
+  ['raised any: two bad rows', sckRows('| TBD | TBD | TBD |', '|  | AC1 to AC3 against their Self-check rows | gap 1 |'), [...ROW, ...ROW]],
+];
+
+test('missingSectionsChecked and the grill format: every row of the Boundary probes table (E9.12 AC1, AC2, AC4)', () => {
+  assert.equal(SCK_PROBES.length, 58, "one test row per row of the spec's table");
+  for (const [name, text, rules, options = {}] of SCK_PROBES) {
+    const found = missingSectionsChecked({ text, file: 'grill-1.md' });
+    assert.deepEqual(found.map((p) => p.rule), rules, `${name}: ${JSON.stringify(found)}`);
+    if (options.quotes) assert.deepEqual(found.map((p) => p.message), options.quotes.map(SCK_ROW_PROBLEM), name);
+    if (options.result !== 'clear') assert.deepEqual(grillFormatProblems(parseGrill(text)), (options.format ?? []).map((f) => `the spec check file has ${f}`), name);
+  }
+});
+
+test('missingSectionsChecked: the messages, in table order (E9.12 AC1, AC2)', () => {
+  const at = (text) => missingSectionsChecked({ text, file: 'grill-1.md' }).map((p) => p.message);
+  assert.deepEqual(missingSectionsChecked({ text: SCK_GRILL, file: 'grill-1.md' }), []);
+  assert.deepEqual(at(sckGrill('')), [SCK_MISSING('grill-1.md')]);
+  assert.deepEqual(at(sckGrill(sckSection('| Section | Checked |', '|---|---|'))), [`The "## Sections checked" table in grill-1.md cannot be read: its first table line is | Section | Checked |. ${SCK_HOW}`]);
+  assert.deepEqual(at(sckGrill(sckSection(SCK_HEADER, SCK_R1))), [`The "## Sections checked" table in grill-1.md cannot be read: the line under its header is not a three-cell separator. ${SCK_HOW}`]);
+  assert.deepEqual(at(sckRows()), [`The "## Sections checked" table in grill-1.md has no rows. ${SCK_HOW}`]);
+  assert.deepEqual(at(sckRows('| TBD | x | none |', SCK_R1, '| ## Plan |  | none |')), ['| TBD | x | none |', '| ## Plan |  | none |'].map(SCK_ROW_PROBLEM));
+  assert.deepEqual(missingSectionsChecked({ text: sckGrill(''), file: 'grill-1.md' })[0], { rule: 'sections-checked-missing', message: SCK_MISSING('grill-1.md') });
+});
+
+test('missingSectionsChecked never throws: any argument, and a throwing getter refuses as missing (E9.12 AC3)', () => {
+  const missing = [{ rule: 'sections-checked-missing', message: SCK_MISSING('the spec check file') }];
+  const throwing = () => { throw new Error('x'); };
+  for (const arg of [null, [null], undefined, 'x', { text: 5 }]) assert.deepEqual(missingSectionsChecked(arg), missing, String(arg));
+  assert.deepEqual(missingSectionsChecked({ get text() { return throwing(); } }), missing);
+  assert.deepEqual(missingSectionsChecked({ text: SCK_GRILL, get file() { return throwing(); } }), missing);
+  assert.deepEqual(missingSectionsChecked({ text: SCK_GRILL }), []);
+});
+
+test('grillOutline reads "## Sections checked" as a table only, and the agent template declares one (E9.12 AC4, AC13)', () => {
+  assert.deepEqual(grillFormatProblems(parseGrill(SCK_GRILL)), []);
+  assert.deepEqual(parseGrill(SCK_GRILL).items.map((it) => [it.section, it.n]), [['gap', 1]]);
+  const agent = readFileSync(new URL('../.claude/agents/factory-grill.md', import.meta.url), 'utf8');
+  const template = agent.replace(/\r\n/g, '\n').match(/^```markdown\n([\s\S]*?)\n```$/m)?.[1].replace('<n>: CLEAR | REVISE | ASK', '2: REVISE');
+  assert.deepEqual(parseGrill(template).unread, []);
+  assert.deepEqual(missingSectionsChecked({ text: template, file: 'grill-2.md' }), []);
+  for (const phrase of ['**Finish the pass before you write.**', '| Section | Checked | Raised |', '## Sections checked', 'the eight `## ` headings above']) {
+    assert.ok(agent.includes(phrase), phrase);
+  }
+});
+
+test('the grill-refused detail with all five checks fits SLOPPY_DETAIL (E9.12 AC5)', () => {
+  assert.equal('probes beyond, lesson rows, earlier gaps, format, sections checked'.length, 66);
+});
+
+test('missingSectionsChecked runs in linear time on each helper it reuses (E9.12 AC12)', () => {
+  const shapes = {
+    'many rows': (n) => sckRows(...Array.from({ length: n / 25 }, () => SCK_R2)),
+    'a backtick cell': (n) => sckRows(`| ${'`'.repeat(n)} | x | none |`),
+    'a pipe line': (n) => sckRows('|'.repeat(n)),
+    'comment openers': (n) => '<!--\n'.repeat(n / 5) + SCK_GRILL,
+    'fence lines': (n) => '```\n'.repeat(n / 4) + SCK_GRILL,
+  };
+  for (const [label, make] of Object.entries(shapes)) assertLinear(`Sections checked: ${label}`, (size) => { const text = make(size); return () => missingSectionsChecked({ text, file: 'grill-1.md' }); });
+});
+
+const SCK_AT = '2026-12-10T00:00:00.000Z';
+const SCK_G = { items: [{ section: 'question', n: 1 }, { section: 'gap', n: 1 }, { section: 'gap', n: 2 }] };
+const sckRecord = (round, result, questions, gaps, reopened) => ({ round, result, questions, gaps, reopened, at: SCK_AT });
+const throwingGetter = () => { throw new Error('x'); };
+const SCK_RECORD_ROWS = [
+  [null, null],
+  [[null], null],
+  [{}, null],
+  [{ round: 1, result: 'clear', grill: SCK_G, open: ['G1.1'], at: SCK_AT }, sckRecord(1, 'clear', 0, 0, 0)],
+  [{ round: 2, result: 'revise', grill: SCK_G, open: ['G1.1'], at: SCK_AT }, sckRecord(2, 'revise', 1, 2, 1)],
+  [{ round: 2, result: 'ask', grill: null, open: null, at: SCK_AT }, sckRecord(2, 'ask', 0, 0, 0)],
+  [{ round: 1, result: 'revise', grill: { items: [null, 'x', { section: 'other' }, { section: 'gap' }] }, open: [null, 'G1.1', 7], at: SCK_AT }, sckRecord(1, 'revise', 0, 1, 1)],
+  ...[{ round: 0 }, { round: 1.5 }, { result: 'CLEAR' }, { at: null }].map((change) => [{ round: 2, result: 'revise', grill: SCK_G, open: ['G1.1'], at: SCK_AT, ...change }, null]),
+  [{ round: 2, result: 'revise', grill: { get items() { return throwingGetter(); } }, open: [], at: SCK_AT }, null],
+  [{ round: 2, result: 'revise', grill: SCK_G, get open() { return throwingGetter(); }, at: SCK_AT }, null],
+  [{ get round() { return throwingGetter(); }, result: 'revise', grill: SCK_G, open: [], at: SCK_AT }, null],
+  [{ round: 1, result: 'clear', grill: { get items() { return throwingGetter(); } }, open: [], at: SCK_AT }, sckRecord(1, 'clear', 0, 0, 0)],
+];
+
+test('specCheckRecord: the record of one accepted spec check, or null, and never a throw (E9.12 AC7)', () => {
+  for (const [i, [arg, want]] of SCK_RECORD_ROWS.entries()) {
+    const got = specCheckRecord(arg);
+    assert.deepEqual(got, want, `row ${i}`);
+    if (got) assert.deepEqual(Object.keys(got), ['round', 'result', 'questions', 'gaps', 'reopened', 'at']);
+  }
+});
+
+test('gapsPerSpecRound: found and new items per spec round, pooled over jobs, and never a throw (E9.12 AC9)', () => {
+  const rec = (round, questions, gaps, reopened, result = 'revise') => sckRecord(round, result, questions, gaps, reopened);
+  const first = { specCheckRounds: [rec(1, 1, 3, 0), rec(2, 0, 2, 1), rec(3, 0, 0, 0, 'clear')] };
+  const jobs = [first, { specCheckRounds: [rec(1, 0, 1, 0), rec(2, 0, 1, 2)] }, { specCheckRounds: [] }, {}, { specCheckRounds: 'x' }, { specCheckRounds: null }, null,
+    { specCheckRounds: [null, rec(0, 1, 1, 0), rec(1, -1, 0, 0), rec(1, 1, 1, 0, 'maybe'), { round: 1, result: 'clear', questions: 0, gaps: 0 }] }];
+  assert.deepEqual(gapsPerSpecRound(jobs), { jobs: 2, rounds: 5, byRound: [
+    { round: 1, rounds: 2, found: 5, newFound: 5, meanFound: 2.5, meanNewFound: 2.5 },
+    { round: 2, rounds: 2, found: 3, newFound: 1, meanFound: 1.5, meanNewFound: 0.5 },
+    { round: 3, rounds: 1, found: 0, newFound: 0, meanFound: 0, meanNewFound: 0 },
+  ] });
+  const none = { jobs: 0, rounds: 0, byRound: [] };
+  for (const arg of [null, [null], [], 'x', [{ get specCheckRounds() { return throwingGetter(); } }, first]]) assert.deepEqual(gapsPerSpecRound(arg), none, String(arg));
+  const max = Number.MAX_SAFE_INTEGER;
+  assert.deepEqual(gapsPerSpecRound([{ specCheckRounds: [rec(max, 0, 1, 0)] }]).byRound.map((e) => e.round), [max]);
+  assert.deepEqual(gapsPerSpecRound([{ specCheckRounds: [rec(max + 1, 0, 1, 0)] }]), none);
+});
+
+test('specCheckRecord round-trips through gapsPerSpecRound (E9.12 AC10)', () => {
+  for (const record of SCK_RECORD_ROWS.map(([arg]) => specCheckRecord(arg)).filter(Boolean)) {
+    const { rounds, byRound } = gapsPerSpecRound([{ specCheckRounds: [record] }]);
+    assert.deepEqual([rounds, byRound.length, byRound[0].round, byRound[0].found], [1, 1, record.round, record.questions + record.gaps], JSON.stringify(record));
+  }
+});
+
+test('computeStats ends with gapsPerSpecRound and keeps every earlier key in order (E9.12 AC11)', () => {
+  assert.deepEqual(Object.keys(computeStats([])), ['jobs', 'byStage', 'merged', 'rejected', 'autoMerged', 'humanMerged', 'reworkRounds', 'gateFailures', 'reviewerFails',
+    'blockedReasons', 'specEscalationsAvoided', 'avgStageMs', 'usage', 'costPerChangedLine', 'pricing', 'pricingErrors', 'passCost', 'sloppyWork', 'sloppyWorkByMonth', 'gapsPerSpecRound']);
+  assert.deepEqual(computeStats([]).gapsPerSpecRound, { jobs: 0, rounds: 0, byRound: [] });
+});
