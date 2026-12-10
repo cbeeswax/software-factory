@@ -100,6 +100,8 @@ import {
   filedChild,
   findMark,
   finishPrDescription,
+  frontPageFiles,
+  frontPageGlobs,
   gapsPerSpecRound,
   globToRegExp,
   grillFormatProblems,
@@ -6154,6 +6156,9 @@ const REQUIRED_ANCHORS = [
   'lessonSet',
   'extendLessonSet',
   'readLessonSet',
+  'frontPage',
+  'frontPageGlobs',
+  'frontPageFiles',
 ];
 const REQUIRED_TRACE_ANCHORS = [
   'tryMerge',
@@ -7136,7 +7141,7 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
 test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', () => {
   const READERS = ['specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription', 'missingIoTrace', 'missingSelfCheck', 'sectionTable', 'missingTestImpact', 'missingNullSafety'];
   // Rule anchors added after the readers (#276) follow them.
-  const LATER = ['decideFastLane', 'fastLane', 'decideTrackerChildIntake', 'lessonSet', 'extendLessonSet', 'readLessonSet', 'planCallers', 'callerSourcePaths'];
+  const LATER = ['decideFastLane', 'fastLane', 'decideTrackerChildIntake', 'lessonSet', 'extendLessonSet', 'readLessonSet', 'planCallers', 'callerSourcePaths', 'frontPage', 'frontPageGlobs', 'frontPageFiles'];
   const anchors = DEFAULT_CONFIG.probes.anchors;
   const OLD = anchors.filter((a) => !READERS.includes(a) && !LATER.includes(a));
   assert.deepEqual(anchors, [...OLD, ...READERS, ...LATER]);
@@ -8280,6 +8285,200 @@ test('charter: an invalid list falls back to the default, [] turns it off, a pro
   assert.deepEqual(charterFiles(['VISION.md', 'PRODUCT.md'], vision), ['VISION.md']);
   assert.equal(globToRegExp('PRODUCT.md').flags, '', 'the shared matcher stays case-sensitive');
   assert.deepEqual(decideApproval({ job: { id: 'j1', risk: 'low', lastGate: { none: false } }, recommendation: 'merge', files: ['FACTORY/x.js'] }, noAudit), { merge: true, reasons: [] });
+});
+
+// ---------------------------------------------------------------- front page (#224)
+
+const FP = { type: 'docs', risk: 'low', pain: 'low', surfaces: ['docs'] }; // job 207's classification: the fast lane
+const fpOf = (input, c = DEFAULT_CONFIG) => { const p = planJob(input, c); return [p.specCheck, p.frontPage]; };
+const FP_GRILL = [
+  '# Spec check, round 1: ASK',
+  '',
+  '## Verdict',
+  'The spec leaves one point open.',
+  '',
+  '## Questions for a human',
+  '1. **Should the front page keep the install section?**',
+  '   - Recommended: Keep it.',
+  '   - Needs a human: no',
+  '',
+  '## Gaps the spec writer should close',
+  'None.',
+  '',
+  '## Claims checked',
+  'None.',
+  '',
+].join('\n');
+const FP_JOB = { risk: 'low', pain: 'low', specRound: 1, history: [] };
+const fpHeld = (plan, over = {}, result = 'ask') => withoutRecord(afterGrill({ ...FP_JOB, ...over, plan }, result, DEFAULT_CONFIG, parseGrill(FP_GRILL)));
+const FP_REASON = (list) => `this docs job changes the front page (${list}), so a human answers its spec check`;
+const FP_AUTO = { stage: 'spec', specRound: 2, autoAnswered: true };
+const FP_HELD = (list, ...more) => ({ stage: 'needs-human', waitingFor: 'answers', held: [FP_REASON(list), ...more] });
+const FP_CAP = 'the factory has already accepted recommendations 2 time(s) on this job (maxAutoAnswers is 2)';
+const FP_STAGES = ['intake', 'spec', 'spec check', 'build', 'gate', 'review (code)', 'approve'];
+const FP_PLAN_KEYS = ['design', 'specCheck', 'autoMerge', 'approach', 'skills', 'stages'];
+
+test('front page: the default list and frontPageGlobs falls back on an invalid value (AC1)', () => {
+  assert.deepEqual(DEFAULT_CONFIG.frontPage, ['README.md']);
+  const keys = Object.keys(DEFAULT_CONFIG);
+  assert.equal(keys[keys.indexOf('charter') + 1], 'frontPage');
+  assert.deepEqual(frontPageGlobs(), ['README.md']);
+  assert.deepEqual(frontPageGlobs({ frontPage: ['docs/index.md'] }), ['docs/index.md']);
+  assert.deepEqual(frontPageGlobs({ frontPage: [] }), []);
+  for (const c of [null, [null], { frontPage: 'README.md' }, { frontPage: ['README.md', 7] }, { frontPage: [''] }, { frontPage: null }]) {
+    assert.deepEqual(frontPageGlobs(c), ['README.md'], JSON.stringify(c));
+  }
+});
+
+test('front page: frontPageFiles matches root globs case-insensitively and never throws (AC2)', () => {
+  assert.deepEqual(frontPageFiles(['README.md', 'docs/README.md', 'readme.md', 'README.md', 'README.MD']), ['README.md', 'readme.md', 'README.MD']);
+  assert.deepEqual(frontPageFiles(['docs/guide.md']), []);
+  assert.deepEqual(frontPageFiles([]), []);
+  for (const p of [null, [null], 'README.md']) assert.deepEqual(frontPageFiles(p), [], JSON.stringify(p));
+  assert.deepEqual(frontPageFiles(['README.md'], null), ['README.md']);
+  assert.deepEqual(frontPageFiles(['README.md'], [null]), ['README.md']);
+  assert.deepEqual(frontPageFiles(['README.md'], { frontPage: [] }), []);
+  assert.deepEqual(frontPageFiles(['./README.md', 'README.md ']), []);
+  const BS = String.fromCharCode(92);
+  assert.deepEqual(frontPageFiles(['docs' + BS + 'index.md'], { frontPage: ['docs/index.md'] }), ['docs' + BS + 'index.md']);
+  for (const v of [undefined, null, true, 0, 'x', [], {}, [null], [{}], { frontPage: [{}] }, { frontPage: { a: 1 } }]) {
+    assert.doesNotThrow(() => frontPageGlobs(v), JSON.stringify(v));
+    assert.doesNotThrow(() => frontPageFiles(v, v), JSON.stringify(v));
+    assert.doesNotThrow(() => frontPageFiles(['README.md'], v), JSON.stringify(v));
+  }
+});
+
+test('front page: planJob gives a docs job naming a front-page file the spec check, even in the fast lane (AC3)', () => {
+  const p = planJob({ ...FP, files: ['README.md'] });
+  assert.deepEqual([p.specCheck, p.frontPage], [true, ['README.md']]);
+  assert.deepEqual([p.lane, p.design, p.planReview], [true, false, false]);
+  assert.deepEqual(p.reviewers, [{ name: 'code', model: 'sonnet' }]);
+  assert.deepEqual(p.stages, FP_STAGES);
+  assert.equal(Object.keys(p).at(-1), 'frontPage');
+  assert.deepEqual(fpOf(FP), [false, []]);
+  assert.deepEqual(planJob(FP).stages, ['intake', 'spec', 'build', 'gate', 'review (code)', 'approve']);
+  assert.deepEqual(fpOf({ ...FP, files: ['docs/guide.md'] }), [false, []]);
+  assert.deepEqual(fpOf({ ...FP, files: ['docs/README.md'] }), [false, []], 'root-anchored, not a file name anywhere');
+  assert.deepEqual(fpOf({ ...FP, risk: 'medium', files: ['README.md'] }), [true, ['README.md']]);
+  assert.deepEqual(planJob({ ...FP, risk: 'medium', files: ['README.md'] }).stages, ['intake', 'spec', 'spec check', 'build', 'gate', 'review (code, security)', 'approve']);
+  assert.deepEqual(fpOf({ ...FP, risk: 'medium' }), [false, []]);
+  const always = mergeConfig(DEFAULT_CONFIG, { planReview: 'always' });
+  assert.deepEqual(planJob({ ...FP, files: ['README.md'] }, always).stages, ['intake', 'spec', 'spec check', 'human plan review', 'build', 'gate', 'review (code)', 'approve']);
+  assert.deepEqual(fpOf({ ...FP, type: 'chore', files: ['README.md'] }), [false, []]);
+  assert.deepEqual(fpOf({ type: 'feature', risk: 'medium', pain: 'low', surfaces: ['docs'], files: ['README.md'] }), [true, []]);
+  assert.deepEqual(fpOf({ ...FP, files: ['README.md'] }, { ...DEFAULT_CONFIG, specReview: false }), [false, []]);
+});
+
+test('front page: acceptedPlan stores frontPage after stages only when the rule fired (AC4)', () => {
+  const docs = DEFAULT_CONFIG.playbooks.docs;
+  assert.deepEqual(acceptedPlan(FP, DEFAULT_CONFIG, ['README.md']), {
+    stage: 'spec',
+    fields: {
+      type: 'docs', risk: 'low', pain: 'low', surfaces: ['docs'], reviewers: [{ name: 'code', model: 'sonnet' }], planReview: false,
+      plan: { design: false, specCheck: true, autoMerge: true, approach: docs.approach, skills: docs.skills, stages: FP_STAGES, frontPage: ['README.md'] },
+    },
+  });
+  assert.deepEqual(Object.keys(acceptedPlan(FP, DEFAULT_CONFIG, ['README.md']).fields.plan), [...FP_PLAN_KEYS, 'frontPage']);
+  for (const plan of [acceptedPlan(FP), acceptedPlan(FP, DEFAULT_CONFIG, null), acceptedPlan(FP, DEFAULT_CONFIG, ['docs/guide.md'])].map((a) => a.fields.plan)) {
+    assert.equal(plan.specCheck, false);
+    assert.deepEqual(Object.keys(plan), FP_PLAN_KEYS);
+  }
+});
+
+test('front page: a pre-scoped ticket reads its files from its body (AC5)', () => {
+  const ticket = { key: 'readme', title: 'Refresh the front page', body: 'Rewrite the opening of `README.md`.', dependsOn: [], classification: FP };
+  const got = decideTicketIntake(ticket);
+  assert.equal(got.skip, true);
+  assert.equal(got.stage, 'spec');
+  assert.deepEqual(got.fields.plan.stages, FP_STAGES.slice(1));
+  assert.deepEqual(got.fields.plan.frontPage, ['README.md']);
+  assert.equal(got.fields.classifiedBy, 'decompose');
+  const { body, ...noBody } = ticket;
+  for (const t of [{ ...ticket, body: 'Rewrite `docs/guide.md`.' }, { ...ticket, body: 7 }, noBody]) {
+    const plan = decideTicketIntake(t).fields.plan;
+    assert.equal(plan.specCheck, false, JSON.stringify(t.body));
+    assert.equal(Object.hasOwn(plan, 'frontPage'), false, JSON.stringify(t.body));
+  }
+});
+
+test('front page: a stored frontPage holds the factory answer for a human (AC6)', () => {
+  assert.deepEqual(fpHeld({ frontPage: ['README.md'] }), FP_HELD('README.md'));
+  assert.deepEqual(fpHeld({ frontPage: ['README.md', 'readme.md'] }), FP_HELD('README.md, readme.md'));
+  assert.deepEqual(fpHeld({ frontPage: ['README.md'] }, { pain: 'high' }), FP_HELD('README.md'), 'a plan review ahead does not waive it');
+  const capped = { history: [{ stage: 'spec', note: AUTO_ANSWER_NOTE }, { stage: 'spec', note: AUTO_ANSWER_NOTE }] };
+  assert.deepEqual(fpHeld({ frontPage: ['README.md'] }, capped), FP_HELD('README.md', FP_CAP));
+  assert.deepEqual(fpHeld({ frontPage: ['README.md'] }, { specRound: 2 }, 'revise'), { stage: 'needs-human', waitingFor: 'answers', exhausted: true, held: [FP_REASON('README.md')] });
+  assert.deepEqual(fpHeld({ frontPage: ['README.md'] }, {}, 'revise'), { stage: 'spec', specRound: 2 });
+  assert.deepEqual(fpHeld({ frontPage: ['README.md'] }, {}, 'clear'), { stage: 'build' });
+  for (const plan of [undefined, null, { specCheck: true }, { frontPage: undefined }, { frontPage: null }, { frontPage: 'README.md' }, { frontPage: [] }, { frontPage: [null, ''] }]) {
+    assert.deepEqual(fpHeld(plan), FP_AUTO, JSON.stringify(plan));
+  }
+});
+
+test('front page: boundary probes S1 and S2 (planJob)', () => {
+  const T = [true, ['README.md']];
+  const H = [false, []];
+  const cfg = (frontPage) => ({ ...DEFAULT_CONFIG, frontPage });
+  const rows = [
+    ['S1 missing', fpOf(FP), H],
+    ['S1 twice', fpOf({ ...FP, files: ['README.md', 'README.md'] }), T],
+    ['S1 stray', fpOf({ ...FP, files: ['docs/guide.md', 'README.md', 'CHANGELOG.md'] }), T],
+    ['type chore', fpOf({ ...FP, type: 'chore', files: ['README.md'] }), H],
+    ['type spike', fpOf({ ...FP, type: 'spike', files: ['README.md'] }), H],
+    ['type feature', fpOf({ ...FP, type: 'feature', risk: 'medium', files: ['README.md'] }), [true, []]],
+    ['type upper case', fpOf({ ...FP, type: 'DOCS', files: ['README.md'] }), [true, []]],
+    ['risk medium', fpOf({ ...FP, risk: 'medium', files: ['README.md'] }), T],
+    ['risk high', fpOf({ ...FP, risk: 'high', files: ['README.md'] }), T],
+    ['pain high', fpOf({ ...FP, pain: 'high', files: ['README.md'] }), T],
+    ['surfaces logic', fpOf({ ...FP, surfaces: ['docs', 'logic'], files: ['README.md'] }), T],
+    ['surfaces empty', fpOf({ ...FP, surfaces: [], files: ['README.md'] }), T],
+    ['path readme lower case', fpOf({ ...FP, files: ['readme.md'] }), [true, ['readme.md']]],
+    ['path readme upper case', fpOf({ ...FP, files: ['README.MD'] }), [true, ['README.MD']]],
+    ['path both spellings', fpOf({ ...FP, files: ['README.md', 'readme.md'] }), [true, ['README.md', 'readme.md']]],
+    ['path nested readme', fpOf({ ...FP, files: ['docs/README.md'] }), H],
+    ['path guide only', fpOf({ ...FP, files: ['docs/guide.md'] }), H],
+    ['path dot slash', fpOf({ ...FP, files: ['./README.md'] }), H],
+    ['path trailing space', fpOf({ ...FP, files: ['README.md '] }), H],
+    ['path no extension', fpOf({ ...FP, files: ['README'] }), H],
+    ['path other extension', fpOf({ ...FP, files: ['README.rst'] }), H],
+    ['path not a string', fpOf({ ...FP, files: [null, 'README.md'] }), T],
+    ['path list not an array', fpOf({ ...FP, files: 'README.md' }), H],
+    ['path list null', fpOf({ ...FP, files: null }), H],
+    ['path spec review off', fpOf({ ...FP, files: ['README.md'] }, { ...DEFAULT_CONFIG, specReview: false }), H],
+    ['S2 missing', fpOf({ ...FP, files: ['README.md'] }, cfg(undefined)), T],
+    ['S2 twice', fpOf({ ...FP, files: ['README.md'] }, cfg(['README.md', 'README.md'])), T],
+    ['S2 stray', fpOf({ ...FP, files: ['docs/index.md'] }, cfg(['docs/index.md', 7])), H],
+    ['glob docs index', fpOf({ ...FP, files: ['docs/index.md'] }, cfg(['docs/index.md'])), [true, ['docs/index.md']]],
+    ['glob empty list', fpOf({ ...FP, files: ['README.md'] }, cfg([])), H],
+    ['glob not a list', fpOf({ ...FP, files: ['docs/index.md'] }, cfg('docs/index.md')), H],
+    ['glob empty string', fpOf({ ...FP, files: ['README.md'] }, cfg([''])), T],
+    ['glob null', fpOf({ ...FP, files: ['README.md'] }, cfg(null)), T],
+    ['glob wildcard', fpOf({ ...FP, files: ['docs/a/b.md'] }, cfg(['docs/**'])), [true, ['docs/a/b.md']]],
+  ];
+  for (const [name, got, want] of rows) assert.deepEqual(got, want, name);
+});
+
+test('front page: boundary probes S3 (the hold from the stored plan)', () => {
+  const capped = { history: [{ stage: 'spec', note: AUTO_ANSWER_NOTE }, { stage: 'spec', note: AUTO_ANSWER_NOTE }] };
+  const rows = [
+    ['S3 missing', fpHeld({ specCheck: true }), FP_AUTO],
+    ['S3 twice', fpHeld({ frontPage: ['README.md', 'readme.md'] }), FP_HELD('README.md, readme.md')],
+    ['S3 stray', fpHeld({ frontPage: 'README.md' }), FP_AUTO],
+    ['stored readme', fpHeld({ frontPage: ['README.md'] }), FP_HELD('README.md')],
+    ['stored empty', fpHeld({ frontPage: [] }), FP_AUTO],
+    ['stored not a string', fpHeld({ frontPage: [null, ''] }), FP_AUTO],
+    ['stored undefined', fpHeld({ frontPage: undefined }), FP_AUTO],
+    ['stored null', fpHeld({ frontPage: null }), FP_AUTO],
+    ['stored no plan', fpHeld(null), FP_AUTO],
+    ['stored plan review ahead', fpHeld({ frontPage: ['README.md'] }, { pain: 'high' }), FP_HELD('README.md')],
+    ['stored with the cap reached', fpHeld({ frontPage: ['README.md'] }, capped), FP_HELD('README.md', FP_CAP)],
+    ['stored revise exhausted', fpHeld({ frontPage: ['README.md'] }, { specRound: 2 }, 'revise'), { stage: 'needs-human', waitingFor: 'answers', exhausted: true, held: [FP_REASON('README.md')] }],
+    ['stored revise rounds left', fpHeld({ frontPage: ['README.md'] }, {}, 'revise'), { stage: 'spec', specRound: 2 }],
+    ['stored clear', fpHeld({ frontPage: ['README.md'] }, {}, 'clear'), { stage: 'build' }],
+    ['stored mixed entries', fpHeld({ frontPage: [7, 'README.md', ''] }), FP_HELD('README.md')],
+    ['stored plan an array', fpHeld([{ frontPage: ['README.md'] }]), FP_AUTO],
+  ];
+  for (const [name, got, want] of rows) assert.deepEqual(got, want, name);
 });
 
 const CHARTER = 'Changes the product charter: ';
