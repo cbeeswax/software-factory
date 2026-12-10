@@ -54,6 +54,8 @@ export default [
   c('unprobed-rule/no-section', 'block', 'The spec changes a skip rule and has no Boundary probes section', f(code, test, evidence(null))),
   c('unprobed-rule/reader-no-section', 'block', 'The spec changes a Markdown reader and has no Boundary probes section',
     f(code, test, { ...evidence(null), spec: spec(null, '1. Make `specCriteria` accept ids like AC16a.') })),
+  c('unprobed-rule/trace-reader-no-section', 'block', 'The spec changes the I/O trace step reader and has no Boundary probes section',
+    f(code, test, { ...evidence(null), spec: spec(null, '1. Make `ioTraceSteps` accept steps numbered with ten digits.') })),
   c('unprobed-rule/no-probes-beyond', 'block', 'The build note adds no probe beyond the spec\'s table', f(code, test, evidence(FULL, false))),
   c('unprobed-rule/emphasis-copy', 'block', 'The build note\'s only probe beyond the spec is a spec Input in bold', f(code, test, evidence(FULL, `| bold copy | **${line(3, 2, 1)}** | hold |`))),
   c('unprobed-rule/clean-probed', 'clean', 'The spec probes every boundary and the builder adds one more', f(code, test, evidence(FULL))),
