@@ -35,6 +35,7 @@ import {
   grillFormatProblems,
   isFlag,
   jobRules,
+  lessonSet,
   mergeConfig,
   missingBoundaryProbes,
   missingIoTrace,
@@ -43,6 +44,7 @@ import {
   missingSelfCheck,
   missingTestImpact,
   parseGrill,
+  readLessonSet,
   planJob,
   renderBrief,
   renderCheck,
@@ -56,6 +58,7 @@ import {
   summarizeTestOutput,
   unbackedRunClaims,
   validatePrDescription,
+  waitingLessonsFor,
 } from '../factory/lib/core.mjs';
 
 /**
@@ -141,6 +144,23 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     if (Array.isArray(fixture.waiting) && typeof fixture.grill === 'string') {
       const rows = missingLessonRows({ text: fixture.grill, file: 'grill-1.md', result: fixture.grillResult ?? 'revise', waiting: fixture.waiting });
       signals.push(...rows.map(() => ({ probe: 'grill', outcome: 'block', rule: 'lesson-unanswered' })));
+    }
+    // A job's lesson set (#280): `grill` answers the waiting lessons of the set fixed at the plan (`frozen.memory`) and refuses
+    // a set whose text no longer matches its digest; a job planned without one reads the live memory (`memory`).
+    if (typeof fixture.grill === 'string' && (fixture.frozen || Array.isArray(fixture.memory))) {
+      const unanswered = (lessons, rule) => missingLessonRows({
+        text: fixture.grill, file: 'grill-1.md', result: fixture.grillResult ?? 'revise',
+        waiting: waitingLessonsFor(job, lessons, cfg).map(({ id, text }) => ({ id, text })),
+      }).map(() => ({ probe: 'grill', outcome: 'block', rule }));
+      if (fixture.frozen) {
+        const set = lessonSet(fixture.frozen.memory, job, cfg);
+        // `drop` is a hand edit: the set's records without that id, written as lessonSet writes them, under the old digest.
+        const kept = JSON.parse(set.text).lessons.filter((l) => l.id !== fixture.frozen.drop);
+        const text = fixture.frozen.drop === undefined ? set.text : `${JSON.stringify({ version: 1, lessons: kept }, null, 2)}\n`;
+        const read = readLessonSet(text, { at: 'bench', count: set.count, sha256: set.sha256 });
+        if (read.ok) signals.push(...unanswered(read.lessons, 'lesson-set-unanswered'));
+        else signals.push({ probe: 'grill', outcome: 'block', rule: 'lesson-set-unreadable' });
+      } else signals.push(...unanswered(fixture.memory, 'lesson-unanswered'));
     }
     // The spec check's auto-answer: each reason the factory would not accept the recommendations itself.
     if (fixture.grill !== undefined) for (const h of afterGrill(job, 'ask', cfg, parseGrill(fixture.grill), [], fixture.files ?? files).held ?? []) signals.push({ probe: 'grill', outcome: 'human', rule: 'auto-answer-held' });

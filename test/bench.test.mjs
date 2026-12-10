@@ -140,6 +140,14 @@ test('each recurring-lesson case blocks only for the unanswered lesson, and the 
   for (const id of ['answered', 'nothing-waiting']) assert.deepEqual(fired(id), [], id);
 });
 
+test('each frozen-lessons case fires only its lesson-set signal, and the clean twins fire nothing (#280)', () => {
+  const fired = (id) => evaluate(cases.find((c) => c.id === `frozen-lessons/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  for (const id of ['landed-after-plan', 'planned-after']) assert.deepEqual(fired(id), ['grill:block:lesson-set-unanswered'], id);
+  assert.deepEqual(fired('edited-set'), ['grill:block:lesson-set-unreadable']);
+  assert.deepEqual(fired('no-set'), ['grill:block:lesson-unanswered']);
+  for (const id of ['answered', 'recorded-after-plan']) assert.deepEqual(fired(id), [], id);
+});
+
 test('each spec-loop stall case fires only its own rule, an unanswered earlier gap blocks alone, and the clean twins fire nothing (#253)', () => {
   const fired = (id) => evaluate(cases.find((c) => c.id === `stall/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
   assert.deepEqual(fired('spec-earlier-gap-unanswered'), ['grill:block:earlier-gaps']);
