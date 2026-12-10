@@ -3151,6 +3151,100 @@ export function summarizeUsage(records, pricing = {}) {
   return out;
 }
 
+const SPLIT_TEXT = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)?$/;
+
+/**
+ * The time in ms of a `stats --split` value: a date `YYYY-MM-DD` (UTC midnight) or a UTC time
+ * `YYYY-MM-DDTHH:MM:SSZ`, with optional `.sss` milliseconds. Anything else, including a date that does
+ * not exist (2026-02-30, which Date.parse would roll into March) or an offset, gives null. Never throws.
+ */
+export function splitTime(text) {
+  try {
+    if (typeof text !== 'string' || !SPLIT_TEXT.test(text)) return null;
+    const full = text.length === 10 ? `${text}T00:00:00.000Z` : text.length === 20 ? `${text.slice(0, 19)}.000Z` : text;
+    const ms = Date.parse(full);
+    return Number.isFinite(ms) && new Date(ms).toISOString() === full ? ms : null;
+  } catch {
+    return null;
+  }
+}
+
+const medianOf = (values) => {
+  if (!values.length) return null;
+  const sorted = [...values].sort((x, y) => x - y);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+const meanOf = (values) => (values.length ? values.reduce((sum, v) => sum + v, 0) / values.length : null);
+
+// The Summary of a set of per-job entries: medians and means over the jobs with transcript usage only.
+function tokenSummary(rows) {
+  const transcript = rows.filter((r) => r.usage === 'transcript');
+  const totals = transcript.map((r) => r.inputTokens);
+  const shares = transcript.map((r) => r.cacheReadShare).filter((s) => s !== null);
+  return {
+    jobs: transcript.length,
+    noUsage: rows.filter((r) => r.usage === 'none').length,
+    legacyOnly: rows.filter((r) => r.usage === 'legacy').length,
+    inputTokens: { median: medianOf(totals), mean: meanOf(totals) },
+    cacheReadShare: { jobs: shares.length, median: medianOf(shares), mean: meanOf(shares) },
+  };
+}
+
+// A job's finish time: the `at` of its last plain TERMINAL history entry, or null when there is none or
+// that entry's time does not parse. An earlier terminal entry is never used instead.
+function finishedAtOf(history) {
+  const last = Array.isArray(history) ? history.findLast((h) => isPlain(h) && TERMINAL.includes(h.stage)) : undefined;
+  return last && !Number.isNaN(timeOf(last.at)) ? last.at : null;
+}
+
+/**
+ * Each job's total input tokens and cache-read share, and the median and mean of both over the set,
+ * for `stats`. Total input = input + cacheRead + cacheWrite of the job's transcript records
+ * (cacheWrite1h is part of cacheWrite, so it is not added again; output is not input). The share is
+ * cacheRead over that total, null when the total is 0. Legacy records hold no split: a job with only
+ * legacy records has null numbers and is counted in `legacyOnly`; one with both uses its transcript
+ * records and is `partial` when the legacy records hold tokens. With a usable `split` (ms), jobs are
+ * also summarised by finish time (the last merged, rejected or split history entry): `before` it,
+ * `after` it (on or after), or `unfinished`. Never throws: anything unreadable gives the empty result.
+ */
+export function inputTokenStats(jobs, split) {
+  const empty = { byJob: {}, all: tokenSummary([]), split: null };
+  // 8.64e15 ms either side of 1970 is the range a Date can hold, so toISOString cannot throw.
+  const usableSplit = typeof split === 'number' && Number.isFinite(split) && Math.abs(split) <= 8.64e15;
+  try {
+    if (!Array.isArray(jobs)) return empty;
+    const byJob = {};
+    const all = [];
+    const sides = { before: [], after: [], unfinished: 0 };
+    for (const job of jobs) {
+      if (!isPlain(job)) continue;
+      const records = Array.isArray(job.usage) ? job.usage.filter(isPlain) : [];
+      const transcript = records.filter((r) => r.source === 'transcript');
+      const legacyTokens = records.filter((r) => r.source !== 'transcript').reduce((sum, r) => sum + tokenCount(r.tokens), 0);
+      const kind = transcript.length ? 'transcript' : records.length ? 'legacy' : 'none';
+      let inputTokens = null;
+      let cacheReadShare = null;
+      if (kind === 'transcript') {
+        const cacheRead = transcript.reduce((sum, r) => sum + tokenCount(r.cacheRead), 0);
+        inputTokens = cacheRead + transcript.reduce((sum, r) => sum + tokenCount(r.input) + tokenCount(r.cacheWrite), 0);
+        cacheReadShare = inputTokens > 0 ? cacheRead / inputTokens : null;
+      }
+      const finishedAt = finishedAtOf(job.history);
+      const side = !usableSplit || finishedAt === null ? null : timeOf(finishedAt) < split ? 'before' : 'after';
+      const row = { usage: kind, inputTokens, cacheReadShare, partial: kind === 'transcript' && legacyTokens > 0, legacyTokens, finishedAt, side };
+      Object.assign(own(byJob, String(job.id), () => ({})), row);
+      all.push(row);
+      if (side) sides[side].push(row);
+      else if (usableSplit) sides.unfinished++;
+    }
+    const at = usableSplit ? new Date(split).toISOString() : null;
+    return { byJob, all: tokenSummary(all), split: at && { at, before: tokenSummary(sides.before), after: tokenSummary(sides.after), unfinished: sides.unfinished } };
+  } catch {
+    return empty;
+  }
+}
+
 // ---------------------------------------------------------------- continuing a run, and passes
 
 /** The stages whose earlier agent run NEXT: may name to continue: their author's context is what a revision needs. */

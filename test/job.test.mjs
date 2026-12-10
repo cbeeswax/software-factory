@@ -3805,6 +3805,56 @@ test('status and stats still work when pricing.models is not an object', () => {
   } finally { t.cleanup(); r.cleanup(); }
 });
 
+test('stats reports input tokens and cache-read share, split by finish time with --split, and refuses a bad date (#279 AC9, AC10)', () => {
+  const r = makeRepo();
+  const tokenRecord = (o) => ({ stage: 'build', model: 'claude-opus-5-5', source: 'transcript', input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, ...o });
+  const finishedHistory = (at) => [{ stage: 'intake', at: '2026-11-01T00:00:00.000Z' }, { stage: 'merged', at }];
+  const jobs = [
+    { id: 't-before', round: 1, stage: 'merged', createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-12-05T00:00:00.000Z', history: finishedHistory('2026-11-20T00:00:00.000Z'), usage: [tokenRecord({ input: 250, cacheRead: 750, output: 5000 })] },
+    { id: 't-after', round: 1, stage: 'merged', createdAt: '2026-11-25T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', history: finishedHistory('2026-12-02T00:00:00.000Z'), usage: [tokenRecord({ input: 2000, cacheWrite: 1000, cacheWrite1h: 400 })] },
+  ];
+  const stats = (...args) => spawnSync(process.execPath, [JOB, 'stats', ...args], { cwd: r.root, encoding: 'utf8', env: { ...process.env, FACTORY_ROOT: r.root, ...r.env } });
+  const refusal = 'ERROR: stats --split takes a date: YYYY-MM-DD, or a UTC time such as 2026-12-01T09:30:00Z.';
+  try {
+    for (const job of jobs) {
+      mkdirSync(join(r.root, 'factory', 'jobs', job.id), { recursive: true });
+      writeFileSync(join(r.root, 'factory', 'jobs', job.id, 'job.json'), JSON.stringify(job));
+    }
+    const plain = stats();
+    assert.equal(plain.status, 0, plain.stderr);
+    const s = JSON.parse(plain.stdout);
+    assert.equal(Object.keys(s).at(-1), 'inputTokens');
+    assert.deepEqual([s.inputTokens.byJob['t-before'].cacheReadShare, s.inputTokens.all.jobs, s.inputTokens.split], [0.75, 2, null]);
+    for (const key of ['usage', 'passCost', 'sloppyWork']) assert.ok(Object.hasOwn(s, key), key);
+    const split = stats('--split', '2026-12-01');
+    assert.equal(split.status, 0, split.stderr);
+    const { at, before, after } = JSON.parse(split.stdout).inputTokens.split;
+    assert.deepEqual([at, before.jobs, after.jobs, before.inputTokens.median, after.inputTokens.median], ['2026-12-01T00:00:00.000Z', 1, 1, 1000, 3000]);
+    assert.equal(JSON.parse(stats('--split', '2026-02-30', '--split', '2026-12-01').stdout).inputTokens.split.at, '2026-12-01T00:00:00.000Z', 'the last --split wins');
+    // An unreadable job proves the flag is checked before any job is read.
+    mkdirSync(join(r.root, 'factory', 'jobs', 'broken'), { recursive: true });
+    writeFileSync(join(r.root, 'factory', 'jobs', 'broken', 'job.json'), '{ not json');
+    for (const args of [['--split', '2026-02-30'], ['--split'], ['--split='], ['--split', '2026-12-01T09:30:00+01:00']]) {
+      const bad = stats(...args);
+      assert.deepEqual([bad.status, bad.stdout, bad.stderr.trim()], [1, '', refusal], args.join(' '));
+    }
+  } finally { r.cleanup(); }
+});
+
+test('help lists stats and its --split flag on a line of its own (#279 AC11)', () => {
+  const r = makeRepo();
+  try {
+    const lines = r.job('help').out.split(/\r?\n/);
+    const stats = lines.find((l) => l.startsWith('  stats '));
+    assert.ok(stats.startsWith('  stats [--split <date>]'), stats);
+    const column = lines.find((l) => l.startsWith('  queue ')).indexOf('What is running');
+    assert.equal(column, 42);
+    assert.equal(stats.slice(column), 'Totals across jobs as JSON; --split adds input tokens and cache-read share for jobs finished before <date> (YYYY-MM-DD or a UTC time) and on or after it');
+    assert.equal(stats.slice(0, column).trimEnd(), '  stats [--split <date>]');
+    assert.equal(lines.filter(Boolean).at(-1), '  next <job> | status [job] | list');
+  } finally { r.cleanup(); }
+});
+
 // ---------------------------------------------------------------- continuing an earlier run
 
 // A transcript line like tline's, at a chosen time.
