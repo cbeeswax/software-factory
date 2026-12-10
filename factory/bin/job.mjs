@@ -31,6 +31,8 @@ import {
   addLesson,
   afterGrill,
   afterReviews,
+  archiveLessons,
+  archivedDay,
   benchFailure,
   blankRoots,
   callerSourcePaths,
@@ -81,6 +83,7 @@ import {
   hostWaitDeadline,
   hostWaitSlice,
   inputTokenStats,
+  isArchived,
   isBlocking,
   isCodeDecision,
   isDependencyManifest,
@@ -147,6 +150,7 @@ import {
   stalledJobs,
   summarizeTestOutput,
   summarizeUsage,
+  unarchiveLesson,
   unbackedRunClaims,
   usagePasses,
   usageRecords,
@@ -2464,7 +2468,7 @@ const csv = (v) => (v && v !== true ? String(v).split(',').map((s) => s.trim()).
 const LESSON_USAGE = `Usage: lesson add --text "<what to do differently>" [--agents ${LESSON_AGENTS.join(',')}] [--types ${TYPES.join(',')}] [--surfaces <csv>] [--kind <k>] [--draft "<the check>"] [--job <job>]
        lesson edit <id> [--text "..."] [--agents <csv>] [--types <csv>] [--surfaces <csv>]
        lesson seen <id> [--job <job>] [--kind <k>] [--draft "<the check>"]   |   lesson remove <id>   |   lesson list
-       lesson draft <id> [--kind <k>] [--draft "<the check>"]   |   lesson landed <id> --check "<what and where>" | --reopen   |   lesson file`;
+       lesson draft <id> [--kind <k>] [--draft "<the check>"]   |   lesson landed <id> --check "<what and where>" | --reopen   |   lesson file   |   lesson unarchive <id>`;
 
 // The flags each lesson action reads a value from: given with no value, they are refused before anything is saved.
 const LESSON_VALUE_FLAGS = { add: ['kind', 'draft'], seen: ['kind', 'draft'], draft: ['kind', 'draft'], landed: ['check'] };
@@ -2481,6 +2485,14 @@ function editLessonCommand(id, flags) {
   const r = editLesson(loadLessons(), id, changes);
   saveLessons(r.lessons, renderLessons(r.lessons, cfg));
   say(`Edited lesson ${id} (seen=${r.lesson.seen} kept).`);
+}
+
+/** `lesson unarchive`: a hand restore. --job is refused because bringing a lesson back is not a sighting. */
+function unarchiveLessonCommand(id, flags) {
+  if (!id) fail(LESSON_USAGE);
+  if (Object.hasOwn(flags, 'job')) fail('lesson unarchive does not take --job: bringing a lesson back is not a sighting (use lesson seen).');
+  saveMemory(unarchiveLesson(loadLessons(), id, undefined, cfg).lessons);
+  say(`Lesson ${id} is back in briefs of jobs planned from now on.`);
 }
 
 const saveMemory = (lessons) => saveLessons(lessons, renderLessons(lessons, cfg));
@@ -2509,6 +2521,16 @@ function sightingLine(lesson) {
   if (p?.state === 'landed') return `Lesson ${lesson.id} has gone wrong ${lesson.seen} times, though its check landed (${p.check}). Say in the retro why the check did not catch it.`;
   const count = `Lesson ${lesson.id} has now gone wrong ${lesson.seen} times.`;
   return p ? `${count} Advice is not working: it now waits for a check (${p.kind}), and the spec check must answer it on every job whose brief carries it.` : count;
+}
+
+/** `lesson list`: the lessons not archived, then the archived ones under their own line, each in memory order. */
+function lessonList(lessons) {
+  if (!lessons.length) return 'No lessons yet.';
+  const entry = (l, tail = '') => `${l.id}  seen=${l.seen}  [${l.agents.join(',')}]${l.types.length ? ` types=${l.types.join(',')}` : ''}${l.surfaces.length ? ` surfaces=${l.surfaces.join(',')}` : ''}${promotionNote(l)}${tail}\n     ${l.text}`;
+  const archived = lessons.filter((l) => isArchived(l, cfg));
+  const live = lessons.filter((l) => !archived.includes(l)).map((l) => entry(l));
+  const gone = archived.length ? ['Archived (left out of new briefs):', ...archived.map((l) => entry(l, `  archived ${archivedDay(l)}`))] : [];
+  return [...live, ...gone].join('\n');
 }
 
 function promotionNote(lesson) {
@@ -2581,27 +2603,30 @@ function updateLessonTicket(lesson) {
 commands.lesson = ({ _, flags }) => {
   const [action, id] = _;
   if (action === 'edit') return editLessonCommand(id, flags);
+  if (action === 'unarchive') return unarchiveLessonCommand(id, flags);
   let lessons = loadLessons();
   const job = flags.job && flags.job !== true ? loadJob(flags.job) : undefined;
   for (const flag of Object.hasOwn(LESSON_VALUE_FLAGS, action) ? LESSON_VALUE_FLAGS[action] : []) if (flags[flag] === true) fail(`--${flag} needs a value.`);
   const find = (lessonId) => lessons.find((l) => l.id === lessonId);
-  if (action === 'list') return say(lessons.length ? lessons.map((l) => `${l.id}  seen=${l.seen}  [${l.agents.join(',')}]${l.types.length ? ` types=${l.types.join(',')}` : ''}${l.surfaces.length ? ` surfaces=${l.surfaces.join(',')}` : ''}${promotionNote(l)}\n     ${l.text}`).join('\n') : 'No lessons yet.');
+  if (action === 'list') return say(lessonList(lessons));
   if (action === 'add' || action === 'seen') {
     const change = draftChange(flags);
     let lessonId = id;
     let duplicate = false;
+    let unarchived = false;
     if (action === 'add') {
       const agents = csv(flags.agents);
-      const r = addLesson(lessons, { text: flags.text, agents: agents.length ? agents : ['all'], types: csv(flags.types), surfaces: csv(flags.surfaces), job: job?.id });
-      ({ lessons, duplicate } = r);
+      const r = addLesson(lessons, { text: flags.text, agents: agents.length ? agents : ['all'], types: csv(flags.types), surfaces: csv(flags.surfaces), job: job?.id }, undefined, cfg);
+      ({ lessons, duplicate, unarchived } = r);
       lessonId = r.lesson.id;
-    } else lessons = markSeen(lessons, id, job?.id).lessons;
+    } else ({ lessons, unarchived } = markSeen(lessons, id, job?.id, undefined, cfg));
     if (change) lessons = sightingDraft(lessons, lessonId, change);
     saveMemory(lessons);
     const lesson = find(lessonId);
     if (action === 'seen') say(sightingLine(lesson));
     else if (!duplicate) say(`Added lesson ${lessonId}.`);
     else say([`That lesson already exists as ${lessonId}; counted it as happening again.`, ...(promotionOf(lesson, cfg) ? [sightingLine(lesson)] : [])].join('\n'));
+    if (unarchived) say(`Lesson ${lessonId} was archived; this sighting brings it back into briefs of jobs planned from now on.`);
     // A job still waiting to be learned has its tickets filed and edited once, by its `learned`.
     if (defersLessonTickets(job)) {
       const owed = lessonsToFile(lessons, cfg).length > 0 || Boolean(change && promotionOf(lesson, cfg)?.issue);
@@ -2671,6 +2696,8 @@ function jobsToMarkLearned(_, flags, jobs) {
   return named;
 }
 
+// The jobs are saved before the memory is read and the archive saved, so a broken memory never blocks marking them
+// learned; a failed save of the archive is one line and keeps exit 0, since a retry of learned is refused.
 commands.learned = ({ _, flags }) => {
   // Read before the arguments, so an unreadable job list is reported even for a usage error.
   const jobs = listJobs();
@@ -2687,6 +2714,17 @@ commands.learned = ({ _, flags }) => {
     lessons = loadLessons();
   } catch (e) {
     return say(`Could not read factory/memory/lessons.json, so no lesson tickets were filed: ${firstLine(e)}.`);
+  }
+  const retired = archiveLessons(lessons, jobs, cfg);
+  if (retired.archived.length) {
+    const names = retired.archived.map((a) => a.id).join(', ');
+    lessons = retired.lessons;
+    try {
+      saveMemory(lessons);
+      say(`Archived ${retired.archived.length} lesson(s) no job sighted in the last ${retired.after} finished jobs they apply to: ${names}. They stay in factory/memory/lessons.json and leave the briefs of jobs planned from now on; a sighting or lesson unarchive <id> brings one back.`);
+    } catch (e) {
+      say(`Could not save factory/memory/lessons.json and factory/LESSONS.md after archiving ${names}: ${errorCode(e)}. Run node factory/bin/job.mjs lesson list to see what was saved; the next learned archives any that were not.`);
+    }
   }
   // Lesson commands for these jobs edited no ticket, so each one sighted in them is re-written once here.
   for (const lesson of lessonsToRefresh(lessons, ids, cfg)) updateLessonTicket(lesson);
@@ -2712,7 +2750,7 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   block <job> --reason "..."              Stop and wait for a human
   reject <job> --reason "..."             Drop the job
   usage <job> --stage --transcript <f>    Record an agent run's or the session's spend (--tokens <n> [--model] if no transcript)
-  lesson add|seen|edit|draft|landed|file|remove|list  The factory's memory of its own mistakes
+  lesson add|seen|edit|draft|landed|file|remove|list|unarchive  The factory's memory of its own mistakes
   learn                                   Offer the retro now over the oldest jobs waiting to be learned, at most max(memory.retroBatch, 15)
   learned <job> [<job> ...] | --pending   The retro over finished jobs is done; files lesson tickets once
   pr-preview <job>                        Check pr.md and print the pull request description as it will be posted

@@ -6087,6 +6087,117 @@ test('learn in batches: learned never fails once the jobs are saved (#268 AC16)'
   } finally { r2.cleanup(); }
 });
 
+// ---------------------------------------------------------------- archived lessons (#237)
+
+const RETIRE_OLD = '2026-01-01T00:00:00.000Z';
+const retireText = (n) => `Retire test lesson ${n}: name the file and the function a step changes.`;
+const RETIRE_MEMORY = [
+  { id: 'L1', text: retireText(1), agents: ['spec'], types: [], surfaces: [], jobs: [], seen: 1, createdAt: RETIRE_OLD, updatedAt: RETIRE_OLD },
+  { id: 'L2', text: retireText(2), agents: ['spec'], types: [], surfaces: [], jobs: [], seen: 1, createdAt: RETIRE_OLD, updatedAt: RETIRE_OLD },
+  { id: 'L3', text: retireText(3), agents: ['spec'], types: [], surfaces: ['ui'], jobs: [], seen: 1, createdAt: RETIRE_OLD, updatedAt: RETIRE_OLD },
+  { id: 'L4', text: retireText(4), agents: ['spec'], types: [], surfaces: [], jobs: [], seen: 3, createdAt: RETIRE_OLD, updatedAt: RETIRE_OLD },
+];
+const RECORDED = (ids) => `Recorded: the factory has learned from ${ids.join(', ')}. Commit factory/memory and factory/LESSONS.md so the lessons are shared.`;
+const ARCHIVED = (ids, after) => `Archived ${ids.length} lesson(s) no job sighted in the last ${after} finished jobs they apply to: ${ids.join(', ')}. They stay in factory/memory/lessons.json and leave the briefs of jobs planned from now on; a sighting or lesson unarchive <id> brings one back.`;
+const UNARCHIVED = (id) => `Lesson ${id} was archived; this sighting brings it back into briefs of jobs planned from now on.`;
+const writeMemory = (r, lessons) => {
+  mkdirSync(join(r.root, 'factory', 'memory'), { recursive: true });
+  writeFileSync(join(r.root, 'factory', 'memory', 'lessons.json'), JSON.stringify(lessons));
+};
+const storedLessons = (r) => JSON.parse(readFileSync(join(r.root, 'factory', 'memory', 'lessons.json'), 'utf8'));
+const lessonsMd = (r) => readFileSync(join(r.root, 'factory', 'LESSONS.md'), 'utf8');
+const archivedIds = (r) => storedLessons(r).filter((l) => typeof l.archivedAt === 'string' && !Number.isNaN(Date.parse(l.archivedAt))).map((l) => l.id);
+
+test('archive: learned archives a lesson no counted job sighted, and a sighting brings it back (#237 AC14, AC16, AC18)', () => {
+  const r = makeRepo({ memory: { retroBatch: 10, retireAfterJobs: 2 } });
+  try {
+    writeMemory(r, RETIRE_MEMORY); // step 1
+    const [a, b] = pendingJobs(r, 2); // step 2
+    assert.equal(r.job('lesson', 'seen', 'L2', '--job', a).code, 0); // step 3
+    const first = r.job('learned', a, b); // step 4
+    assert.deepEqual(first, { code: 0, out: `${RECORDED([a, b])}\n${ARCHIVED(['L1'], 2)}\n` });
+    assert.deepEqual(archivedIds(r), ['L1']);
+    const md = lessonsMd(r);
+    assert.ok(md.includes('## Archived'), md);
+    const archivedSection = md.slice(md.indexOf('## Archived'));
+    assert.ok(archivedSection.includes('[L1]') && !/\[L[234]\]/.test(archivedSection), archivedSection);
+    const day = new Date(Date.parse(storedLessons(r)[0].archivedAt)).toISOString().slice(0, 10);
+    const list = r.job('lesson', 'list'); // step 5
+    assert.equal(list.code, 0);
+    assert.ok(list.out.endsWith(`Archived (left out of new briefs):\nL1  seen=1  [spec]  archived ${day}\n     ${retireText(1)}\n`), list.out);
+    assert.ok(list.out.startsWith('L2  seen=2  [spec]\n'), list.out);
+    const seen = r.job('lesson', 'seen', 'L1'); // step 6
+    assert.deepEqual(seen, { code: 0, out: `Lesson L1 has now gone wrong 2 times.\n${UNARCHIVED('L1')}\n` });
+    assert.ok(!lessonsMd(r).includes('## Archived'));
+    assert.deepEqual(archivedIds(r), []);
+    const [c, d] = pendingJobs(r, 2, 3); // step 7
+    const second = r.job('learned', c, d); // step 8
+    assert.deepEqual(second, { code: 0, out: `${RECORDED([c, d])}\n${ARCHIVED(['L1', 'L2'], 2)}\n` });
+    assert.deepEqual(archivedIds(r), ['L1', 'L2']);
+  } finally { r.cleanup(); }
+});
+
+test('archive: a failed save of the archive keeps learned at exit 0 and names no path (#237 AC15)', () => {
+  const r = makeRepo({ memory: { retroBatch: 10, retireAfterJobs: 1 } });
+  try {
+    writeMemory(r, RETIRE_MEMORY.slice(0, 1));
+    const [a] = pendingJobs(r, 1);
+    const md = join(r.root, 'factory', 'LESSONS.md');
+    rmSync(md, { force: true });
+    mkdirSync(md);
+    const out = r.job('learned', a);
+    assert.equal(out.code, 0, out.out);
+    assert.match(out.out, /^Could not save factory\/memory\/lessons\.json and factory\/LESSONS\.md after archiving L1: E[A-Z]+\. Run node factory\/bin\/job\.mjs lesson list to see what was saved; the next learned archives any that were not\.$/m);
+    assert.ok(!out.out.includes('Archived 1 lesson'), out.out);
+    assert.ok(!out.out.includes(r.root), out.out);
+    assert.equal(r.state(a).learn, 'done');
+  } finally { r.cleanup(); }
+});
+
+test('archive: a duplicate lesson add brings an archived lesson back (#237 AC16)', () => {
+  const r = makeRepo();
+  try {
+    writeMemory(r, [{ ...RETIRE_MEMORY[0], archivedAt: RETIRE_OLD }]);
+    const out = r.job('lesson', 'add', '--text', retireText(1));
+    assert.deepEqual(out, { code: 0, out: `That lesson already exists as L1; counted it as happening again.\n${UNARCHIVED('L1')}\n` });
+    assert.deepEqual(archivedIds(r), []);
+    assert.equal(r.job('lesson', 'seen', 'L1').out, 'Lesson L1 has now gone wrong 3 times. Advice is not working: it now waits for a check (spec-done), and the spec check must answer it on every job whose brief carries it.\n');
+  } finally { r.cleanup(); }
+});
+
+test('archive: lesson unarchive brings a lesson back by hand, and refuses in order (#237 AC17, AC18, AC19)', () => {
+  const r = makeRepo();
+  try {
+    writeMemory(r, [{ ...RETIRE_MEMORY[0], archivedAt: RETIRE_OLD }, RETIRE_MEMORY[1]]);
+    assert.equal(r.job('lesson', 'list').out, `L2  seen=1  [spec]\n     ${retireText(2)}\nArchived (left out of new briefs):\nL1  seen=1  [spec]  archived 2026-01-01\n     ${retireText(1)}\n`);
+    const [jobId] = pendingJobs(r, 1);
+    writeFileSync(join(r.root, 'factory', 'LESSONS.md'), 'before');
+    const before = memoryFiles(r);
+    const refusals = [
+      [['unarchive'], 'ERROR: Usage: lesson add'],
+      [['unarchive', 'L1', '--job', jobId], 'ERROR: lesson unarchive does not take --job: bringing a lesson back is not a sighting (use lesson seen).'],
+      [['unarchive', 'L1', '--job'], 'ERROR: lesson unarchive does not take --job: bringing a lesson back is not a sighting (use lesson seen).'],
+      [['unarchive', 'L99'], 'ERROR: No lesson L99'],
+      [['unarchive', 'L2'], 'ERROR: Lesson L2 is not archived.'],
+    ];
+    for (const [args, message] of refusals) {
+      const out = r.job('lesson', ...args);
+      assert.equal(out.code, 1, `${args.join(' ')}: ${out.out}`);
+      assert.ok(out.out.startsWith(message), `${args.join(' ')}: ${out.out}`);
+      assert.deepEqual(memoryFiles(r), before, `${args.join(' ')} leaves the lesson files alone`);
+    }
+    assert.deepEqual(r.job('lesson', 'unarchive', 'L1', '--text', 'ignored'), { code: 0, out: 'Lesson L1 is back in briefs of jobs planned from now on.\n' });
+    const [l1] = storedLessons(r);
+    assert.deepEqual([Object.hasOwn(l1, 'archivedAt'), typeof l1.restoredAt, l1.seen, l1.updatedAt], [false, 'string', 1, RETIRE_OLD]);
+    assert.ok(!r.job('lesson', 'list').out.includes('Archived'));
+    writeMemory(r, [{ ...RETIRE_MEMORY[0], archivedAt: RETIRE_OLD }]);
+    assert.ok(r.job('lesson', 'list').out.startsWith('Archived (left out of new briefs):\n'));
+    const help = r.job('lesson').out;
+    assert.ok(help.includes('lesson landed <id> --check "<what and where>" | --reopen   |   lesson file   |   lesson unarchive <id>'), help);
+    assert.ok(r.job('help').out.includes("  lesson add|seen|edit|draft|landed|file|remove|list|unarchive  The factory's memory of its own mistakes\n"));
+  } finally { r.cleanup(); }
+});
+
 test('learn in batches: one retro covers at most the larger of retroBatch and 15 jobs, oldest first (#268 AC25)', () => {
   const r = makeRepo({ memory: { retroBatch: 10 } });
   try {
