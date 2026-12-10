@@ -9385,6 +9385,22 @@ test('the builder waits for its tests and checks to finish, runs only the tests 
   assert.ok(!agent.includes('1. Take the plan one task at a time. For each: failing test first, then the code, then run the tests and wait for the command to finish before you go on. Never start a test run or `node factory/bin/checks.mjs` as a background task: if you go on or hand back before it ends, nobody acts on its result, and the job sits in build until someone notices.'));
 });
 
+test('the privacy reviewer fails a local path leak or an unbounded outside field as major (#212)', () => {
+  const agent = readFileSync(new URL('../.claude/agents/factory-reviewer-privacy.md', import.meta.url), 'utf8').replace(/\r/g, '');
+  const block = [
+    "- **Local paths and outside fields.** Two findings are `major`, never Minor, in every project and whatever else the change touches:",
+    "  - **A local path reaches an output.** An absolute path on the machine the code runs on, under any root, or the name of a home folder (it usually holds the person's user name), reaches text that is shown, kept or sent: an error message or anything else written to standard output or standard error, a log or report file, a stored record, a pull request body, comment or issue, or a prompt sent to a model. A base name (`job.json`) or a path relative to the repository is not a finding, and neither is a path written only in tests, fixtures or documentation as an example.",
+    "  - **An outside field is kept or shown unbounded.** A value read from a file or response the program under review does not write itself (a transcript, another tool's JSON, an upload, another service's reply) is stored or shown with no check of its shape and length first. A type check alone, such as `typeof value === 'string'`, is not a bound; a check against a pattern or a maximum length before the value is stored or shown is.",
+    '  When one value is both, write one finding that names both.',
+  ].join('\n');
+  assert.ok(agent.includes(block), 'the Local paths and outside fields bullet');
+  assert.ok(agent.includes('Fail when personal data reaches a place it should not, is kept with no way to remove it, or is shared more widely than the feature needs, and fail for either finding under **Local paths and outside fields**. Do not fail a change for lacking a legal document: note what a human should check and move on. You are reviewing the code, not giving legal advice.'));
+  assert.ok(agent.includes('If the change turns out not to touch personal data at all, and neither finding under **Local paths and outside fields** applies, say so in one line and pass.'));
+  assert.ok(!agent.includes('If the change turns out not to touch personal data at all, say so in one line and pass.\n'));
+  const at = agent.indexOf(block);
+  assert.ok(agent.indexOf('- **Where it flows.**') < at && at < agent.indexOf('- **Third parties.**'), 'the bullet sits between Where it flows and Third parties');
+});
+
 // stalledJobs (#91). A job is built from [stage, minutes before NOW] pairs; its stage is its last entry's.
 const STALL_NOW = Date.parse('2026-06-01T12:00:00Z');
 const MIN = 60_000;
