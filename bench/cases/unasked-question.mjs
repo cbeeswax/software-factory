@@ -25,5 +25,8 @@ export default [
   c('unasked-question/protected-plan-planned', 'clean', 'The answer names a protected path, and intake planned a plan review the config no longer asks for', f(code, { grill: grill({ answer: PROTECTED }), files, job: { planReview: true } })),
   c('unasked-question/protected-no-plan-review', 'human', 'The answer names a protected path, and no human reviews the plan', fx({ answer: PROTECTED })),
   c('unasked-question/clean-answered', 'clean', 'Every recommendation is safe to accept', fx()),
+  // Issue #213: a file named without its folder holds only when every tracked file of that exact name is protected.
+  c('unasked-question/clean-bare-name-unprotected-copy', 'clean', 'The answer names README.md, and the root README.md is not protected', f(code, { grill: grill({ answer: 'also update `README.md` to match.' }), files: [...files, 'factory/inbox/README.md'] })),
+  c('unasked-question/clean-bare-name-other-case', 'clean', 'The answer names design.md, and only factory/DESIGN.md is tracked', f(code, { grill: grill({ answer: 'record the decision in `design.md`.' }), files: ['src/app.js', 'factory/DESIGN.md'] })),
   c('unasked-question/closing-result', 'clean', 'The file ends with the template\'s RESULT line under Probes beyond the spec', f(code, { grill: grill() + BEYOND, files })),
 ];

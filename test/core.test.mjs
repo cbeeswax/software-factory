@@ -458,8 +458,8 @@ test('parseGrill never throws and handles a BOM and CRLF', () => {
 test('parseGrill reads items, recommendations, markers and paths from the real file shapes', () => {
   assert.deepEqual(parseGrill(JOB7), {
     items: [
-      { section: 'gap', n: 1, recommendation: 'do A.', needsHuman: false, reason: '', repeats: false, paths: [], text: 'do a.', absolute: false, quote: '- **Gap:** one.\n  **Answer:** do A.\n  **Evidence:** `factory/lib/core.mjs` line 3.\n  **Repeats:** no\n  **Needs a human:** no', subject: 'one.' },
-      { section: 'gap', n: 2, recommendation: 'update ``./README.md`` and `factory/DESIGN.md`.', needsHuman: false, reason: '', repeats: false, paths: ['README.md', 'factory/DESIGN.md'], text: 'update ./readme.md and factory/design.md.', absolute: false, quote: '- **Gap:** docs.\n  **Answer:** update ``./README.md`` and `factory/DESIGN.md`.\n  **Evidence:** conventional default.\n  **Repeats:** no\n  **Needs a human:** no', subject: 'docs.' },
+      { section: 'gap', n: 1, recommendation: 'do A.', needsHuman: false, reason: '', repeats: false, paths: [], text: 'do A.', absolute: false, quote: '- **Gap:** one.\n  **Answer:** do A.\n  **Evidence:** `factory/lib/core.mjs` line 3.\n  **Repeats:** no\n  **Needs a human:** no', subject: 'one.' },
+      { section: 'gap', n: 2, recommendation: 'update ``./README.md`` and `factory/DESIGN.md`.', needsHuman: false, reason: '', repeats: false, paths: ['README.md', 'factory/DESIGN.md'], text: 'update ./README.md and factory/DESIGN.md.', absolute: false, quote: '- **Gap:** docs.\n  **Answer:** update ``./README.md`` and `factory/DESIGN.md`.\n  **Evidence:** conventional default.\n  **Repeats:** no\n  **Needs a human:** no', subject: 'docs.' },
     ],
     stray: 0,
     unclaimed: 0,
@@ -467,7 +467,7 @@ test('parseGrill reads items, recommendations, markers and paths from the real f
     unread: [],
     unclosedFence: false,
   });
-  assert.deepEqual(parseGrill(QUESTION).items, [{ section: 'question', n: 1, recommendation: 'A', needsHuman: true, reason: 'scope', repeats: null, paths: ['factory/lib/core.mjs'], text: 'a\na edit factory/lib/core.mjs / b leave it', absolute: false, quote: '1. **Which one?**\n   - Why it matters: cost.\n   - Options: A edit factory/lib/core.mjs / B leave it\n   - Recommended: A\n   - Needs a human: yes, scope', subject: 'Which one?' }]);
+  assert.deepEqual(parseGrill(QUESTION).items, [{ section: 'question', n: 1, recommendation: 'A', needsHuman: true, reason: 'scope', repeats: null, paths: ['factory/lib/core.mjs'], text: 'A\nA edit factory/lib/core.mjs / B leave it', absolute: false, quote: '1. **Which one?**\n   - Why it matters: cost.\n   - Options: A edit factory/lib/core.mjs / B leave it\n   - Recommended: A\n   - Needs a human: yes, scope', subject: 'Which one?' }]);
   assert.deepEqual(parseGrill(QUESTION.replace('factory/lib/core.mjs', '`factory/lib/core.mjs`')).items[0].paths, ['factory/lib/core.mjs'], 'backticks give the same path');
   assert.equal(gapItem('  **Answer (sensible default):** use 2.\n  **Needs a human:** no\n').recommendation, 'use 2.');
   assert.equal(gapItem('  **Answer** (x): use 3.\n  **Needs a human**: NO\n').needsHuman, false);
@@ -497,7 +497,7 @@ test('parseGrill reports what it cannot attribute, so the decision can fail clos
   const misnamed = parseGrill(`## Questions for a human (round 2)\n1. **Q?**\n   - Recommended: A\n   - Needs a human: yes, scope\n\n${allNo}`);
   assert.deepEqual([misnamed.items.length, misnamed.stray], [1, 1]);
   assert.deepEqual(parseGrill('## Questions for a human\n### Question 1\n- Recommended: A\n- Needs a human: yes, risk\n').items, [
-    { section: 'question', n: 1, recommendation: 'A', needsHuman: null, reason: '', repeats: null, paths: [], text: 'a', absolute: false, quote: '- Recommended: A', subject: '' },
+    { section: 'question', n: 1, recommendation: 'A', needsHuman: null, reason: '', repeats: null, paths: [], text: 'A', absolute: false, quote: '- Recommended: A', subject: '' },
     { section: 'question', n: 2, recommendation: null, needsHuman: true, reason: 'risk', repeats: null, paths: [], text: '', absolute: false, quote: '- Needs a human: yes, risk', subject: '' },
   ]);
   const column0 = parseGrill('## Gaps the spec writer should close\n- **Gap:** g\n  **Answer:** a\n**Needs a human:** yes, risk\n');
@@ -7770,7 +7770,9 @@ test('parseBoundaryProbes: a count typed as text is a problem of its own (#51)',
 const TEMPLATE = ({ title = '# Spec check, round 2: ASK', verdict = 'v.', questions = 'None.\n', body = '  **Answer:** edit `src/app.js`.\n  **Repeats:** no\n  **Needs a human:** no\n', claims = 'c.\n' } = {}) =>
   `${title}\n\n## Verdict\n${verdict}\n\n## Questions for a human\n${questions}\n## Gaps the spec writer should close\n- **Gap:** g.\n${body}\n## Claims checked\n${claims}`;
 const FILES51 = ['factory/lib/core.mjs', '.claude/agents/factory-grill.md', 'src/app.js', 'src/lib/app.mjs', 'README.md', '.github/CODEOWNERS'];
-const grillHeld = (text, files = FILES51, c = cfg) => afterGrill({ risk: 'low', pain: 'low', specRound: 1, history: [] }, 'ask', c, parseGrill(text), [], files).held ?? [];
+const INBOX = [...FILES51, 'factory/inbox/README.md'];
+const DESIGN_ONLY = ['src/app.js', 'factory/DESIGN.md'];
+const grillHeld =(text, files = FILES51, c = cfg) => afterGrill({ risk: 'low', pain: 'low', specRound: 1, history: [] }, 'ask', c, parseGrill(text), [], files).held ?? [];
 const answer = (a) => TEMPLATE({ body: `  **Answer:** ${a}\n  **Repeats:** no\n  **Needs a human:** no\n` });
 const marker = (m) => TEMPLATE({ body: `  **Answer:** a.\n  **Repeats:** no\n  **Needs a human:** ${m}\n` });
 const unreadAt = (label) => `the spec check file has content the factory does not read ${label}`;
@@ -7841,8 +7843,8 @@ const GRILL_ROWS = [
   ['S5 stray', answer('edit `factory/lib/core.mjs`.'), 'gap 1 names a protected path: factory/lib/core.mjs'],
   ['answer any', answer('edit `src/app.js`.'), 'pass'],
   ['answer bare name', answer('edit `core.mjs`.'), NAME('core.mjs')],
-  ['answer bare upper', answer('edit CORE.MJS'), NAME('core.mjs')],
-  ['answer bare dotless', answer('edit CODEOWNERS'), NAME('codeowners')],
+  ['answer bare upper', answer('edit CORE.MJS'), 'pass'],
+  ['answer bare dotless', answer('edit CODEOWNERS'), NAME('CODEOWNERS')],
   ['answer bare no list', answer('edit `core.mjs`.'), 'pass', null],
   ['answer bare unprotected', answer('edit README.md'), 'pass'],
   ['answer drive', answer('C:\\work\\repo\\src\\app.js'), ABS],
@@ -7891,6 +7893,53 @@ test('afterGrill: every grill row of job 51\'s Boundary probes table (#43)', () 
     const held = grillHeld(text, files, c ? mergeConfig(cfg, c) : cfg);
     if (want === 'pass') assert.deepEqual(held, [], label);
     else assert.ok(held.includes(want), `${label}: ${JSON.stringify(held)}`);
+  }
+});
+
+// Job 213: a file named without its folder holds only when every tracked file of that exact name is protected.
+const PEM = mergeConfig(DEFAULT_CONFIG, { approval: { escalatePaths: ['**/*.pem'] } });
+const fullWidth = (...codes) => `edit ${String.fromCharCode(...codes)}.mjs`;
+// [label, answer, files, the held list it must give (or 'throws'), cfg]
+const PROBE213 = [
+  ['S1 missing', 'a.', INBOX, []],
+  ['S1 twice', 'update `README.md`, then README.md again.', INBOX, []],
+  ['S1 stray', 'edit `core.mjs`.', INBOX, [NAME('core.mjs')]],
+  ['name any', 'update `README.md`.', INBOX, []],
+  ['name other case', 'record it in `design.md`.', DESIGN_ONLY, []],
+  ['name exact case', 'record it in `DESIGN.md`.', DESIGN_ONLY, [NAME('DESIGN.md')]],
+  ['name upper', 'edit CORE.MJS', FILES51, []],
+  ['name dotless', 'edit CODEOWNERS', FILES51, [NAME('CODEOWNERS')]],
+  ['name dotless lower', 'edit codeowners', FILES51, []],
+  ['name every copy protected', 'update `README.md`.', ['src/app.js', 'factory/inbox/README.md', '.github/README.md'], [NAME('README.md')]],
+  ['name fixture copy', 'edit `config.json`.', ['factory/config.json', 'test/fixtures/config.json'], []],
+  ['name only protected copy', 'edit `config.json`.', ['factory/config.json'], [NAME('config.json')]],
+  ['name no list', 'edit `core.mjs`.', null, []],
+  ['name capital before', 'edit Xcore.mjs', FILES51, []],
+  ['name capital after', 'edit core.mjsX', FILES51, []],
+  ['name capital extension', 'edit core.mjs.Bak', FILES51, []],
+  ['name full stop', 'edit core.mjs.', FILES51, [NAME('core.mjs')]],
+  ['name upper dir', 'FACTORY/LIB/CORE.MJS', FILES51, [DIR]],
+  ['name mixed dir', 'Factory/notes.md', FILES51, [DIR]],
+  ['name marks', 'edit `run_count.mjs`.', [...FILES51, 'factory/run_count.mjs'], [NAME('run_count.mjs')]],
+  ['name marks collision', 'edit `runcount.mjs`.', [...FILES51, 'factory/run_count.mjs', 'src/runcount.mjs'], [NAME('run_count.mjs')]],
+  ['name marks only', 'edit `__`.', ['factory/__'], []],
+  ['name inherited key', 'edit `constructor`.', [...FILES51, 'factory/constructor'], [NAME('constructor')]],
+  ['name inherited unprotected', 'edit `constructor`.', [...FILES51, 'factory/constructor', 'constructor'], []],
+  ['name full width lower', fullWidth(0xff43, 0xff4f, 0xff52, 0xff45), FILES51, [NAME('core.mjs')]],
+  ['name full width upper', fullWidth(0xff23, 0xff2f, 0xff32, 0xff25), FILES51, []],
+  ['name pem upper path', 'edit KEYS/X.PEM', ['keys/x.pem'], [], PEM],
+  ['name pem exact path', 'edit keys/x.pem', ['keys/x.pem'], [NAME('x.pem'), 'gap 1 names a protected path: keys/x.pem'], PEM],
+  ['name pem bare', 'edit x.pem', ['keys/x.pem'], [NAME('x.pem')], PEM],
+  ['name non-string entry', 'edit a.', ['factory/a', 7], 'throws'],
+  // The criteria's cases the table does not hold.
+  ['AC3 every copy protected', 'edit `core.mjs`.', FILES51, [NAME('core.mjs')]],
+  ['AC9 marks unprotected neighbour', '`runcount.mjs`', [...FILES51, 'factory/run_count.mjs', 'src/runcount.mjs'], [NAME('run_count.mjs')]],
+];
+
+test('afterGrill: every row of job 213\'s Boundary probes table', () => {
+  for (const [label, text, files, want, c = DEFAULT_CONFIG] of PROBE213) {
+    if (want === 'throws') assert.throws(() => grillHeld(answer(text), files, c), TypeError, label);
+    else assert.deepEqual(grillHeld(answer(text), files, c), want, label);
   }
 });
 
@@ -8033,13 +8082,13 @@ test('afterGrill: the Boundary probes of job 87', () => {
 
 test('parseGrill and the template: absolute paths, the normalised text, and the agent file\'s own template pass (#43)', () => {
   assert.deepEqual(gapItem('  **Answer:** see `C:/work/x.js`\n').absolute, true);
-  assert.equal(gapItem('  **Answer:** see **Fac\u200btory**/`Notes.md`\n').text, 'see factory/notes.md');
+  assert.equal(gapItem('  **Answer:** see **Fac\u200btory**/`Notes.md`\n').text, 'see Factory/Notes.md');
   assert.equal(gapItem('  **Answer:** <b>x</b>/y\n').text, '<b>x</b>/y\nx/y');
   const agent = readFileSync(new URL('../.claude/agents/factory-grill.md', import.meta.url), 'utf8');
   const template = agent.replace(/\r\n/g, '\n').match(/^```markdown\n([\s\S]*?)\n```$/m)?.[1].replace('<n>: CLEAR | REVISE | ASK', '2: REVISE');
   assert.ok(template, 'factory-grill.md has a template');
   const grill = parseGrill(template);
-  assert.deepEqual([grill.unread, grill.items.map((it) => [it.absolute, it.text])], [[], [[false, 'a, because ...\na ... / b ...'], [false, 'what it should say.']]]);
+  assert.deepEqual([grill.unread, grill.items.map((it) => [it.absolute, it.text])], [[], [[false, 'A, because ...\nA ... / B ...'], [false, 'what it should say.']]]);
 });
 
 test('factory-grill.md tells the grill to ask for the whole class in one gap (#95)', () => {
