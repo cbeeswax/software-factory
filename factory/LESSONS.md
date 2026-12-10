@@ -2,23 +2,206 @@
 
 What this factory has learned from its own mistakes on this codebase. Generated from `factory/memory/lessons.json`; change it with `node factory/bin/job.mjs lesson`, not by hand.
 
-## Keeps happening: turn these into checks
+## Waiting for a check
 
-- spec-done requires a ## I/O trace for every probes.traceAnchors name (format in factory-spec.md). Every other sentence about when a gate or merge step runs (Assumptions, Decisions, risk notes) cites the trace step that shows it and must agree with it: job 193's Assumption said the checks run 'moments later' than the bench, but runGate skips them on a scan problem (step 9). (6 times) [L14]
-- comment() in factory/bin/job.mjs now blanks local roots (ROOT, job.worktree, os.tmpdir(), os.homedir()) before posting, but the PR body (gh pr create/edit) and split child tickets are posted verbatim. When a spec puts data into either, list each field with its source in one table and keep every local path out. Word a block reason so it still reads once its local paths are blanked. (3 times) [L26]
-- Every regex scanDiff in factory/lib/core.mjs runs reads untrusted diff text: keep quantifiers that can match the same character apart (fold \s*(?:...)?\s* into the group; no (a+)+). The test 'every scan regex runs in linear time' in test/core.test.mjs times all of SCAN_PATTERNS; table rows join it by construction, a new standalone regex constant must be added to SCAN_PATTERNS. (3 times) [L30]
-- Run every criterion's setup and expected values through the code and the spec's own rules before handing off. create <n> calls gh issue view, so a FACTORY_NO_GH test creates the job with makeHost's stub on and sets FACTORY_NO_GH for later commands only. Orders come from the producing function (validateTickets' layers), not fixture order (job 34: AC22, AC3, AC20). (12 times) [L39]
-- When a spec classifies inputs in a decision table (candidate files, config entries, CLI args), make the rows exhaustive and exclusive: add a row for when the classifying call itself throws (statSync on a dangling link gives ENOENT), and say which message wins when two rows apply to one input set. Put both cases in a criterion (job 99). (6 times) [L41]
-- In build-N.md, every Evidence cell cites a tracked file path the diff or repo holds (src/x.ts), never a folder, temp path, <worktree> placeholder or URL; else write 'Verified by hand: <how>'. Include the 'Probes beyond the spec' table. Before reporting, run checkBuildNote from factory/lib/core.mjs on your note, as the gate does (jobs 101, 148). (3 times) [L43]
-- When a spec changes what a job.mjs command refuses or writes (spec-done, grill, gate, a gate-N.md section, a probes-N.md file), grep .claude/skills/factory/SKILL.md (step 4's refusal list), .claude/agents/factory-*.md Inputs lines, factory/REVIEW_CONTRACT.md, README.md config table and factory/DESIGN.md for it, and give each line's new text in one criterion (jobs 89, 191). (10 times) [L51]
-- A core.mjs function the spec says never throws must not destructure its argument in the signature: f(x, { bench } = {}) throws a TypeError on null, since defaults apply only to undefined. Take the argument whole and read fields only when isPlain(arg) in factory/lib/core.mjs; give null and [null] calls in a criterion (job 193). (3 times) [L78]
+### Turn lesson L14 into a check (spec-done): spec-done requires a ## I/O trace for every probes.traceAnch...
+
+Ticket: not filed yet
+
+A lesson in the factory's memory has gone wrong 6 times, at or over `memory.promoteAfter` (3). Advice is not working: it needs a check.
+
+**The lesson** (L14, for spec, grill)
+
+```
+spec-done requires a ## I/O trace for every probes.traceAnchors name (format in factory-spec.md). Every other sentence about when a gate or merge step runs (Assumptions, Decisions, risk notes) cites the trace step that shows it and must agree with it: job 193's Assumption said the checks run 'moments later' than the bench, but runGate skips them on a scan problem (step 9).
+```
+
+**Seen in jobs:** `30-merge-exactly-the-commit-that-was-review`, `11-give-each-agent-a-brief-with-only-its-ow`, `12-keep-head-and-tail-of-failed-check-outpu`, `34-let-local-jobs-be-split-into-smaller-job`, `193-let-the-gate-resolve-conflicts-in-genera`, `211-e9-1-wait-for-ci-that-is-still-running-i`
+
+**Drafted check (spec-done)**
+
+Add a reader in `factory/lib/core.mjs`, called by `spec-done` beside `missingIoTrace`, that refuses a spec repeating this mistake, with a test in `test/core.test.mjs` and a case in `bench/cases/`.
+
+**Done when** the check is on the default branch and someone has run `node factory/bin/job.mjs lesson landed L14 --check "<what and where>"`. Until then, every job whose brief carries this lesson answers it in the `## Lessons waiting for a check` table of its spec check. Closing this ticket without a check leaves the lesson waiting.
+
+---
+Filed automatically by the software factory from its lessons.
+Factory-Source: lesson:L14:20261204154637563
+
+### Turn lesson L26 into a check (spec-done): comment() in factory/bin/job.mjs now blanks local roots (ROO...
+
+Ticket: not filed yet
+
+A lesson in the factory's memory has gone wrong 3 times, at or over `memory.promoteAfter` (3). Advice is not working: it needs a check.
+
+**The lesson** (L26, for spec, grill)
+
+```
+comment() in factory/bin/job.mjs now blanks local roots (ROOT, job.worktree, os.tmpdir(), os.homedir()) before posting, but the PR body (gh pr create/edit) and split child tickets are posted verbatim. When a spec puts data into either, list each field with its source in one table and keep every local path out. Word a block reason so it still reads once its local paths are blanked.
+```
+
+**Seen in jobs:** `14-stop-a-job-whose-gate-fails-the-same-way`, `12-keep-head-and-tail-of-failed-check-outpu`, `87-skip-protected-path-holds-on-automatic-a`
+
+**Drafted check (spec-done)**
+
+Add a reader in `factory/lib/core.mjs`, called by `spec-done` beside `missingIoTrace`, that refuses a spec repeating this mistake, with a test in `test/core.test.mjs` and a case in `bench/cases/`.
+
+**Done when** the check is on the default branch and someone has run `node factory/bin/job.mjs lesson landed L26 --check "<what and where>"`. Until then, every job whose brief carries this lesson answers it in the `## Lessons waiting for a check` table of its spec check. Closing this ticket without a check leaves the lesson waiting.
+
+---
+Filed automatically by the software factory from its lessons.
+Factory-Source: lesson:L26:20261205061450092
+
+### Turn lesson L30 into a check (spec-done): Every regex scanDiff in factory/lib/core.mjs runs reads untr...
+
+Ticket: not filed yet
+
+A lesson in the factory's memory has gone wrong 3 times, at or over `memory.promoteAfter` (3). Advice is not working: it needs a check.
+
+**The lesson** (L30, for spec, grill, builder)
+
+```
+Every regex scanDiff in factory/lib/core.mjs runs reads untrusted diff text: keep quantifiers that can match the same character apart (fold \s*(?:...)?\s* into the group; no (a+)+). The test 'every scan regex runs in linear time' in test/core.test.mjs times all of SCAN_PATTERNS; table rows join it by construction, a new standalone regex constant must be added to SCAN_PATTERNS.
+```
+
+**Seen in jobs:** `18-block-more-suppression-pragmas-debugger`, `90-count-rule-anchors-only-on-changed-diff`, `191-let-the-gate-resolve-base-conflicts-that`
+
+**Drafted check (spec-done)**
+
+Add a reader in `factory/lib/core.mjs`, called by `spec-done` beside `missingIoTrace`, that refuses a spec repeating this mistake, with a test in `test/core.test.mjs` and a case in `bench/cases/`.
+
+**Done when** the check is on the default branch and someone has run `node factory/bin/job.mjs lesson landed L30 --check "<what and where>"`. Until then, every job whose brief carries this lesson answers it in the `## Lessons waiting for a check` table of its spec check. Closing this ticket without a check leaves the lesson waiting.
+
+---
+Filed automatically by the software factory from its lessons.
+Factory-Source: lesson:L30:20261205220016620
+
+### Turn lesson L39 into a check (spec-done): Run every criterion's setup and expected values through the ...
+
+Ticket: not filed yet
+
+A lesson in the factory's memory has gone wrong 12 times, at or over `memory.promoteAfter` (3). Advice is not working: it needs a check.
+
+**The lesson** (L39, for spec, grill)
+
+```
+Run every criterion's setup and expected values through the code and the spec's own rules before handing off. create <n> calls gh issue view, so a FACTORY_NO_GH test creates the job with makeHost's stub on and sets FACTORY_NO_GH for later commands only. Orders come from the producing function (validateTickets' layers), not fixture order (job 34: AC22, AC3, AC20).
+```
+
+**Seen in jobs:** `34-let-local-jobs-be-split-into-smaller-job`, `91-keep-builders-waiting-on-their-checks-an`, `87-skip-protected-path-holds-on-automatic-a`, `92-blank-local-roots-in-every-issue-comment`, `93-refuse-a-revise-or-ask-grill-file-the-fa`, `180-make-the-linear-time-scan-test-measure-g`, `192-hold-back-a-pending-job-whose-files-over`, `190-do-not-count-base-conflict-rounds-agains`, `191-let-the-gate-resolve-base-conflicts-that`, `193-let-the-gate-resolve-conflicts-in-genera`, `211-e9-1-wait-for-ci-that-is-still-running-i`, `151-e8-4-loop-breaker-for-every-stage-not-on`
+
+**Drafted check (spec-done)**
+
+Add a reader in `factory/lib/core.mjs`, called by `spec-done` beside `missingIoTrace`, that refuses a spec repeating this mistake, with a test in `test/core.test.mjs` and a case in `bench/cases/`.
+
+**Done when** the check is on the default branch and someone has run `node factory/bin/job.mjs lesson landed L39 --check "<what and where>"`. Until then, every job whose brief carries this lesson answers it in the `## Lessons waiting for a check` table of its spec check. Closing this ticket without a check leaves the lesson waiting.
+
+---
+Filed automatically by the software factory from its lessons.
+Factory-Source: lesson:L39:20261206234009792
+
+### Turn lesson L41 into a check (spec-done): When a spec classifies inputs in a decision table (candidate...
+
+Ticket: not filed yet
+
+A lesson in the factory's memory has gone wrong 6 times, at or over `memory.promoteAfter` (3). Advice is not working: it needs a check.
+
+**The lesson** (L41, for spec, grill)
+
+```
+When a spec classifies inputs in a decision table (candidate files, config entries, CLI args), make the rows exhaustive and exclusive: add a row for when the classifying call itself throws (statSync on a dangling link gives ENOENT), and say which message wins when two rows apply to one input set. Put both cases in a criterion (job 99).
+```
+
+**Seen in jobs:** `99-make-npm-test-pass-on-node-20-22-and-cur`, `92-blank-local-roots-in-every-issue-comment`, `190-do-not-count-base-conflict-rounds-agains`, `184-check-mermaid-diagrams-and-relative-link`, `191-let-the-gate-resolve-base-conflicts-that`, `193-let-the-gate-resolve-conflicts-in-genera`
+
+**Drafted check (spec-done)**
+
+Add a reader in `factory/lib/core.mjs`, called by `spec-done` beside `missingIoTrace`, that refuses a spec repeating this mistake, with a test in `test/core.test.mjs` and a case in `bench/cases/`.
+
+**Done when** the check is on the default branch and someone has run `node factory/bin/job.mjs lesson landed L41 --check "<what and where>"`. Until then, every job whose brief carries this lesson answers it in the `## Lessons waiting for a check` table of its spec check. Closing this ticket without a check leaves the lesson waiting.
+
+---
+Filed automatically by the software factory from its lessons.
+Factory-Source: lesson:L41:20261207032107842
+
+### Turn lesson L43 into a check (slop-rule): In build-N.md, every Evidence cell cites a tracked file path...
+
+Ticket: not filed yet
+
+A lesson in the factory's memory has gone wrong 3 times, at or over `memory.promoteAfter` (3). Advice is not working: it needs a check.
+
+**The lesson** (L43, for builder)
+
+```
+In build-N.md, every Evidence cell cites a tracked file path the diff or repo holds (src/x.ts), never a folder, temp path, <worktree> placeholder or URL; else write 'Verified by hand: <how>'. Include the 'Probes beyond the spec' table. Before reporting, run checkBuildNote from factory/lib/core.mjs on your note, as the gate does (jobs 101, 148).
+```
+
+**Seen in jobs:** `101-package-the-factory-as-a-claude-code-plu`, `148-e8-1-measure-spend-properly-token-kinds`, `192-hold-back-a-pending-job-whose-files-over`
+
+**Drafted check (slop-rule)**
+
+Add a `slop.rules` entry to `factory/factory.config.json` (`name`, `pattern`, optional `paths`, `message`, `severity`) whose pattern, within the subset `docs/configuration.md` lists under "Project slop rules", matches the added lines this lesson warns about. Use `flag` when it can also match correct code.
+
+**Done when** the check is on the default branch and someone has run `node factory/bin/job.mjs lesson landed L43 --check "<what and where>"`. Until then, every job whose brief carries this lesson answers it in the `## Lessons waiting for a check` table of its spec check. Closing this ticket without a check leaves the lesson waiting.
+
+---
+Filed automatically by the software factory from its lessons.
+Factory-Source: lesson:L43:20261207060549858
+
+### Turn lesson L51 into a check (spec-done): When a spec changes what a job.mjs command refuses or writes...
+
+Ticket: not filed yet
+
+A lesson in the factory's memory has gone wrong 10 times, at or over `memory.promoteAfter` (3). Advice is not working: it needs a check.
+
+**The lesson** (L51, for spec, grill)
+
+```
+When a spec changes what a job.mjs command refuses or writes (spec-done, grill, gate, a gate-N.md section, a probes-N.md file), grep .claude/skills/factory/SKILL.md (step 4's refusal list), .claude/agents/factory-*.md Inputs lines, factory/REVIEW_CONTRACT.md, README.md config table and factory/DESIGN.md for it, and give each line's new text in one criterion (jobs 89, 191).
+```
+
+**Seen in jobs:** `89-require-an-i-o-trace-in-specs-that-touch`, `87-skip-protected-path-holds-on-automatic-a`, `94-make-the-remaining-markdown-readers-rule`, `93-refuse-a-revise-or-ask-grill-file-the-fa`, `192-hold-back-a-pending-job-whose-files-over`, `190-do-not-count-base-conflict-rounds-agains`, `191-let-the-gate-resolve-base-conflicts-that`, `226-run-a-job-s-check-once-when-the-job-chan`, `211-e9-1-wait-for-ci-that-is-still-running-i`, `151-e8-4-loop-breaker-for-every-stage-not-on`
+
+**Drafted check (spec-done)**
+
+Add a reader in `factory/lib/core.mjs`, called by `spec-done` beside `missingIoTrace`, that refuses a spec repeating this mistake, with a test in `test/core.test.mjs` and a case in `bench/cases/`.
+
+**Done when** the check is on the default branch and someone has run `node factory/bin/job.mjs lesson landed L51 --check "<what and where>"`. Until then, every job whose brief carries this lesson answers it in the `## Lessons waiting for a check` table of its spec check. Closing this ticket without a check leaves the lesson waiting.
+
+---
+Filed automatically by the software factory from its lessons.
+Factory-Source: lesson:L51:20261207131026668
+
+### Turn lesson L78 into a check (spec-done): A core.mjs function the spec says never throws must not dest...
+
+Ticket: not filed yet
+
+A lesson in the factory's memory has gone wrong 3 times, at or over `memory.promoteAfter` (3). Advice is not working: it needs a check.
+
+**The lesson** (L78, for spec, grill, builder)
+
+```
+A core.mjs function the spec says never throws must not destructure its argument in the signature: f(x, { bench } = {}) throws a TypeError on null, since defaults apply only to undefined. Take the argument whole and read fields only when isPlain(arg) in factory/lib/core.mjs; give null and [null] calls in a criterion (job 193).
+```
+
+**Seen in jobs:** `193-let-the-gate-resolve-conflicts-in-genera`, `226-run-a-job-s-check-once-when-the-job-chan`, `232-make-the-diff-size-limit-a-warning-not-a`
+
+**Drafted check (spec-done)**
+
+Add a reader in `factory/lib/core.mjs`, called by `spec-done` beside `missingIoTrace`, that refuses a spec repeating this mistake, with a test in `test/core.test.mjs` and a case in `bench/cases/`.
+
+**Done when** the check is on the default branch and someone has run `node factory/bin/job.mjs lesson landed L78 --check "<what and where>"`. Until then, every job whose brief carries this lesson answers it in the `## Lessons waiting for a check` table of its spec check. Closing this ticket without a check leaves the lesson waiting.
+
+---
+Filed automatically by the software factory from its lessons.
+Factory-Source: lesson:L78:20261208044806101
 
 ## All lessons
 
 **Design**
 - When a spec bounds work on input a branch supplies (a pattern, glob or config entry), size every phase, compile included, by arithmetic on the input before doing the work; a counter that moves only on output stalls when a part emits nothing, e.g. nested (?:){999}. Bound any per-character cache by the alphabet: one line can hold 65,000 distinct code units (job 22). [L36]
 - Size a cap or a timed fixture from timings taken the way the tests run: every worst shape in one process after a warm pass (V8's steady state ran 2-3x slower than fresh processes), with node --test running files in parallel. Count every run on a failing input: linearGrowth in test/hostile-inputs.mjs makes up to 3 attempts of 3 large runs (jobs 22, 180). [L64]
-- Before a rule claims another tool accepts or rejects an input (mermaid, YAML, a CLI), run the real tool, not a reading of its grammar: e.g. npm install mermaid@11 jsdom in a scratch dir outside the repo, mermaid.parse each probe, cite the result. If you cannot run it, put every such probe in one grill question for a human. Job 184 misread ~~~ and edge text: 4 human rounds. [L68]
+- Before a rule claims another tool accepts or rejects an input (mermaid, YAML, a CLI), run the real tool, not a reading of its grammar: for mermaid, put the probes as mermaid fences in a file, run node test/tools/mermaid-oracle.mjs --file on it, cite its output (exit 2 is no answer). If you cannot, put each probe in one grill question for a human. Job 184 misread ~~~ and edge text: 4 human rounds. [L68]
 - When agent text acts on whatever the spec, a gate-N.md file or a review 'names' (tests, commands, files), qualify it: every spec.md names the full-suite command and every gate-N.md lists each check by command, so an unqualified 'names' pulls in npm test. Say 'names for this task' or 'names as failing', and keep a design's qualifier word for word in the spec's exact line (job 228). [L83]
 - Checks in factory.config.json run in the order listed, and later ones may need earlier ones' output (build or codegen before test). A change to which checks runGate (factory/bin/job.mjs) runs keeps that order: a replacing or added check runs in the slot of the check it stands for, never moved to the front (job 226). [L84]
 
@@ -82,7 +265,7 @@ What this factory has learned from its own mistakes on this codebase. Generated 
 - Size a cap or a timed fixture from timings taken the way the tests run: every worst shape in one process after a warm pass (V8's steady state ran 2-3x slower than fresh processes), with node --test running files in parallel. Count every run on a failing input: linearGrowth in test/hostile-inputs.mjs makes up to 3 attempts of 3 large runs (jobs 22, 180). [L64]
 - To run validatePrDescription's diagram rules over past PR bodies (gh pr list --state merged --json number,body), copy each mermaid block into PR_OK's frame from test/core.test.mjs: sequenceDiagram blocks into the sequence slot, others into the component slot. On raw bodies it returns heading problems first (12 of 41 older PRs) and reads no diagram (job 182). [L65]
 - Regexes validatePrDescription in factory/lib/core.mjs runs read PR text, so keep them linear as L30 asks of scanDiff: no unanchored leading run before a literal (\.+-> is quadratic on a long run of dots; \.-> matches the same lines). Time a 50,000-character worst line with assertLinear from test/hostile-inputs.mjs in a criterion (job 182). [L66]
-- Before a rule claims another tool accepts or rejects an input (mermaid, YAML, a CLI), run the real tool, not a reading of its grammar: e.g. npm install mermaid@11 jsdom in a scratch dir outside the repo, mermaid.parse each probe, cite the result. If you cannot run it, put every such probe in one grill question for a human. Job 184 misread ~~~ and edge text: 4 human rounds. [L68]
+- Before a rule claims another tool accepts or rejects an input (mermaid, YAML, a CLI), run the real tool, not a reading of its grammar: for mermaid, put the probes as mermaid fences in a file, run node test/tools/mermaid-oracle.mjs --file on it, cite its output (exit 2 is no answer). If you cannot, put each probe in one grill question for a human. Job 184 misread ~~~ and edge text: 4 human rounds. [L68]
 - In a spec's ## Boundary probes, state what each row's test asserts: the exact rule list (rules(r) in test/core.test.mjs), plus status, files and byHand where the row gives them, not just pass or hold. Then run every row on the unfixed code with those assertions and mark each row that fails 'changes', listing the red set in Plan step 1 (job 199). [L70]
 - When a spec asks for a red npm run bench (a new case before the fix), say it overwrites bench/SCORECARD.md and bench/scorecard.json, then exits 1 on bench/floor.json, and the green run rewrites both. Record the exit and message in build-N.md, and write before/after numbers in the job folder's pr.md, which prBody posts as the PR description (job 199). [L71]
 - When docs list when the factory stops for a human or merges (docs/production.md, README.md), build the list from the code: every reasons.push in decideApproval and each plan with autoMerge: false in factory/lib/core.mjs, not from other docs. Reviewers check each item against the code, not the spec. Never call such a list complete unless it covers all of them (job 187 missed spikes). [L72]
@@ -147,7 +330,7 @@ What this factory has learned from its own mistakes on this codebase. Generated 
 - Size a cap or a timed fixture from timings taken the way the tests run: every worst shape in one process after a warm pass (V8's steady state ran 2-3x slower than fresh processes), with node --test running files in parallel. Count every run on a failing input: linearGrowth in test/hostile-inputs.mjs makes up to 3 attempts of 3 large runs (jobs 22, 180). [L64]
 - To run validatePrDescription's diagram rules over past PR bodies (gh pr list --state merged --json number,body), copy each mermaid block into PR_OK's frame from test/core.test.mjs: sequenceDiagram blocks into the sequence slot, others into the component slot. On raw bodies it returns heading problems first (12 of 41 older PRs) and reads no diagram (job 182). [L65]
 - Regexes validatePrDescription in factory/lib/core.mjs runs read PR text, so keep them linear as L30 asks of scanDiff: no unanchored leading run before a literal (\.+-> is quadratic on a long run of dots; \.-> matches the same lines). Time a 50,000-character worst line with assertLinear from test/hostile-inputs.mjs in a criterion (job 182). [L66]
-- Before a rule claims another tool accepts or rejects an input (mermaid, YAML, a CLI), run the real tool, not a reading of its grammar: e.g. npm install mermaid@11 jsdom in a scratch dir outside the repo, mermaid.parse each probe, cite the result. If you cannot run it, put every such probe in one grill question for a human. Job 184 misread ~~~ and edge text: 4 human rounds. [L68]
+- Before a rule claims another tool accepts or rejects an input (mermaid, YAML, a CLI), run the real tool, not a reading of its grammar: for mermaid, put the probes as mermaid fences in a file, run node test/tools/mermaid-oracle.mjs --file on it, cite its output (exit 2 is no answer). If you cannot, put each probe in one grill question for a human. Job 184 misread ~~~ and edge text: 4 human rounds. [L68]
 - In a spec's ## Boundary probes, state what each row's test asserts: the exact rule list (rules(r) in test/core.test.mjs), plus status, files and byHand where the row gives them, not just pass or hold. Then run every row on the unfixed code with those assertions and mark each row that fails 'changes', listing the red set in Plan step 1 (job 199). [L70]
 - When docs list when the factory stops for a human or merges (docs/production.md, README.md), build the list from the code: every reasons.push in decideApproval and each plan with autoMerge: false in factory/lib/core.mjs, not from other docs. Reviewers check each item against the code, not the spec. Never call such a list complete unless it covers all of them (job 187 missed spikes). [L72]
 - Before readFileSync on a path a branch put in the worktree (conflicted or changed files), check lstatSync(p).isFile(): a symlink side stays a link, and following it to a FIFO or /dev/zero hangs the gate. If the bytes are written back, decode with new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }); the default drops a byte-order mark (job 191). [L74]
