@@ -303,6 +303,7 @@ export const DEFAULT_CONFIG = {
       'readLessonSet',
       'planCallers',
       'callerSourcePaths',
+      'ioTraceSteps',
     ],
     // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
     traceAnchors: [
@@ -6135,6 +6136,32 @@ const END_HEADING = /^ {0,3}#{1,2}(?:[ \t]|$)/;
 const TRACE_FORMAT = 'See "I/O trace" in .claude/agents/factory-spec.md.';
 
 /**
+ * The steps of the spec's first `## I/O trace` section, as missingIoTrace and contextPack read them: null without the
+ * section, else `[{ number, line, lines }]`, number the digits as written, line the 0-based index of the step line,
+ * lines the step's lines outside fences and comments.
+ */
+export function ioTraceSteps(text) {
+  // Any-indent fences, as parseGrill reads; a commented line reads as fenced, except when deciding where the section ends.
+  const raw = commentedLines(fenced(typeof text === 'string' ? text.replace(INVISIBLE, '') : '', true));
+  const lines = raw.map((l) => (l.commented ? { ...l, inFence: true, opens: false } : l));
+  const start = lines.findIndex((l) => isHeading(l, 'I/O trace'));
+  if (start < 0) return null;
+  // Fails closed: any line CommonMark could read as a level 1 or 2 heading ends the section, a comment on it or not.
+  const end = raw.findIndex((l, i) => i > start && !l.inFence && (END_HEADING.test(l.line) || SETEXT.test(l.line)));
+  const steps = [];
+  let inItem = false;
+  for (let i = start + 1; i < (end < 0 ? lines.length : end); i++) {
+    const l = lines[i];
+    const item = !l.inFence && ITEM.test(l.line);
+    if (item) steps.push({ number: l.line.match(/\d+/)[0], line: i, lines: [] });
+    // grillItems' continuation rule; only lines outside a fence and a comment add their text.
+    inItem = item || (inItem && (l.inFence ? !l.opens || INDENTED.test(l.line) : !l.line.trim() || INDENTED.test(l.line)));
+    if (inItem && !l.inFence) steps.at(-1).lines.push(l.line);
+  }
+  return steps;
+}
+
+/**
  * What stops this spec at spec-done for lesson L14: nothing when no trace anchor (cfg.probes.traceAnchors) fires.
  * A trace anchor fires when the spec names it outside Self-check; the Plan caller rule does not apply.
  */
@@ -6142,23 +6169,11 @@ export function missingIoTrace(spec, cfg = DEFAULT_CONFIG) {
   const text = typeof spec === 'string' ? spec.replace(INVISIBLE, '') : '';
   const anchors = specAnchors(text, traceAnchorList(cfg));
   if (!anchors.length) return { anchors, problems: [] };
-  // Any-indent fences, as parseGrill reads; a commented line reads as fenced, except when deciding where the section ends.
-  const raw = commentedLines(fenced(text, true));
-  const lines = raw.map((l) => (l.commented ? { ...l, inFence: true, opens: false } : l));
-  const start = lines.findIndex((l) => isHeading(l, 'I/O trace'));
-  // Fails closed: any line CommonMark could read as a level 1 or 2 heading ends the section, a comment on it or not.
-  const end = raw.findIndex((l, i) => i > start && !l.inFence && (END_HEADING.test(l.line) || SETEXT.test(l.line)));
+  const steps = ioTraceSteps(text);
   const traced = new Set();
-  let numbered = false;
-  let inItem = false;
-  for (const l of start < 0 ? [] : lines.slice(start + 1, end < 0 ? undefined : end)) {
-    const item = !l.inFence && ITEM.test(l.line);
-    numbered ||= item;
-    // grillItems' continuation rule; only lines outside a fence and a comment add their text.
-    inItem = item || (inItem && (l.inFence ? !l.opens || INDENTED.test(l.line) : !l.line.trim() || INDENTED.test(l.line)));
-    if (inItem && !l.inFence) for (const [, a] of anchorHits(l.line, anchors)) traced.add(a);
-  }
-  const problems = start < 0 ? [probe('trace-missing', `Add a "## I/O trace" section: a numbered list, one step per call of the current flow. ${TRACE_FORMAT}`)]
+  for (const line of (steps || []).flatMap((s) => s.lines)) for (const [, a] of anchorHits(line, anchors)) traced.add(a);
+  const numbered = Boolean(steps?.length);
+  const problems = !steps ? [probe('trace-missing', `Add a "## I/O trace" section: a numbered list, one step per call of the current flow. ${TRACE_FORMAT}`)]
     : numbered ? [] : [probe('trace-not-numbered', `The "## I/O trace" section has no numbered step. Start each step with a number and a full stop, such as "1. ", at the start of a line, outside any code block or comment. ${TRACE_FORMAT}`)];
   for (const a of anchors) {
     if (!traced.has(a)) problems.push(probe('trace-anchor-missing', `No numbered step of the "## I/O trace" section names \`${a}\`. Add one saying what it reads and writes, what its failure throws, who catches it, and the stage and waitingFor it leaves.`));
