@@ -14,6 +14,7 @@ import {
   citationBlobPaths,
   contradictedCitations,
   decideApproval,
+  decideApprover,
   decideBaseCheck,
   decideGateBase,
   decideGateFailure,
@@ -142,7 +143,11 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     }
     // The spec check's auto-answer: each reason the factory would not accept the recommendations itself.
     if (fixture.grill !== undefined) for (const h of afterGrill(job, 'ask', cfg, parseGrill(fixture.grill), [], fixture.files ?? files).held ?? []) signals.push({ probe: 'grill', outcome: 'human', rule: 'auto-answer-held' });
-    for (const r of decideApproval({ job, recommendation: 'merge', files: touched }, cfg).reasons) signals.push({ probe: 'approval', outcome: 'human', rule: approvalRule(r) });
+    // A fixture's `approval` is the project's own approval config, over the bench's.
+    const approvalCfg = fixture.approval === undefined ? cfg : mergeConfig(cfg, { approval: fixture.approval });
+    for (const r of decideApproval({ job, recommendation: 'merge', files: touched }, approvalCfg).reasons) signals.push({ probe: 'approval', outcome: 'human', rule: approvalRule(r) });
+    // The approver is skipped, and the job goes to a human, when a rule already needs one (#275).
+    if (!decideApprover({ job, files: touched }, approvalCfg).run) signals.push({ probe: 'approver', outcome: 'human', rule: 'approver-skipped' });
     // Routing at the gate: each reviewer the diff adds to the reviewers intake would have given this fixture.
     const routed = { ...job, reviewers: route(job, cfg) };
     for (const r of decideReroute({ job: routed, files: changedPaths(fixture.nameStatus) }, cfg).added.reviewers) signals.push({ probe: 'routing', outcome: `reviewer:${r.name}`, rule: 'reroute' });

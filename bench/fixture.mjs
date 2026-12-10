@@ -24,7 +24,10 @@ export function fixture(...parts) {
   return { diff, nameStatus: parts.map((p) => p.nameStatus).join('\n'), ...extra, job: { ...DEFAULT_JOB, ...extra.job } };
 }
 
-/** A case: its class is the id's prefix. `tolerate` names rules a clean case may fire without counting. */
+/**
+ * A case: its class is the id's prefix. `tolerate` names rules a case may fire without counting: on a clean case they
+ * are not false positives, on a planted case they do not detect it.
+ */
 export function defineCase(id, expect, title, fx, tolerate) {
   return { id, class: id.split('/')[0], title, expect, fixture: fx, ...(tolerate && { tolerate }) };
 }

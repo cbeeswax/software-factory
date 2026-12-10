@@ -148,6 +148,7 @@ export const DEFAULT_CONFIG = {
       'planReviewAhead',
       'planReview',
       'decideApproval',
+      'decideApprover',
       'escalatePaths',
       'escalateRisk',
       'autoMerge',
@@ -1027,8 +1028,100 @@ function newSkipReason(skipped, job) {
  */
 export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAULT_CONFIG) {
   const a = cfg.approval;
+  const reasons = [...(recommendation !== 'merge' ? ['Approver agent escalated'] : []), ...ruleReasons(job, files, cfg)];
+  if (!reasons.length && a.auditRate > 0 && hashFraction(job.id) < a.auditRate) {
+    reasons.push(`Spot-check audit (${Math.round(a.auditRate * 100)}% of auto-mergeable jobs get a human look)`);
+  }
+  return { merge: reasons.length === 0, reasons };
+}
+
+/**
+ * Does the approver agent need to run? Not when a rule already sends the job to a human whatever it recommends:
+ * then `reasons` lists those rules, in decideApproval's order and wording. The spot-check audit is not such a
+ * reason: it samples jobs the rules would merge so a human can check the approver's judgement, so an audited job
+ * still runs the approver, and decideApproval escalates it afterwards.
+ */
+export function decideApprover({ job, files = [] }, cfg = DEFAULT_CONFIG) {
+  const reasons = ruleReasons(job, files, cfg);
+  return { run: reasons.length === 0, reasons };
+}
+
+/** The first line of a decision.md the factory wrote itself; `approve` refuses such a file as the approver's. */
+export const CODE_DECISION_TITLE = '# Decision: escalate (written by the factory; the approver did not run)';
+
+/** Is this decision.md text the factory's own (its first line is CODE_DECISION_TITLE)? Never throws. */
+export function isCodeDecision(text) {
+  if (typeof text !== 'string') return false;
+  const first = text.split('\n', 1)[0];
+  return (first.endsWith('\r') ? first.slice(0, -1) : first) === CODE_DECISION_TITLE;
+}
+
+/**
+ * The decision.md the factory writes when decideApprover skips the approver: the rule reasons, the pull request,
+ * what nobody checked, the gate record and the round's review verdicts. Reads every field defensively and states
+ * each gap in words; never throws for any value JSON.parse can return.
+ */
+export function renderCodeDecision(job, reasons) {
+  const j = isPlain(job) ? job : {};
+  const why = (Array.isArray(reasons) ? reasons : []).filter((r) => typeof r === 'string').map((r) => `- ${cleanText(r)}`);
+  const round = Number.isSafeInteger(j.round) ? j.round : null;
+  const shownRound = round ?? '?';
+  const pr = isPlain(j.pr) && typeof j.pr.url === 'string'
+    ? `- Pull request: ${cleanText(j.pr.url)}`
+    : `- No pull request: review the branch \`${cleanText(j.branch)}\` locally.`;
+  return [
+    CODE_DECISION_TITLE,
+    '',
+    '## Why',
+    'The rules already require a human to approve this merge, so the factory did not run the approver agent.',
+    ...(why.length ? why : ['- No reason was recorded.']),
+    '',
+    '## For the human',
+    pr,
+    '- Not checked by anyone: whether the diff does what the issue asked, whether it stays inside the scope in intake.md, whether pr.md is true, and whether the reviews were deep enough. The approver checks these, and it did not run.',
+    '- The question: should this merge as it stands?',
+    '',
+    '## Checked',
+    `### Gate, round ${shownRound}`,
+    ...gateLines(j.lastGate),
+    '',
+    `### Reviews, round ${shownRound}`,
+    ...verdictLines(j.verdicts, round),
+    '',
+  ].join('\n');
+}
+
+/** The gate record as decision.md lines: the commit, each check's result, each skipped check. */
+function gateLines(gate) {
+  if (!isPlain(gate)) return ['- No gate record.'];
+  const checks = (Array.isArray(gate.checks) ? gate.checks : []).filter(isPlain)
+    .map((c) => `- ${c.pass === true ? 'PASS' : 'FAIL'} \`${cleanText(c.cmd)}\` (${cleanText(c.set)})`);
+  const { skipped } = gate;
+  const skips = skipped === undefined ? []
+    : !Array.isArray(skipped) ? ['- The record of skipped checks cannot be read.']
+      : skipped.map((e) => (isPlain(e) ? e : {})).map((e) => `- SKIPPED \`${cleanText(e.cmd)}\`: replaced by \`${cleanText(e.replacedBy)}\``);
+  return [
+    `- Commit: ${typeof gate.head === 'string' ? cleanText(gate.head.slice(0, 7)) : '?'}`,
+    ...(checks.length ? checks : ['- No checks ran.']),
+    ...skips,
+  ];
+}
+
+/** One line per reviewer's verdict in `round` (null when the round cannot be read). */
+function verdictLines(verdicts, round) {
+  const record = round !== null && isPlain(verdicts) && Object.hasOwn(verdicts, round) && isPlain(verdicts[round]) ? verdicts[round] : {};
+  const lines = Object.entries(record).map(([name, v]) => {
+    const e = isPlain(v) ? v : {};
+    const summary = typeof e.summary === 'string' && e.summary ? `: ${cleanText(e.summary)}` : '';
+    return `- ${cleanText(name)} (${cleanText(e.verdict)})${summary}`;
+  });
+  return lines.length ? lines : [`- No verdicts recorded for round ${round ?? '?'}.`];
+}
+
+/** Every deterministic reason a job needs a human, whatever the approver recommends: the shared core of decideApproval and decideApprover. */
+function ruleReasons(job, files, cfg) {
+  const a = cfg.approval;
   const reasons = [];
-  if (recommendation !== 'merge') reasons.push('Approver agent escalated');
   if (!a.autoMerge) reasons.push('Auto-merge is turned off');
   if (job.plan && job.plan.autoMerge === false) reasons.push(`A ${job.type} is never merged without a human`);
   if (a.escalateRisk.includes(job.risk)) reasons.push(`Risk is ${job.risk}`);
@@ -1044,10 +1137,7 @@ export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAUL
   if (!job.lastGate || job.lastGate.none) reasons.push('The gate ran no checks, so nothing verified this build');
   reasons.push(...skipReasons(job.lastGate));
   if (job.hostCheck?.next === 'wait') reasons.push(`The host will refuse the merge: ${job.hostCheck.reason}`);
-  if (!reasons.length && a.auditRate > 0 && hashFraction(job.id) < a.auditRate) {
-    reasons.push(`Spot-check audit (${Math.round(a.auditRate * 100)}% of auto-mergeable jobs get a human look)`);
-  }
-  return { merge: reasons.length === 0, reasons };
+  return reasons;
 }
 
 export const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;

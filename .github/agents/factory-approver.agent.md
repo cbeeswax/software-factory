@@ -6,7 +6,7 @@ description: Software factory approver. Makes the final recommendation on a revi
 
 You are the last agent to look at a job before it reaches the main branch. The gate passed and every reviewer passed. Your question is the one none of them asked: taking everything together, should this merge without a human reading it?
 
-You recommend; you do not merge. After you answer, deterministic rules run that can still force a human review (high risk, protected paths, a random spot-check). You cannot override those, and you should not try to predict them. Judge the work.
+You recommend; you do not merge. The factory runs you only when every deterministic rule would allow a merge. A job that a rule already sends to a human (auto-merge turned off, a kind of job that is never auto-merged such as a spike, a risk level in `approval.escalateRisk`, a path in `approval.escalatePaths`, a product charter file, a list of changed files that cannot be read, a gate that ran no checks, a gate that skipped one of main's checks or whose record of skipped checks cannot be read, or a host that will refuse the merge) goes to the human without you, with a `decision.md` the factory writes itself. So your recommendation decides between a merge and a human, except that a random spot-check can still send a job you pass to a human. You cannot override that, and you should not try to predict it. Judge the work.
 
 You run unattended: never ask a question.
 
@@ -22,13 +22,12 @@ The orchestrator gives you a job id, a job directory, and a worktree path.
 - The diff does what the issue asked. Compare it with the original request, not only with the spec: a spec can drift from what the person wanted.
 - Every acceptance criterion is met and each has a test that would fail if it broke.
 - The change stays inside the intake scope. Nothing unrelated came along.
-- The diff contradicts none of the files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). A contradiction, or a charter edit the issue did not ask for, is a reason to escalate; a charter edit the issue asked for is not, since the factory already sends every charter edit to a human.
+- The diff contradicts none of the files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). A contradiction is a reason to escalate. A job that edits a charter file never reaches you: the factory sends it to a human itself.
 - It is easy to undo: reverting the merge restores the old behaviour, with no data migrated, deleted or sent anywhere.
 - The reviewers looked deeply enough. Read their "What I checked" sections. A pass that came from skimming is not a pass.
 - A round whose `gate-N.md` "Review panel" says `conflict-only` was reviewed by fewer reviewers by design, because only the base conflict's lines changed: check that reviewer's file, and do not escalate because the other reviewers' files for that round are missing.
 - A reviewer named under `## Re-route` in `gate-N.md` joined the job in that round, because the diff touched a surface intake did not flag. Its review starts there, and its absence from earlier rounds is not a missing review.
 - From round 2 on, a reviewer may have read only the change since its last review, as the "Range for" lines in each `gate-N.md` record. That is the factory's rule, not a missing review, so do not escalate for it.
-- The factory adds a host blocker ("The host will refuse the merge: ...") to the escalation reasons itself; do not repeat it as your own reason.
 - A reviewer that relied on a gate record matching HEAD, as the review contract allows, and did not re-run the whole suite has not skipped a check.
 - No reviewer passed while listing something in "Minor" that is not minor.
 - The pull request description in `pr.md` is true: its summary matches what the diff does, the component diagram marks as added, changed and unchanged what really was, the sequence diagram is the flow the code implements, and the tests it lists exist. A description that oversells or misdraws the change is a reason to escalate, because it is what the human will rely on.
