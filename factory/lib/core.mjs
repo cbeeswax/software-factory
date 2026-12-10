@@ -7355,6 +7355,22 @@ export function validateTickets(tickets) {
   return { problems: [], order };
 }
 
+/**
+ * The issue number a tracker split filed for ticket `key`: the own property `children[key]` when `children` is a plain
+ * object and the value is a positive safe integer; otherwise null, so the ticket is filed (again). An inherited member
+ * such as `constructor` is never a filed ticket. Pure; never throws, and a throw anywhere gives null; takes its arguments whole.
+ */
+export function filedChild(children, key) {
+  try {
+    if (!isPlain(children) || typeof key !== 'string') return null;
+    if (!Object.hasOwn(children, key)) return null;
+    const value = children[key];
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------- local splits: a local job's tickets become local jobs
 
 /** A job that holds a slot: not finished and not waiting on a person. */

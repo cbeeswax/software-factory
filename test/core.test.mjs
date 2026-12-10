@@ -97,6 +97,7 @@ import {
   explainSpend,
   extendLessonSet,
   failureSignature,
+  filedChild,
   findMark,
   finishPrDescription,
   gapsPerSpecRound,
@@ -4618,6 +4619,40 @@ test('a proposed split is validated and ordered by dependency', () => {
   assert.match(validateTickets([t('a'), t('a')]).problems.join(' '), /used twice/);
   assert.match(validateTickets([{ ...t('a'), body: 'todo' }, t('b')]).problems.join(' '), /how to tell it is done/);
   assert.match(validateTickets({}).problems.join(' '), /must be a JSON array/);
+});
+
+test('filedChild: a ticket counts as filed only by an own positive safe integer, and it never throws (#293 AC1)', () => {
+  const revocable = Proxy.revocable({}, {});
+  revocable.revoke();
+  const rows = [
+    ['empty, inherited constructor', {}, 'constructor', null],
+    ['empty, inherited toString', {}, 'toString', null],
+    ['own constructor', { constructor: 101 }, 'constructor', 101],
+    ['own api', { api: 101 }, 'api', 101],
+    ['missing ui', { api: 101 }, 'ui', null],
+    ['largest safe integer', { api: Number.MAX_SAFE_INTEGER }, 'api', 9007199254740991],
+    ['2 ** 53', { api: 2 ** 53 }, 'api', null],
+    ['string number', { api: '101' }, 'api', null],
+    ['zero', { api: 0 }, 'api', null],
+    ['null value', { api: null }, 'api', null],
+    ['negative', { api: -3 }, 'api', null],
+    ['fraction', { api: 1.5 }, 'api', null],
+    ['true', { api: true }, 'api', null],
+    ['own __proto__', JSON.parse('{"__proto__": 5}'), '__proto__', 5],
+    ['null children', null, 'api', null],
+    ['[null] children', [null], 'api', null],
+    ['array children', [101], '0', null],
+    ['string children', 'x', 'api', null],
+    ['undefined children', undefined, 'api', null],
+    ['null key', { api: 101 }, null, null],
+    ['[null] key', { api: 101 }, [null], null],
+    ['number key', { api: 101 }, 7, null],
+    ['throwing getter', { get api() { throw new Error('boom'); } }, 'api', null],
+    ['throwing own-property trap', new Proxy({}, { getOwnPropertyDescriptor() { throw new Error('boom'); } }), 'api', null],
+    ['revoked proxy', revocable.proxy, 'api', null],
+    ['null-prototype object', Object.assign(Object.create(null), { api: 101 }), 'api', 101],
+  ];
+  for (const [name, children, key, expected] of rows) assert.equal(filedChild(children, key), expected, name);
 });
 
 // ---------------------------------------------------------------- pre-scoped tickets (a local split's child may skip intake)
