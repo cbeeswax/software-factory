@@ -2034,6 +2034,162 @@ test('the gate fails a build note that does not prove every criterion with a com
   } finally { r.cleanup(); }
 });
 
+// ---------------------------------------------------------------- note-check: the gate's build-note check as a command (#217)
+
+const SPEC_A = '# Spec\n\n## Acceptance criteria\n- [ ] AC1: a.txt exists.\n';
+const NOTE_B = '# Build, round 1\n\n## Acceptance criteria\n- AC1: met. Proven by `./b.txt`.\n';
+const NOTE_A = NOTE_B.replace('./b.txt', './a.txt');
+const NOTE_DIRTY = 'Uncommitted changes in the worktree. Commit everything, then run note-check again: the gate reads HEAD and fails a dirty worktree.';
+const noteProblems = (n) => `ERROR: build-1.md has ${n} problem(s), listed above. Fix them, commit, and run note-check again.`;
+
+// A job in build, round 1, with a.txt committed in its worktree, SPEC_A and NOTE_B in its folder.
+function noteCheckJob(r, title) {
+  const id = toBuild(r, title);
+  specDone(r, id);
+  r.commit(id, 'a.txt', 'v1\n');
+  r.jobFile(id, 'spec.md', SPEC_A);
+  r.jobFile(id, 'build-1.md', NOTE_B);
+  return id;
+}
+
+// gate-1.md from its "## Acceptance criteria evidence" line up to the next "## " line or the end, trailing white space removed.
+function gateEvidence(r, id) {
+  const lines = jobText(r, id, 'gate-1.md').split('\n');
+  const from = lines.indexOf('## Acceptance criteria evidence');
+  assert.ok(from >= 0, 'gate-1.md has an evidence section');
+  const to = lines.findIndex((l, i) => i > from && l.startsWith('## '));
+  return lines.slice(from, to < 0 ? undefined : to).join('\n').trimEnd();
+}
+
+// Every file in the job folder, by name, with its contents.
+const jobFolder = (r, id) => Object.fromEntries(readdirSync(join(r.root, 'factory', 'jobs', id)).sort().map((f) => [f, jobText(r, id, f)]));
+const wtGit = (r, id, ...args) => execFileSync('git', args, { cwd: r.state(id).worktree, encoding: 'utf8' });
+
+test('note-check prints the evidence section the gate then writes, for a failing and a passing note, and writes nothing (#217 AC1-AC3)', () => {
+  const r = makeRepo();
+  try {
+    const id = noteCheckJob(r, 'Note check parity');
+    const failing = r.job('note-check', id);
+    assert.equal(failing.code, 1, failing.out);
+    assert.equal(failing.out.split('\n')[0], `note-check ${id}: build-1.md against main...HEAD (${worktreeHead(r, id).slice(0, 7)})`);
+    assert.ok(failing.out.includes('| AC1 | unproven | `b.txt` |'), failing.out);
+    assert.ok(failing.out.includes('- AC1 cites `b.txt`, which is not a committed file. Commit it, or cite the right path.'), failing.out);
+    assert.ok(failing.out.trimEnd().endsWith(noteProblems(1)), failing.out);
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.ok(failing.out.includes(gateEvidence(r, id)), `${gateEvidence(r, id)}\n---\n${failing.out}`);
+
+    assert.equal(r.state(id).stage, 'build');
+    r.jobFile(id, 'build-1.md', NOTE_A);
+    const passing = r.job('note-check', id);
+    assert.equal(passing.code, 0, passing.out);
+    assert.ok(passing.out.includes('| AC1 | proven | `a.txt` |'), passing.out);
+    assert.ok(passing.out.trimEnd().endsWith("No problems: build-1.md passes the gate's build-note check."), passing.out);
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.ok(passing.out.includes(gateEvidence(r, id)), `${gateEvidence(r, id)}\n---\n${passing.out}`);
+
+    assert.equal(r.state(id).stage, 'review');
+    const before = { folder: jobFolder(r, id), status: wtGit(r, id, 'status', '--porcelain'), head: worktreeHead(r, id) };
+    assert.equal(before.status, '');
+    assert.equal(r.job('note-check', id).code, 0);
+    assert.deepEqual({ folder: jobFolder(r, id), status: wtGit(r, id, 'status', '--porcelain'), head: worktreeHead(r, id) }, before);
+  } finally { r.cleanup(); }
+});
+
+test('note-check reports a missing build note, and a missing or criterion-less spec as the one problem (#217 AC4, AC5)', () => {
+  const r = makeRepo();
+  try {
+    const id = noteCheckJob(r, 'Note check missing');
+    rmSync(join(r.root, 'factory', 'jobs', id, 'build-1.md'));
+    let out = r.job('note-check', id);
+    assert.equal(out.code, 1, out.out);
+    assert.ok(out.out.includes('build-1.md is missing, so no criterion is accounted for.'), out.out);
+    assert.ok(out.out.includes('- build-1.md is missing. Write it in the format in the builder instructions.'), out.out);
+    assert.ok(out.out.trimEnd().endsWith(noteProblems(1)), out.out);
+
+    r.jobFile(id, 'build-1.md', NOTE_A);
+    rmSync(join(r.root, 'factory', 'jobs', id, 'spec.md'));
+    out = r.job('note-check', id);
+    assert.equal(out.code, 1, out.out);
+    assert.ok(out.out.includes('- spec.md is missing from the job folder, so the build has nothing to prove.'), out.out);
+    assert.ok(out.out.trimEnd().endsWith(noteProblems(1)), out.out);
+
+    r.jobFile(id, 'spec.md', '# Spec\n');
+    out = r.job('note-check', id);
+    assert.equal(out.code, 1, out.out);
+    assert.ok(out.out.includes('- spec.md has no numbered acceptance criteria (a "## Acceptance criteria" section with items AC1, AC2, …), so the build has nothing to prove.'), out.out);
+    assert.ok(out.out.trimEnd().endsWith(noteProblems(1)), out.out);
+  } finally { r.cleanup(); }
+});
+
+test('note-check counts a dirty worktree as a problem, even when the evidence passes on the index (#217 AC6)', () => {
+  const r = makeRepo();
+  try {
+    const id = noteCheckJob(r, 'Note check dirty');
+    writeFileSync(join(r.state(id).worktree, 'b.txt'), 'staged\n');
+    wtGit(r, id, 'add', 'b.txt');
+    let out = r.job('note-check', id);
+    assert.equal(out.code, 1, out.out);
+    assert.ok(out.out.includes('| AC1 | proven | `b.txt` |'), out.out);
+    assert.ok(out.out.split('\n').includes(NOTE_DIRTY), out.out);
+    assert.ok(!out.out.includes('No problems:'), out.out);
+    assert.ok(out.out.trimEnd().endsWith(noteProblems(1)), out.out);
+
+    wtGit(r, id, 'reset', '-q', '--', 'b.txt');
+    assert.equal(wtGit(r, id, 'status', '--porcelain'), '?? b.txt\n');
+    out = r.job('note-check', id);
+    assert.equal(out.code, 1, out.out);
+    assert.ok(out.out.split('\n').includes(NOTE_DIRTY), out.out);
+    assert.ok(out.out.includes('| AC1 | unproven | `b.txt` |'), out.out);
+    assert.ok(out.out.trimEnd().endsWith(noteProblems(2)), out.out);
+  } finally { r.cleanup(); }
+});
+
+test('note-check refuses an unknown job and a job without a worktree, printing only the error (#217 AC7)', () => {
+  const r = makeRepo();
+  try {
+    const id = noteCheckJob(r, 'Note check refusals');
+    const before = jobText(r, id, 'job.json');
+    assert.deepEqual(r.job('note-check', 'no-such-job'), { code: 1, out: 'ERROR: No job matches "no-such-job". Run: node factory/bin/job.mjs list\n' });
+    assert.equal(jobText(r, id, 'job.json'), before);
+    r.g('worktree', 'remove', '--force', r.state(id).worktree);
+    assert.deepEqual(r.job('note-check', id), { code: 1, out: `ERROR: Job ${id} has no worktree, so there is no build to check.\n` });
+    assert.equal(jobText(r, id, 'job.json'), before);
+  } finally { r.cleanup(); }
+});
+
+test('help lists note-check directly after pr-preview, in the description column (#217 AC8)', () => {
+  const r = makeRepo();
+  try {
+    const lines = r.job('help').out.split(/\r?\n/);
+    const column = lines.find((l) => l.startsWith('  queue ')).indexOf('What is running');
+    const at = lines.findIndex((l) => l.startsWith('  pr-preview <job> '));
+    assert.equal(lines[at + 1], `${'  note-check <job>'.padEnd(column)}Check build-<round>.md as the gate will, against the worktree's HEAD; exits 1 on any problem`);
+  } finally { r.cleanup(); }
+});
+
+test('job.mjs calls checkBuildNote in one place, and runGate gathers no note input itself (#217 AC9)', () => {
+  const source = readFileSync(JOB, 'utf8');
+  assert.equal(source.split('checkBuildNote(').length - 1, 1);
+  const runGate = source.slice(source.indexOf('function runGate('), source.indexOf('\n}\n', source.indexOf('function runGate(')));
+  for (const text of ['checkBuildNote(', "git(['ls-files'", "'--name-status'"]) assert.ok(!runGate.includes(text), text);
+});
+
+test('note-check does not merge a moved base, so it can fail a citation the gate then proves (#217 AC13)', () => {
+  const r = makeRepo();
+  try {
+    const id = noteCheckJob(r, 'Note check moved base');
+    onMain(r, 'b.txt', 'b\n');
+    const head = worktreeHead(r, id);
+    const out = r.job('note-check', id);
+    assert.equal(out.code, 1, out.out);
+    assert.ok(out.out.includes('| AC1 | unproven | `b.txt` |'), out.out);
+    assert.equal(worktreeHead(r, id), head);
+    assert.ok(!existsSync(join(r.state(id).worktree, 'b.txt')));
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.ok(gateEvidence(r, id).includes('| AC1 | proven | `b.txt` |'), gateEvidence(r, id));
+  } finally { r.cleanup(); }
+});
+
 test('a verdict its review contradicts, or a review that checked nothing, is refused and changes nothing', () => {
   const r = makeRepo();
   try {
