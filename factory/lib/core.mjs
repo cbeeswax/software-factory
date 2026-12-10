@@ -4524,13 +4524,14 @@ export function renderBrief(job, lessons, cfg = DEFAULT_CONFIG, charter = [], ro
     if (skills.length) lines.push('## Skills that fit this job', '', 'Load the ones for your stage if your harness has them, in addition to the ones in your own instructions.', '', ...skills.map(([agent, list]) => `- **${agent}:** ${list.map((s) => `\`${s}\``).join(', ')}`), '');
   } else lines.push('This job has not been through intake yet.', '');
   lines.push(...charterLines(charter, cfg));
-  if (waiting.length) lines.push(...waitingLines(waiting, plan.specCheck === true, cfg));
-  if (!role || role === 'grill') lines.push(...earlierLines(earlier), ...scopeLines(scope));
   const readable = (role ? lessons.filter((l) => l.agents.includes(role) || l.agents.includes('all')) : lessons).filter((l) => !waiting.includes(l));
   const picked = selectLessons(readable, { type: job.type, surfaces: job.surfaces }, cfg.memory.maxLessonsInBrief);
   lines.push('## Lessons from earlier jobs', '');
-  if (!picked.length) lines.push(waiting.length ? 'None besides the ones waiting for a check above.' : 'None recorded yet that apply here.');
+  if (!picked.length) lines.push(waiting.length ? 'None besides the ones waiting for a check below.' : 'None recorded yet that apply here.', '');
   else lines.push('Each of these is a mistake this factory already made on this codebase. Do not repeat it. Read the ones for your stage and the ones for everyone.', '', ...lessonLines(picked, role ? ['all', role] : LESSON_AGENTS));
+  if (waiting.length) lines.push(...waitingLines(waiting, plan.specCheck === true, cfg));
+  // Per-round sections last: without them a brief is a byte prefix of the same brief with them, which helps prompt caching.
+  if (!role || role === 'grill') lines.push(...earlierLines(earlier), ...scopeLines(scope));
   return lines.join('\n').trimEnd() + '\n';
 }
 
