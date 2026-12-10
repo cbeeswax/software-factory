@@ -102,7 +102,7 @@ Purple: where work comes from. Blue: an agent does the work. Grey: code decides,
 
 When intake finds a request is several pieces of work, a decompose agent splits it into two to twelve tickets, each buildable and reviewable by itself, and records which depend on which.
 
-The factory files them in order with "Depends on #n" lines. A ticket is not started until the tickets it depends on are closed, and tickets with no dependencies between them are built in parallel. You can write "Depends on #12" in any ticket yourself and get the same ordering.
+The factory files them in order with "Depends on #n" lines. A ticket is not started until the tickets it depends on are closed, and tickets with no dependencies between them are built in parallel. You can write "Depends on #12" in any ticket yourself and get the same ordering. A filed ticket the decompose agent rated starts its job at design or spec, skipping intake, when it is created in the checkout that split it; the rating comes from the parent job's record, never from the issue.
 
 A local job (one started from a description, or any job with GitHub off) is split without the tracker: its tickets stay on the job, and `queue` offers each as a local child job once the tickets it depends on have merged and no running job names one of its files. The parent reads `TRACKING:` until every ticket is merged, rejected or dropped; a rejected ticket drops the tickets that depend on it. A ticket the decompose agent rated (type, risk, pain and surfaces) starts its child job at design or spec, skipping intake.
 
