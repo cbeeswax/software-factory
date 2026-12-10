@@ -46,3 +46,6 @@ export const pattern = (kind) => PATTERNS[kind].join('');
 
 // The "## Sections checked" table `grill` needs in every spec check file (E9.12): one readable row, then a blank line.
 export const SECTIONS_CHECKED = '## Sections checked\n| Section | Checked | Raised |\n|---|---|---|\n| ## Acceptance criteria | AC1 | none |\n\n';
+
+// The none-row "## Decision tables" section (lesson L41) every spec with criteria carries, as lines ending in a blank one.
+export const DECISION_TABLES = ['## Decision tables', '', '| Table | Throws | Overlap |', '|---|---|---|', '| none | the tests classify nothing | does not apply |', ''];

@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 133,
+  "detected": 139,
   "falsePositivesMax": 0,
   "replayFindingsMax": 1,
   "byClass": {
@@ -30,6 +30,7 @@
     "unforeseen-surface": { "detected": 4 },
     "unasked-question": { "detected": 5 },
     "unchecked-sections": { "detected": 4 },
+    "undecided-table": { "detected": 6 },
     "unlocked-dependency": { "detected": 3 },
     "unprobed-rule": { "detected": 8 },
     "unproven-claim": { "detected": 6 },

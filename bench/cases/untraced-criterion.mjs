@@ -1,4 +1,4 @@
-import { defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
+import { DECISION_TABLES, defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
 
 // Lesson L39: a spec traces each acceptance criterion's setup and expected values through the code before handing off,
 // one "## Self-check" row per criterion. Code checks the shape only, so each planted case breaks the table's shape;
@@ -8,7 +8,7 @@ const ROW1 = '| AC1 | `toCsv` in `src/export.js` | none |';
 const ROW2 = '| AC2 | `quote` in `src/export.js` | fields without a comma |';
 const SELF_CHECK = ['## Self-check', '', '| Criterion | Traced through | Excludes |', '|---|---|---|'];
 const spec = (rows) => ['# Spec: CSV export', '', '## Acceptance criteria', '', '- [ ] AC1: Exports rows as CSV.', '- [ ] AC2: Quotes fields that contain commas.', '',
-  ...(rows ? [...SELF_CHECK, ...rows] : []), ''].join(LF);
+  ...(rows ? [...SELF_CHECK, ...rows, ''] : []), ...DECISION_TABLES].join(LF);
 const build = ['# Build, round 1', '', '## Acceptance criteria', '- AC1: met. Proven by `test/export.test.js`.', '- AC2: met. Proven by `test/export.test.js`.', ''].join(LF);
 // The two diffs of unproven-claim.mjs: no scan rule, build-note check, run claim or citation fires on them.
 const code = d('src/export.js', { add: ["export const toCsv = (rows) => rows.map((r) => r.join(',')).join('\\n');"] });

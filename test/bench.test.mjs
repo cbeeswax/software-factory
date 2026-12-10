@@ -53,7 +53,7 @@ test('the adapter turns factory decisions into signals and reports a crash inste
   const beyond = { job: { round: 2, reviewers: [{ name: 'code' }, { name: 'qa' }] }, previous: { code: { verdict: 'pass' }, qa: { verdict: 'pass' } },
     reopened: { round: 2, rule: 'base-checks' }, resolution: { conflicted: [], files: ['c.txt'], diff: '', texts: {} } };
   assert.deepEqual(signals(fixture({ panel: beyond })), ['panel:reviewer:qa:resolution-beyond-conflict']);
-  const cited = fixture(fileDiff('src/a.js', { add: ['x'] }), { spec: '## Acceptance criteria\n- AC1: a\n\n## Self-check\n| Criterion | Traced through | Excludes |\n|---|---|---|\n| AC1 | `src/a.js` | none |\n', build: '## Acceptance criteria\n- AC1: met. `test/a.test.js`\n' });
+  const cited = fixture(fileDiff('src/a.js', { add: ['x'] }), { spec: '## Acceptance criteria\n- AC1: a\n\n## Self-check\n| Criterion | Traced through | Excludes |\n|---|---|---|\n| AC1 | `src/a.js` | none |\n\n## Decision tables\n| Table | Throws | Overlap |\n|---|---|---|\n| none | the tests classify nothing | does not apply |\n', build: '## Acceptance criteria\n- AC1: met. `test/a.test.js`\n' });
   assert.deepEqual(signals(cited), ['evidence:block:cited-file-missing']);
   const crashed = evaluate({ diff: '', nameStatus: 42 });
   assert.deepEqual([crashed.unsupported, typeof crashed.error], [[], 'string']);
@@ -87,6 +87,16 @@ test('each untraced-criterion case blocks only for its Self-check rule, and the 
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `untraced-criterion/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   assert.deepEqual(['no-section', 'missing-row', 'placeholder-row', 'clean-traced', 'clean-anchors-in-self-check'].map(fired),
     [['spec:block:self-check-missing'], ['spec:block:self-check-row-missing'], ['spec:block:self-check-row-unreadable'], [], []]);
+});
+
+test('each undecided-table case blocks only for its Decision tables rule, and the clean twins fire nothing', () => {
+  const fired = (id) => evaluate(cases.find((c) => c.id === `undecided-table/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  assert.deepEqual(fired('no-section'), ['spec:block:decision-tables-missing']);
+  assert.deepEqual(fired('wrong-header'), ['spec:block:decision-tables-table-unreadable']);
+  for (const id of ['throws-unanswered', 'bare-does-not-apply']) assert.deepEqual(fired(id), ['spec:block:decision-tables-throws-unanswered'], id);
+  assert.deepEqual(fired('overlap-unknown-id'), ['spec:block:decision-tables-overlap-unanswered']);
+  assert.deepEqual(fired('none-beside-row'), ['spec:block:decision-tables-row-unreadable']);
+  for (const id of ['clean-cited', 'clean-does-not-apply', 'clean-none', 'clean-fenced-example']) assert.deepEqual(fired(id), [], id);
 });
 
 test('each untested-change case blocks only for its Tests that change rules, and the clean twins fire nothing', () => {
