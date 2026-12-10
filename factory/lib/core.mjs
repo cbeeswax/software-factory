@@ -29,6 +29,8 @@ export const DEFAULT_CONFIG = {
   maxAutoAnswers: 2,
   // From spec round 2 the spec check reads only the sections that changed, unless more than this share of the lines did.
   grill: { fullReadAbove: 0.4 },
+  // When a job comes back to the spec writer or the builder, NEXT: names the earlier run to continue (resumeDecision).
+  resume: { enabled: true, maxIdleMinutes: 4, maxContextTokens: 120000 },
   models: {
     intake: 'fable',
     decompose: 'opus',
@@ -2925,6 +2927,8 @@ export function usageRecords(messages, { stage, session, agent = null, ms = null
   if (!messages?.length) return [];
   const first = messages[0];
   const last = messages.at(-1);
+  // The context size at the run's last message; its output becomes input on the next turn.
+  const lastContext = tokenCount(last.input) + tokenCount(last.cacheRead) + tokenCount(last.cacheWrite) + tokenCount(last.output);
   const byModel = new Map();
   for (const m of messages) {
     if (!byModel.has(m.model)) byModel.set(m.model, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, fast: 0, usGeo: 0, messages: 0 });
@@ -2937,7 +2941,7 @@ export function usageRecords(messages, { stage, session, agent = null, ms = null
     input: t.input, output: t.output, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite, cacheWrite1h: t.cacheWrite1h,
     ...(t.fast || t.usGeo ? { premium: { fast: t.fast, usGeo: t.usGeo } } : {}),
     messages: t.messages, run: `${session}:${agent ?? 'main'}:${last.id}`,
-    slice: { session, agent, firstMessageId: first.id, lastMessageId: last.id, lastAt: last.at },
+    slice: { session, agent, firstMessageId: first.id, lastMessageId: last.id, lastAt: last.at, lastContext },
     ms: i === 0 ? ms : null, recordedAt: now,
   }));
 }
@@ -2985,6 +2989,116 @@ export function summarizeUsage(records, pricing = {}) {
     addToBucket(out.total, r, pricing);
     addToBucket(own(out.byStage, r.stage || 'unknown', usageBucket), r, pricing);
     addToBucket(own(out.byModel, r.model || 'unknown', usageBucket), r, pricing);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- continuing a run, and passes
+
+/** The stages whose earlier agent run NEXT: may name to continue: their author's context is what a revision needs. */
+export const RESUME_STAGES = ['spec', 'build'];
+/** Why resumeDecision gives a fresh agent, in the order its rules are applied. */
+export const RESUME_FALLBACKS = ['off', 'stage', 'no-run', 'retry', 'base-moved', 'idle', 'size-unknown', 'too-large'];
+/** The text NEXT: shows after `(fresh: ` for each fallback, or null when a fresh agent needs no explaining. */
+export const RESUME_REASON_TEXT = Object.freeze({
+  off: null,
+  stage: null,
+  'no-run': null,
+  retry: 'the last run of this stage was in this visit, so this is a retry',
+  'base-moved': 'the base branch moved since the last run',
+  idle: 'the last run ended more than resume.maxIdleMinutes ago, so its cache has likely expired',
+  'size-unknown': "the last run's context size was not recorded",
+  'too-large': "the last run's context is larger than resume.maxContextTokens",
+});
+
+const isLimit = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+
+/**
+ * Whether the orchestrator should continue the agent run that did the previous round of `stage`, or delegate fresh.
+ * Gives { resume: true, agent, session, contextTokens, idleMs } or { resume: false, reason } with a RESUME_FALLBACKS
+ * reason; the rules are applied in that order and the first that matches decides. `opts` is { now, config }, config
+ * defaulting to DEFAULT_CONFIG.resume. Never throws: a read that throws gives 'no-run'.
+ */
+export function resumeDecision(job, stage, opts) {
+  const fresh = (reason) => ({ resume: false, reason });
+  try {
+    if (!isPlain(opts)) return fresh('off');
+    const now = typeof opts.now === 'number' ? opts.now : timeOf(opts.now);
+    const config = opts.config === undefined ? DEFAULT_CONFIG.resume : opts.config;
+    if (!Number.isFinite(now) || !isPlain(config) || config.enabled !== true || !isLimit(config.maxIdleMinutes) || !isLimit(config.maxContextTokens)) return fresh('off');
+    if (!RESUME_STAGES.includes(stage)) return fresh('stage');
+    // The candidate: the newest transcript run of this stage, a tie going to the later record.
+    let slice = null;
+    let lastAt = NaN;
+    for (const r of isPlain(job) && Array.isArray(job.usage) ? job.usage : []) {
+      if (!isPlain(r) || r.source !== 'transcript' || r.stage !== stage || !isPlain(r.slice)) continue;
+      const at = timeOf(r.slice.lastAt);
+      if (!Number.isNaN(at) && (slice === null || at >= lastAt)) [slice, lastAt] = [r.slice, at];
+    }
+    const { agent, session } = slice ?? {};
+    if (typeof agent !== 'string' || !TRANSCRIPT_ID.test(agent) || typeof session !== 'string' || !TRANSCRIPT_ID.test(session)) return fresh('no-run');
+    // A gate failure does not bump job.round, so the start of the current visit is what tells a revision from a retry.
+    const visits = Array.isArray(job.history) ? job.history.filter((h) => isPlain(h) && h.stage === stage) : [];
+    const visitStart = visits.length ? timeOf(visits.at(-1).at) : NaN;
+    if (Number.isNaN(visitStart) || lastAt >= visitStart || lastAt > now) return fresh('retry');
+    const reopened = job.reopened;
+    if (stage === 'build' && isPlain(reopened) && reopened.round === job.round && typeof reopened.rule === 'string' && reopened.rule.startsWith('base-')) return fresh('base-moved');
+    const idleMs = now - lastAt;
+    if (idleMs > config.maxIdleMinutes * 60000) return fresh('idle');
+    const context = slice.lastContext;
+    if (!isLimit(context)) return fresh('size-unknown');
+    if (context > config.maxContextTokens) return fresh('too-large');
+    return { resume: true, agent, session, contextTokens: context, idleMs };
+  } catch {
+    return fresh('no-run');
+  }
+}
+
+const PASS_KINDS = ['first', 'fresh', 'continued'];
+
+/**
+ * Transcript records grouped into passes, one per `run` (one delegation of a stage), in the order of their first
+ * record. Each pass is a usage bucket summed over its records, with the stage, run, agent, session and recordedAt of
+ * its first record, and a kind: 'first' for the first pass of its stage, 'continued' when an earlier pass of the stage
+ * has the same session and agent, 'fresh' otherwise. Never throws: a read that throws gives no passes.
+ */
+export function usagePasses(records, pricing) {
+  try {
+    if (!Array.isArray(records)) return [];
+    const byRun = new Map();
+    for (const r of records) {
+      if (!isPlain(r) || r.source !== 'transcript' || typeof r.run !== 'string') continue;
+      if (!byRun.has(r.run)) {
+        const slice = isPlain(r.slice) ? r.slice : {};
+        byRun.set(r.run, { stage: r.stage, kind: 'fresh', run: r.run, agent: slice.agent ?? null, session: slice.session ?? null, recordedAt: r.recordedAt ?? null, ...usageBucket() });
+      }
+      addToBucket(byRun.get(r.run), r, pricing);
+    }
+    const passes = [...byRun.values()];
+    passes.forEach((p, i) => {
+      const earlier = passes.slice(0, i).filter((e) => e.stage === p.stage);
+      if (!earlier.length) p.kind = 'first';
+      else if (p.agent !== null && earlier.some((e) => e.session === p.session && e.agent === p.agent)) p.kind = 'continued';
+    });
+    return passes;
+  } catch {
+    return [];
+  }
+}
+
+// First, fresh and continued passes of each RESUME_STAGES stage, pooled across jobs. A pass is priced when it has a
+// cost and no unpriced tokens; cost sums the priced passes and avgCost is their mean, both null when none is priced.
+function passCost(jobs, pricing) {
+  const out = Object.fromEntries(RESUME_STAGES.map((s) => [s, Object.fromEntries(PASS_KINDS.map((k) => [k, { passes: 0, cost: null, avgCost: null, unpricedPasses: 0 }]))]));
+  for (const job of jobs) {
+    for (const p of usagePasses(isPlain(job) ? job.usage : [], pricing)) {
+      if (!RESUME_STAGES.includes(p.stage)) continue;
+      const b = out[p.stage][p.kind];
+      b.passes += 1;
+      if (p.cost === null || Object.keys(p.unpriced).length) { b.unpricedPasses += 1; continue; }
+      b.cost = (b.cost ?? 0) + p.cost;
+      b.avgCost = b.cost / (b.passes - b.unpricedPasses);
+    }
   }
   return out;
 }
@@ -3043,7 +3157,7 @@ export function computeStats(jobs, pricing = {}) {
     for (const [stage, ms] of Object.entries(stageDurations(j))) { sums[stage] = (sums[stage] || 0) + ms; counts[stage] = (counts[stage] || 0) + 1; }
   }
   for (const s of Object.keys(sums)) stats.avgStageMs[s] = Math.round(sums[s] / counts[s]);
-  return { ...stats, ...usageStats(jobs, pricing), sloppyWork: sloppyRates(jobs), sloppyWorkByMonth: sloppyRatesByMonth(jobs) };
+  return { ...stats, ...usageStats(jobs, pricing), passCost: passCost(jobs, pricing), sloppyWork: sloppyRates(jobs), sloppyWorkByMonth: sloppyRatesByMonth(jobs) };
 }
 
 /**
