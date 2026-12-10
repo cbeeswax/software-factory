@@ -27,6 +27,7 @@ import {
   decideReworkScope,
   decideSpecScope,
   decideTicketIntake,
+  decideTrackerChildIntake,
   detectedSloppy,
   earlierGapAnswers,
   earlierGrillItems,
@@ -167,6 +168,11 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     }
     // A local split's ticket: a classification that cannot be used refuses the skip, so the child runs intake.
     if (fixture.ticket !== undefined && decideTicketIntake(fixture.ticket, cfg).rule === 'invalid-classification') signals.push({ probe: 'prescope', outcome: 'block', rule: 'invalid-classification' });
+    // A tracker split's child: two claims, a re-run or an unusable recorded rating refuses the skip, so it runs intake.
+    if (fixture.trackerChild !== undefined) {
+      const { rule } = decideTrackerChildIntake(fixture.trackerChild.issue, fixture.trackerChild.jobs, cfg);
+      if (['ambiguous-parent', 'already-run', 'invalid-classification'].includes(rule)) signals.push({ probe: 'prescope-tracker', outcome: 'block', rule });
+    }
     if (fixture.gateBase) {
       const d = decideGateBase(fixture.gateBase);
       if (d.next === 'build') signals.push({ probe: 'gate-base', outcome: 'block', rule: d.rule });

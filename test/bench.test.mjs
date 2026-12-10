@@ -117,6 +117,14 @@ test('each prescoped-ticket case blocks only for an invalid classification, and 
   for (const id of ['clean-complete', 'clean-no-surfaces', 'clean-no-classification']) assert.deepEqual(fired(id), [], id);
 });
 
+test('each prescoped-tracker-child case blocks only for its own rule, and the clean twins fire nothing', () => {
+  const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `prescoped-tracker-child/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
+  for (const id of ['two-parents', 'two-keys']) assert.deepEqual(fired(id), ['prescope-tracker:block:ambiguous-parent'], id);
+  assert.deepEqual(fired('already-run'), ['prescope-tracker:block:already-run']);
+  assert.deepEqual(fired('invalid-rating'), ['prescope-tracker:block:invalid-classification']);
+  for (const id of ['clean-recorded', 'clean-no-parent', 'clean-unrecorded', 'clean-string-number']) assert.deepEqual(fired(id), [], id);
+});
+
 test('each unasked-question case keeps the job for a human, and the clean twin fires nothing', () => {
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `unasked-question/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   for (const id of ['bare-protected-name', 'windows-path', 'loose-marker']) assert.deepEqual(fired(id), ['grill:human:auto-answer-held'], id);
