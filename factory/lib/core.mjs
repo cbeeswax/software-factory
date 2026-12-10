@@ -5850,8 +5850,38 @@ const PAREN = '(?: \\([^)]*\\))?';
 // `**Label:**`, `**Label (x):**`, `**Label**:` or `**Label** (x):` anywhere; `Label:` only at the start of a line or list item.
 const BOLD_LABEL = new RegExp(`\\*\\*${GRILL_LABEL}(?:${PAREN}:\\*\\*|\\*\\*${PAREN}:)`, 'gi');
 const PLAIN_LABEL = new RegExp(`^[ \\t]*(?:(?:[-*]|\\d+\\.) )?${GRILL_LABEL}${PAREN}:`, 'i');
-// Inline code spans become spaces of the same length, so a quoted label is no label and positions stay put.
-const blankCode = (line) => line.replace(/(?<!`)(`+)(?!`)(.*?[^`])\1(?!`)/g, (m) => ' '.repeat(m.length));
+const LINE_TERMINATOR = /[\n\r\u2028\u2029]/g;
+/**
+ * Inline code spans become spaces of the same length, so a quoted label or marker is none and positions stay put.
+ * A span pairs a backtick run with the next run of its length, unless a line terminator comes before the body's last
+ * character; a run that opens no span is kept and the next run is tried. Linear in the line's length: each run's
+ * partner comes from one backward pass, and the line is searched for terminators at most once.
+ */
+function blankCode(line) {
+  const runs = [...line.matchAll(/`+/g)].map((m) => ({ at: m.index, end: m.index + m[0].length }));
+  const partner = [];
+  const latest = new Map();
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const length = runs[i].end - runs[i].at;
+    partner[i] = latest.get(length);
+    latest.set(length, i);
+  }
+  let out = '';
+  let kept = 0;
+  let terminator = -1;
+  for (let i = 0; i < runs.length;) {
+    const [open, c] = [runs[i], partner[i]];
+    if (c !== undefined && terminator < open.end) {
+      LINE_TERMINATOR.lastIndex = open.end;
+      terminator = LINE_TERMINATOR.test(line) ? LINE_TERMINATOR.lastIndex - 1 : Infinity;
+    }
+    if (c === undefined || runs[c].at > terminator + 1) { i++; continue; }
+    out += line.slice(kept, open.at) + ' '.repeat(runs[c].end - open.at);
+    kept = runs[c].end;
+    i = c + 1;
+  }
+  return out + line.slice(kept);
+}
 
 /** The field labels on one line: where each starts (`at`), where its value starts (`from`), and its name in lower case. */
 function grillLabels(line) {

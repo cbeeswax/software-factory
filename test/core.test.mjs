@@ -5536,6 +5536,94 @@ test('Self-check: every row of the Boundary probes table', () => {
   assert.deepEqual(ruleAnchors({ spec: md(ac1Traced('`afterGrill`'), '', '## Plan', '1. Change `afterGrill`.') }).spec, ['afterGrill'], 'traced plan fires it');
 });
 
+// ---------------------------------------------------------------- blankCode (issue #272)
+// blankCode is private; these tests reach it through missingSelfCheck (comment markers) and parseGrill (positions).
+
+/** F with `p` as line 6, the blank line above its Self-check heading: an opener left live on it hides the heading. */
+const scLine = (p) => fWith((l) => { l[SC_HEADING - 1] = p; });
+const [CR_CHAR, LS_CHAR, PS_CHAR] = [0x0d, 0x2028, 0x2029].map((c) => String.fromCharCode(c));
+const BT = '`';
+const BLANK_CODE_TOKENS = [BT, BT.repeat(2), 'a', '<!--', '-->', CR_CHAR, LS_CHAR, PS_CHAR];
+/** Every sequence of 0 to 5 tokens from BLANK_CODE_TOKENS: 37,449 of them. */
+function blankCodeSequences() {
+  let level = [''];
+  const all = [''];
+  for (let n = 1; n <= 5; n++) {
+    level = level.flatMap((s) => BLANK_CODE_TOKENS.map((t) => s + t));
+    all.push(...level);
+  }
+  return all;
+}
+// The regex blankCode was before issue #272, kept as the oracle. The back-reference's backslash is built at runtime.
+const OLD_BLANK_CODE = new RegExp(`(?<!\`)(\`+)(?!\`)(.*?[^\`])${String.fromCharCode(92)}1(?!\`)`, 'g');
+const oldBlankCode = (line) => line.replace(OLD_BLANK_CODE, (m) => ' '.repeat(m.length));
+/** Whether the old blankCode leaves a comment opened on `line`: its last marker outside code is an opener. */
+const oldOpens = (line) => [...oldBlankCode(line).matchAll(/<!--|-->/g)].at(-1)?.[0] === '<!--';
+
+test('blankCode treats comment markers as the old regex did, on every short line (AC1, #272)', () => {
+  let opened = 0;
+  for (const seq of blankCodeSequences()) {
+    const line = `z ${seq}z`;
+    const opens = oldOpens(line);
+    if (opens) opened++;
+    assert.deepEqual(rules(missingSelfCheck(scLine(line))), opens ? ['self-check-missing'] : [], JSON.stringify(line));
+  }
+  assert.equal(opened, 13_693);
+});
+
+test('blankCode keeps the line length and every position outside a span, on every short line (AC1b, #272)', () => {
+  const sequences = blankCodeSequences();
+  assert.equal(sequences.length, 37_449);
+  for (const seq of sequences) {
+    const { items } = parseGrill(`## Gaps the spec writer should close\n- **Gap:** z ${seq}z **Answer:** v\n  **Needs a human:** no`);
+    assert.deepEqual([items.length, items[0]?.recommendation], [1, 'v'], JSON.stringify(seq));
+  }
+});
+
+// Job 272's Boundary probes table: [Probe, line 6 of F, the rules missingSelfCheck gives].
+const BLANK_CODE_PROBES = [
+  ['S1 missing, S2 missing, S3 missing', '', []],
+  ['S1 twice', '`<!--x` `<!--y`', []],
+  ['S1 stray (no closing backtick)', '`<!--x', ['self-check-missing']],
+  ['S1 stray (CR mid-body)', `\`<!--a${CR_CHAR}b\``, ['self-check-missing']],
+  ['S1 stray (LS mid-body)', `\`<!--a${LS_CHAR}b\``, ['self-check-missing']],
+  ['S1 stray (closed by two backticks)', '`<!--x``', ['self-check-missing']],
+  ['S1 stray (opened by two backticks)', '``<!--x`', ['self-check-missing']],
+  ['S1 stray (double run without partner)', '`` `<!--x`', []],
+  ['S1 stray (opener after the span)', '`a` <!--', ['self-check-missing']],
+  ['S1 stray (comment closes on its line)', '`a` <!-- -->', []],
+  ['body any', '`<!-- -- a b`', []],
+  ['body backticks', '`<!--a``b`', []],
+  ['body far', `\`<!--a${CR_CHAR}\`\`b\``, ['self-check-missing']],
+  ['S2 twice', '``<!--`x`` ``<!--`y``', []],
+  ['S2 stray (closed by one backtick)', '``<!--`x`', ['self-check-missing']],
+  ['S2 stray (closed by three backticks)', '``<!--`x```', ['self-check-missing']],
+  ['inner any', '``<!--`a b``', []],
+  ['S3 twice', `\`<!--${CR_CHAR}\` \`<!--${LS_CHAR}\``, []],
+  ['S3 stray', `\`<!--${CR_CHAR}${CR_CHAR}\``, ['self-check-missing']],
+  ['end cr', `\`<!--${CR_CHAR}\``, []],
+  ['end ls', `\`<!--${LS_CHAR}\``, []],
+  ['end ps', `\`<!--${PS_CHAR}\``, []],
+];
+
+test('blankCode: every row of the Boundary probes table (AC2, #272)', () => {
+  for (const [label, line, expected] of BLANK_CODE_PROBES) assert.deepEqual(rules(missingSelfCheck(scLine(line))), expected, label);
+});
+
+test('blankCode runs in linear time on backtick runs (#272)', () => {
+  const runs = (size, after) => { let s = ''; for (let k = 1; s.length < size; k++) s += after(BT.repeat(k)); return s; };
+  const shapes = {
+    'unclosed runs': [(size) => runs(size, (r) => `${r}a`), { big: 400_000 }],
+    'unclosed runs, each followed by LS': [(size) => runs(size, (r) => `${r}a${LS_CHAR}`)],
+    'CRs between two backticks': [(size) => `${BT}${CR_CHAR.repeat(size)}${BT}`],
+    'closed spans': [(size) => '`a` '.repeat(size / 4)],
+    'unclosed runs, each followed by CR': [(size) => runs(size, (r) => `${r}${CR_CHAR}a`)],
+  };
+  for (const [label, [make, options]] of Object.entries(shapes)) {
+    assertLinear(`blankCode: ${label}`, (size) => { const spec = scLine(make(size)); return () => missingSelfCheck(spec); }, options);
+  }
+});
+
 // ---------------------------------------------------------------- Tests that change (lesson L91, job 256)
 // Fixture T of job 256's spec, one array entry per line; labels name the criterion or the Boundary probes row.
 
@@ -5676,17 +5764,18 @@ test('Tests that change: problem order and the L91 prefix on the first problem (
     [['tests-change-row-unreadable', '| `a`'], ['tests-change-row-unreadable', '| `b`'], ['tests-change-row-missing', null]]);
 });
 
-// Unclosed backtick runs are left out: sectionTable runs blankCode over every line, and blankCode is superlinear on
-// them (about n^1.5), which tripped the ratio limit on a Windows CI runner. Issue #272 makes blankCode linear.
 test('Tests that change: missingTestImpact runs in linear time (AC8)', () => {
+  const runs = (size) => { let s = ''; for (let k = 1; s.length < size; k++) s += `${'`'.repeat(k)}a`; return s; };
   const grow = (lines, size, row) => { while (lines.join('\n').length < size) lines.push(...Array(100).fill(row)); };
   const section = T_LINES.slice(TI_HEADING);
   const shapes = {
+    'unclosed backtick runs in the Plan': (size) => md('## Plan', `\`probes.anchors\` ${runs(size)}`, '', ...section),
     'repeated rows': (size) => tWith((l) => grow(l, size, l[TI_R13])),
     'near-miss names': (size) => md('## Plan', `${'probes.anchorsX '.repeat(size / 16)}\`probes.anchors\``, '', ...section),
     'unclosed comment above the heading': (size) => tWith((l) => { l.splice(TI_HEADING, 0, '<!--'); l.push('a'.repeat(size)); }),
     'one long row of a| pairs': (size) => tWith((l) => { l[TI_R13] = `|${'a|'.repeat(size / 2)}`; }),
     'every row unreadable': (size) => { const l = [...T_LINES.slice(0, TI_R13)]; for (let i = 0; l.join('\n').length < size; i++) l.push(`| \`n${i}\` | \`f\` |  |`); return md(...l); },
+    'unclosed backtick runs in a Change cell': (size) => r13(R13_NAME, R13_WHERE, runs(size)),
   };
   for (const [label, make] of Object.entries(shapes)) assertLinear(`Tests that change: ${label}`, (size) => { const spec = make(size); return () => missingTestImpact(spec); });
 });
