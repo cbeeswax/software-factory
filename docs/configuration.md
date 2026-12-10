@@ -40,6 +40,7 @@ Everything is in `factory/factory.config.json`.
 | `tracker.trusted` | owner, members, collaborators | Whose ticket comments the factory acts on. |
 | `memory.sampleCleanJobs` | `0.1` | Share of cleanly merged jobs that still get a retro. |
 | `memory.retroBatch` | `10` | Finished jobs waiting to be learned before the factory offers one retro over all of them; `/factory learn` offers it sooner. One retro covers at most the larger of this and 15 jobs, oldest first; the rest wait for the next. A value that is not a whole number of 1 or more reads as 10. |
+| `memory.retireAfterJobs` | `30` | Counted jobs after which `job.mjs learned` archives a lesson no job sighted: it stays in `factory/memory/lessons.json`, is listed under "Archived" in `factory/LESSONS.md`, and is left out of the briefs of jobs planned from then on. A counted job is a finished job in this checkout's `factory/jobs/`, merged or learned and not waiting to be learned, that the lesson applies to by type and surfaces. Lessons waiting for a check and lessons whose check landed are never archived. A value that is not a whole number of 1 or more reads as 30. |
 | `approval.auditRate` | `0.2` | Share of auto-mergeable jobs sent to a human anyway. |
 | `approval.escalateRisk` | `["high"]` | Risk levels that always need a human. |
 | `approval.escalatePaths` | see file | Paths that always need a human. |
