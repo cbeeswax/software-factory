@@ -648,7 +648,7 @@
   },
   {
     "id": "L43",
-    "text": "In build-N.md, every Evidence cell cites a tracked file path the diff or repo holds (src/x.ts), never a folder, temp path, <worktree> placeholder or URL; else write 'Verified by hand: <how>'. Include the 'Probes beyond the spec' table. Before reporting, run checkBuildNote from factory/lib/core.mjs on your note, as the gate does (jobs 101, 148).",
+    "text": "In build-N.md, cite each criterion's evidence as a committed file path (src/x.ts), never a folder, temp path, <worktree> placeholder or URL, or write 'Verified by hand: <how>'; include the 'Probes beyond the spec' table. After committing, run node factory/bin/job.mjs note-check <job> and fix what it lists (jobs 101, 148, 192).",
     "agents": [
       "builder"
     ],
@@ -661,7 +661,17 @@
     ],
     "seen": 3,
     "createdAt": "2026-12-07T06:05:49.858Z",
-    "updatedAt": "2026-12-07T20:23:10.418Z"
+    "updatedAt": "2026-12-10T21:39:18.071Z",
+    "promotion": {
+      "state": "landed",
+      "kind": "slop-rule",
+      "draft": null,
+      "issue": null,
+      "filedAt": null,
+      "check": "node factory/bin/job.mjs note-check <job> (factory/bin/job.mjs), run by the builder before hand-back (.claude/agents/factory-builder.md)",
+      "landedAt": "2026-12-10T21:39:19.089Z",
+      "since": "2026-12-10T21:39:18.071Z"
+    }
   },
   {
     "id": "L44",
