@@ -100,30 +100,6 @@ Add a reader in `factory/lib/core.mjs`, called by `spec-done` beside `missingIoT
 Filed automatically by the software factory from its lessons.
 Factory-Source: lesson:L41:20261207032107842
 
-### Turn lesson L43 into a check (slop-rule): In build-N.md, every Evidence cell cites a tracked file path...
-
-Ticket: not filed yet
-
-A lesson in the factory's memory has gone wrong 3 times, at or over `memory.promoteAfter` (3). Advice is not working: it needs a check.
-
-**The lesson** (L43, for builder)
-
-```
-In build-N.md, every Evidence cell cites a tracked file path the diff or repo holds (src/x.ts), never a folder, temp path, <worktree> placeholder or URL; else write 'Verified by hand: <how>'. Include the 'Probes beyond the spec' table. Before reporting, run checkBuildNote from factory/lib/core.mjs on your note, as the gate does (jobs 101, 148).
-```
-
-**Seen in jobs:** `101-package-the-factory-as-a-claude-code-plu`, `148-e8-1-measure-spend-properly-token-kinds`, `192-hold-back-a-pending-job-whose-files-over`
-
-**Drafted check (slop-rule)**
-
-Add a `slop.rules` entry to `factory/factory.config.json` (`name`, `pattern`, optional `paths`, `message`, `severity`) whose pattern, within the subset `docs/configuration.md` lists under "Project slop rules", matches the added lines this lesson warns about. Use `flag` when it can also match correct code.
-
-**Done when** the check is on the default branch and someone has run `node factory/bin/job.mjs lesson landed L43 --check "<what and where>"`. Until then, every job whose brief carries this lesson answers it in the `## Lessons waiting for a check` table of its spec check. Closing this ticket without a check leaves the lesson waiting.
-
----
-Filed automatically by the software factory from its lessons.
-Factory-Source: lesson:L43:20261207060549858
-
 ### Turn lesson L51 into a check (spec-done): When a spec changes what a job.mjs command refuses or writes...
 
 Ticket: not filed yet
@@ -175,6 +151,7 @@ Factory-Source: lesson:L78:20261208044806101
 ## Checks that landed
 
 - [L26] hostText in factory/bin/job.mjs and the body-sink scan in test/core.test.mjs (landed 2026-12-10)
+- [L43] node factory/bin/job.mjs note-check <job> (factory/bin/job.mjs), run by the builder before hand-back (.claude/agents/factory-builder.md) (landed 2026-12-10)
 
 ## All lessons
 
@@ -324,7 +301,7 @@ Factory-Source: lesson:L78:20261208044806101
 
 **Builder**
 - Every regex scanDiff in factory/lib/core.mjs runs reads untrusted diff text: keep quantifiers that can match the same character apart (fold \s*(?:...)?\s* into the group; no (a+)+). The test 'every scan regex runs in linear time' in test/core.test.mjs times all of SCAN_PATTERNS; table rows join it by construction, a new standalone regex constant must be added to SCAN_PATTERNS. (this has gone wrong 3 times) [L30]
-- In build-N.md, every Evidence cell cites a tracked file path the diff or repo holds (src/x.ts), never a folder, temp path, <worktree> placeholder or URL; else write 'Verified by hand: <how>'. Include the 'Probes beyond the spec' table. Before reporting, run checkBuildNote from factory/lib/core.mjs on your note, as the gate does (jobs 101, 148). (this has gone wrong 3 times) [L43]
+- In build-N.md, cite each criterion's evidence as a committed file path (src/x.ts), never a folder, temp path, <worktree> placeholder or URL, or write 'Verified by hand: <how>'; include the 'Probes beyond the spec' table. After committing, run node factory/bin/job.mjs note-check <job> and fix what it lists (jobs 101, 148, 192). (this has gone wrong 3 times) [L43]
 - A core.mjs function the spec says never throws must not destructure its argument in the signature: f(x, { bench } = {}) throws a TypeError on null, since defaults apply only to undefined. Take the argument whole and read fields only when isPlain(arg) in factory/lib/core.mjs; give null and [null] calls in a criterion (job 193). (this has gone wrong 3 times) [L78]
 - When code builds an object keyed by free-text input (CLI flags such as --stage, --model, labels, titles), create each entry only when !Object.hasOwn(obj, key); a key like 'constructor' or 'toString' otherwise hits the inherited member and is lost. Write this into the spec's plan, not just the code. (this has gone wrong 2 times) [L7]
 - A change that moves a number in bench/SCORECARD.md must also update README.md's headline line ('Planted problems detected: N of M; false positives: ...') to match it exactly; staleProblems in bench/bench.mjs fails test/bench.test.mjs otherwise. Put that README line in the spec's plan and line budget. (this has gone wrong 2 times) [L9]

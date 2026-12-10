@@ -1136,6 +1136,28 @@ function citedBlobs(sha, paths, cwd) {
   return out;
 }
 
+/** The branch's diff against job.baseRef at HEAD, its --name-status diff and its tracked files, read in the worktree with the gate's pinned flags. Writes nothing. */
+function branchView(job) {
+  const wt = job.worktree;
+  const pinned = ['--no-color', '--no-ext-diff', '-M'];
+  // Trimmed by gitTry: read for findings and anchor names only, never for line positions (L11).
+  const diff = gitTry(['diff', ...pinned, '--src-prefix=a/', '--dst-prefix=b/', '--diff-algorithm=myers', `${job.baseRef}...HEAD`], wt).out;
+  const nameStatus = gitTry(['diff', ...pinned, '--name-status', `${job.baseRef}...HEAD`], wt).out;
+  const tracked = git(['ls-files', '-z'], wt).split('\0').filter(Boolean);
+  return { diff, nameStatus, tracked };
+}
+
+/** checkBuildNote over spec.md and build-<job.round>.md in the job folder, with view's diff and tracked files. Writes nothing. */
+function noteEvidence(job, { diff, tracked }) {
+  const dir = jobDir(job.id);
+  const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8') : null);
+  const note = `build-${job.round}.md`;
+  const spec = read('spec.md');
+  const noteText = read(note);
+  const evidence = checkBuildNote({ spec, note: noteText, files: tracked, round: job.round, diff }, cfg);
+  return { note, noteText, specProblem: checkSpecCriteria(spec), evidence };
+}
+
 /**
  * The whole gate on the worktree's HEAD, written to `file`. No transition and no accounting: the caller decides.
  * `base` names the sha a base check merged in; without it, the gate records where `job.baseRef` is after the fetch.
@@ -1161,11 +1183,7 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
   // Read before the checks run: the file names the commit they ran on, even if a check commits.
   const gated = git(['rev-parse', 'HEAD'], wt);
 
-  const pinned = ['--no-color', '--no-ext-diff', '-M'];
-  // Trimmed by gitTry: read for findings and anchor names only, never for line positions (L11).
-  const diff = gitTry(['diff', ...pinned, '--src-prefix=a/', '--dst-prefix=b/', '--diff-algorithm=myers', `${job.baseRef}...HEAD`], wt).out;
-  const nameStatus = gitTry(['diff', ...pinned, '--name-status', `${job.baseRef}...HEAD`], wt).out;
-  const tracked = git(['ls-files', '-z'], wt).split('\0').filter(Boolean);
+  const { diff, nameStatus, tracked } = branchView(job);
   const deps = { tracked, manifests: manifestTexts(wt, nameStatus) };
   const scan = scanDiff(diff, nameStatus, cfg, deps);
   if (scan.blocking) problems.push('The slop and secrets scan found blocking problems (listed below). Fix the cause; do not suppress checks, skip tests, or commit credentials.');
@@ -1186,11 +1204,7 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
     sections.push(`## Pull request description\n\nRequired headings, in this order: ${PR_SECTIONS.join(', ')}.\n\n${prProblems.map((p) => `- ${p}`).join('\n')}`);
   }
 
-  const note = `build-${job.round}.md`;
-  const spec = read('spec.md', null);
-  const specProblem = checkSpecCriteria(spec);
-  const noteText = read(note, null);
-  const evidence = checkBuildNote({ spec, note: noteText, files: tracked, round: job.round, diff }, cfg);
+  const { note, noteText, specProblem, evidence } = noteEvidence(job, { diff, tracked });
   sections.push(renderEvidence(evidence, job.round));
   if (specProblem) problems.push(specProblem.message);
   else if (evidence.problems.length) problems.push(`The build note (${note} in ${dir}) does not prove every acceptance criterion. Fix what is listed under "Acceptance criteria evidence".`);
@@ -2437,6 +2451,23 @@ commands['pr-preview'] = ({ _ }) => {
   say(hostText(job, prBody(job)));
 };
 
+// The gate's build-note check on the worktree's committed HEAD, through the gate's own helpers, for the builder to run
+// before it hands back (L43). It reads only: no fetch, no base merge, no file or job state written.
+commands['note-check'] = ({ _ }) => {
+  const job = loadJob(_[0]);
+  const wt = job.worktree;
+  if (!wt || !existsSync(wt)) fail(`Job ${job.id} has no worktree, so there is no build to check.`);
+  const dirty = git(['status', '--porcelain'], wt) !== '';
+  const head = git(['rev-parse', 'HEAD'], wt);
+  const { note, evidence } = noteEvidence(job, branchView(job));
+  say(`note-check ${job.id}: ${note} against ${job.baseRef}...HEAD (${head.slice(0, 7)})`);
+  if (dirty) say('Uncommitted changes in the worktree. Commit everything, then run note-check again: the gate reads HEAD and fails a dirty worktree.');
+  say(renderEvidence(evidence, job.round));
+  const n = evidence.problems.length + (dirty ? 1 : 0);
+  if (n) fail(`${note} has ${n} problem(s), listed above. Fix them, commit, and run note-check again.`);
+  say(`No problems: ${note} passes the gate's build-note check.`);
+};
+
 commands.brief = ({ _, flags }) => {
   const role = flags.role ?? null;
   if (role !== null && !BRIEF_ROLES.includes(role)) fail(`--role must be one of: ${BRIEF_ROLES.join(', ')}. Omit --role for the full brief.`);
@@ -2703,6 +2734,7 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   learn                                   Offer the retro now over the oldest jobs waiting to be learned, at most max(memory.retroBatch, 15)
   learned <job> [<job> ...] | --pending   The retro over finished jobs is done; files lesson tickets once
   pr-preview <job>                        Check pr.md and print the pull request description as it will be posted
+  note-check <job>                        Check build-<round>.md as the gate will, against the worktree's HEAD; exits 1 on any problem
   brief <job> [--role <role>]             Print the job's brief, or one stage's (intake, design, spec, grill, builder, reviewers)
   stats [--split <date>]                  Totals across jobs as JSON, with overspent jobs and their causes ranked under overspend (a cause's excess is its jobs' whole excess, so it does not add up across causes); --split adds input tokens and cache-read share for jobs finished before <date> (YYYY-MM-DD or a UTC time) and on or after it
   status <job>                            One job's state, time and spend, and whether it cost over 1.5x the median of merged jobs like it, with the causes

@@ -79,6 +79,7 @@ Reviewers will read this diff cold. Read it that way first, so they find nothing
 3. **Check the bar did not move.** No new suppression, skipped test, weakened assertion or lowered threshold anywhere in the diff (`constraint-driven-development`).
 4. **Run the gate's checks** and fix what fails: `node factory/bin/checks.mjs "<worktree>"`. Wait for the command to finish and read its result before you go on; never start it as a background task.
 5. Commit, then write your notes.
+6. Run `node factory/bin/job.mjs note-check <job id>` and fix every problem it lists (commit again if a fix touches the worktree), until it exits 0. It reads your committed HEAD, so run it after the commit.
 
 ## Output
 
