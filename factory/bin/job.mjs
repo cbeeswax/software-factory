@@ -2277,8 +2277,8 @@ function briefBytes(jobs) {
 const spendReport = (jobs) => explainSpend(jobs, cfg.pricing, { briefBytes: briefBytes(jobs) });
 
 const usd = (n) => `~$${n.toFixed(2)}`;
-const tokens = (n) => fmtTokens(Math.round(n));
-const share = (n) => (n === null ? 'none' : `${Math.round(n * 100)}%`);
+const fmtTokenCount = (n) => fmtTokens(Math.round(n));
+const fmtShare = (n) => (n === null ? 'none' : `${Math.round(n * 100)}%`);
 const NOT_JUDGED_TEXT = { 'no-usage': 'no usage recorded', legacy: 'usage holds legacy records', unpriced: 'usage not fully priced' };
 
 // What a spend group is, after "<N> merged <type> jobs".
@@ -2301,7 +2301,7 @@ function causeText(c) {
     case 'fresh-passes': return `fresh passes: ${c.fresh} against ${c.norm} (${usd(c.freshCost)}), ${c.continued} continued`;
     case 'sloppy-work': return `sloppy work: ${c.total} against ${c.norm}: ${c.byKind.map((row) => `${row.kind} (${row.stage}) x${row.count}`).join(', ')}`;
     case 'brief-size': return `brief: ${Math.round(c.bytes)} bytes against ${Math.round(c.norm)}`;
-    default: return `input: ${tokens(c.inputTokens)} tokens against ${tokens(c.norm)}, cache-read share ${share(c.cacheReadShare)} against ${share(c.normShare)}${c.maxContext === null ? '' : `, largest context ${tokens(c.maxContext)} tokens`}`;
+    default: return `input: ${fmtTokenCount(c.inputTokens)} tokens against ${fmtTokenCount(c.norm)}, cache-read share ${fmtShare(c.cacheReadShare)} against ${fmtShare(c.normShare)}${c.maxContext === null ? '' : `, largest context ${fmtTokenCount(c.maxContext)} tokens`}`;
   }
 }
 
