@@ -47,6 +47,7 @@ import {
   addedDependencies,
   afterGrill,
   afterReviews,
+  archiveLessons,
   autoAnswerCount,
   benchFailure,
   blankRoots,
@@ -109,6 +110,7 @@ import {
   hostWaitSlice,
   inputTokenStats,
   installCommand,
+  isArchived,
   isBlocking,
   isCodeDecision,
   isDependencyManifest,
@@ -206,6 +208,7 @@ import {
   summarizeUsage,
   surfacesFromPaths,
   touchedSections,
+  unarchiveLesson,
   unbackedRunClaims,
   usagePasses,
   usageRecords,
@@ -6154,6 +6157,8 @@ const REQUIRED_ANCHORS = [
   'lessonSet',
   'extendLessonSet',
   'readLessonSet',
+  'isArchived',
+  'archiveLessons',
 ];
 const REQUIRED_TRACE_ANCHORS = [
   'tryMerge',
@@ -7136,7 +7141,7 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
 test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', () => {
   const READERS = ['specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription', 'missingIoTrace', 'missingSelfCheck', 'sectionTable', 'missingTestImpact', 'missingNullSafety'];
   // Rule anchors added after the readers (#276) follow them.
-  const LATER = ['decideFastLane', 'fastLane', 'decideTrackerChildIntake', 'lessonSet', 'extendLessonSet', 'readLessonSet', 'planCallers', 'callerSourcePaths'];
+  const LATER = ['decideFastLane', 'fastLane', 'decideTrackerChildIntake', 'lessonSet', 'extendLessonSet', 'readLessonSet', 'planCallers', 'callerSourcePaths', 'isArchived', 'archiveLessons'];
   const anchors = DEFAULT_CONFIG.probes.anchors;
   const OLD = anchors.filter((a) => !READERS.includes(a) && !LATER.includes(a));
   assert.deepEqual(anchors, [...OLD, ...READERS, ...LATER]);
@@ -11298,7 +11303,7 @@ test('retroReason: names the mistakes and the sloppy work by kind, stage and cou
   const batchOf = (ids, pending, size, cap, due) => ({ ids, pending, size, cap, due });
 
   test('retroBatch: memory.retroBatch defaults to 10 in core and in the shipped config (#268 AC1)', () => {
-    assert.deepEqual(DEFAULT_CONFIG.memory, { maxLessonsInBrief: 12, promoteAfter: 3, sampleCleanJobs: 0.1, retroBatch: 10 });
+    assert.deepEqual(DEFAULT_CONFIG.memory, { maxLessonsInBrief: 12, promoteAfter: 3, sampleCleanJobs: 0.1, retroBatch: 10, retireAfterJobs: 30 });
     const shipped = readFileSync(new URL('../factory/factory.config.json', import.meta.url), 'utf8');
     assert.deepEqual(Object.keys(JSON.parse(shipped).memory).slice(-2), ['sampleCleanJobs', 'retroBatch']);
     assert.equal(JSON.parse(shipped).memory.retroBatch, 10);
@@ -14239,6 +14244,35 @@ test('readLessonSet: boundary probes (#280)', () => {
     assert.deepEqual(readLessonSet(text, recorded), want, name);
   }
 });
+test('archive: lesson sets leave archived lessons out and hold none of the new fields (#237 AC11)', () => {
+  const memory = [RL({ archivedAt: RT0 }), RL({ id: 'L2', text: 'The second lesson, long enough to be kept.', seenAt: RT0, restoredAt: RT0, archivedAt: 'x' })];
+  const set = lessonSet(memory, { type: 'feature', surfaces: ['logic'] });
+  const { archivedAt, jobs, ...l2 } = memory[1];
+  delete l2.seenAt;
+  delete l2.restoredAt;
+  assert.equal(set.text, setText([l2]));
+  assert.equal(set.count, 1);
+  const record = { ...RL({ id: 'L3', text: 'A third lesson already in the set.' }) };
+  delete record.jobs;
+  const grown = extendLessonSet([record], [{ ...record, jobs: [], archivedAt: RT0 }, ...memory], FACTS);
+  assert.deepEqual(JSON.parse(grown.text).lessons, [record, l2]);
+  assert.deepEqual(grown.added, ['L2']);
+  assert.deepEqual(readLessonSet(SET1, REC1).lessons, JSON.parse(SET1).lessons);
+});
+
+test('archive: a brief from the live memory leaves archived lessons out (#237 AC12)', () => {
+  const second = RL({ id: 'L2', text: 'The second lesson, long enough to be kept.' });
+  const briefs = renderBriefs(BJ, [RL({ archivedAt: RT0 }), second]);
+  for (const [name, text] of Object.entries(briefs)) {
+    assert.ok(!text.includes('[L1]'), name);
+    if (/brief(-spec)?\.md$/.test(name)) assert.ok(text.includes('[L2]'), name);
+  }
+  const waiting = renderBrief(BJ, [RL({ archivedAt: RT0, seen: 3 })]);
+  assert.ok(waiting.includes('## Lessons waiting for a check'));
+  assert.ok(waiting.includes(RL().text));
+  const frozen = JSON.parse(lessonSet([RL({ archivedAt: RT0 }), second], FACTS).text).lessons;
+  assert.deepEqual(renderBriefs(BJ, frozen), renderBriefs(BJ, [second]));
+});
 }
 
 // ---------------------------------------------------------------- overspending: why a job cost more than it should (#150)
@@ -14677,4 +14711,261 @@ test('computeStats ends with gapsPerSpecRound and keeps every earlier key in ord
   assert.deepEqual(Object.keys(computeStats([])), ['jobs', 'byStage', 'merged', 'rejected', 'autoMerged', 'humanMerged', 'reworkRounds', 'gateFailures', 'reviewerFails',
     'blockedReasons', 'specEscalationsAvoided', 'avgStageMs', 'usage', 'costPerChangedLine', 'pricing', 'pricingErrors', 'passCost', 'sloppyWork', 'sloppyWorkByMonth', 'gapsPerSpecRound']);
   assert.deepEqual(computeStats([]).gapsPerSpecRound, { jobs: 0, rounds: 0, byRound: [] });
+});
+
+// ---------------------------------------------------------------- archived lessons (#237)
+
+const RT0 = '2026-01-01T00:00:00.000Z';
+const RNOW = '2026-06-01T00:00:00.000Z';
+const rday = (i) => new Date(Date.UTC(2026, 1, i)).toISOString(); // rday(1) is 2026-02-01T00:00:00.000Z
+const RLANDED = { state: 'landed', kind: 'spec-done', draft: null, issue: null, filedAt: null, check: 'a spec-done reader in factory/lib/core.mjs', landedAt: RT0, since: RT0 };
+const RL = (extra = {}) => ({ id: 'L1', text: 'Retire me: a lesson about a step the spec writer gets wrong.', agents: ['spec'], types: [], surfaces: [], jobs: [], seen: 1, createdAt: RT0, updatedAt: RT0, ...extra });
+const RJ = (i, extra = {}) => ({ id: `j${i}`, type: 'feature', surfaces: ['logic'], stage: 'merged', learn: 'none', history: [{ stage: 'merged', at: rday(i) }], ...extra });
+const rjobs = (count, from = 1) => Array.from({ length: count }, (_, i) => RJ(from + i));
+const RA = (after) => mergeConfig(DEFAULT_CONFIG, { memory: { retireAfterJobs: after } });
+const retire = (lessons, list, c = RA(3), now = RNOW) => archiveLessons(lessons, list, c, now).archived;
+const throwing = (object, key) => Object.defineProperty(object, key, { get() { throw new Error('x'); } });
+const L1For = (n) => [{ id: 'L1', unseenFor: n }];
+
+test('archive: every boundary probe row holds (#237 Boundary probes)', () => {
+  const C5 = mergeConfig(DEFAULT_CONFIG, { memory: { retireAfterJobs: 3, promoteAfter: 5 } });
+  const P1 = mergeConfig(DEFAULT_CONFIG, { memory: { retireAfterJobs: 3, promoteAfter: 1 } });
+  const badCfg = () => throwing({}, 'memory');
+  const rows = [
+    ['S1 missing []', () => retire([], rjobs(3)), []],
+    ['S1 missing null', () => retire(null, rjobs(3)), []],
+    ['S1 missing no clock', () => retire([RL({ updatedAt: undefined, createdAt: undefined })], rjobs(3)), []],
+    ['S1 twice', () => retire([RL(), RL({ text: 'A second entry with the same id as the first.' })], rjobs(3)), L1For(3)],
+    ['S1 stray entries', () => retire([null, 'L1', [RL()], RL({ id: 7 }), RL({ id: '' })], rjobs(3)), []],
+    ['S1 already archived', () => retire([RL({ archivedAt: RT0 })], rjobs(3)), []],
+    ['S1 unreadable archivedAt', () => retire([RL({ archivedAt: 'yesterday' })], rjobs(3)), L1For(3)],
+    ['S1 landed', () => retire([RL({ promotion: RLANDED })], rjobs(3)), []],
+    ['S1 types bug', () => retire([RL({ types: ['bug'] })], rjobs(3)), []],
+    ['S1 surfaces ui', () => retire([RL({ surfaces: ['ui'] })], rjobs(3)), []],
+    ['S1 2 jobs apply', () => retire([RL({ surfaces: ['logic'] })], [RJ(1), RJ(2), RJ(3, { surfaces: ['docs'] })]), []],
+    ['S1 damaged tags', () => retire([RL({ surfaces: 'ui' })], rjobs(3)), L1For(3)],
+    ['S1 seenAt throws', () => retire([throwing(RL(), 'seenAt')], rjobs(3)), []],
+    ['S1 archivedAt throws', () => retire([throwing(RL(), 'archivedAt')], rjobs(3)), []],
+    ['S1 stale marker on a waiting lesson', () => retire([RL({ archivedAt: RT0, seen: 3 })], rjobs(3)), []],
+    ['id prototype names', () => retire([RL({ id: 'constructor' }), RL({ id: '__proto__', text: 'Another lesson text, long enough here.' })], rjobs(3)), [{ id: 'constructor', unseenFor: 3 }, { id: '__proto__', unseenFor: 3 }]],
+    ['id memory order', () => retire([RL({ id: 'L2', seen: 3 }), RL({ id: 'L9', text: 'Lesson nine text, long enough.' }), RL({ id: 'L3', text: 'Lesson three text, long enough.' })], rjobs(3)), [{ id: 'L9', unseenFor: 3 }, { id: 'L3', unseenFor: 3 }]],
+    ['seen=0', () => retire([RL({ seen: 0 })], rjobs(3)), L1For(3)],
+    ['seen=max', () => retire([RL({ seen: 2 })], rjobs(3)), L1For(3)],
+    ['seen=max+1', () => retire([RL({ seen: 3 })], rjobs(3)), []],
+    ['seen caller cfg', () => retire([RL({ seen: 4 })], rjobs(3), C5), L1For(3)],
+    ['seen promoteAfter 1', () => retire([RL()], rjobs(3), P1), []],
+    ['seen not a number', () => retire([RL({ seen: '9' })], rjobs(3)), L1For(3)],
+    ['clock seenAt wins', () => retire([RL({ seenAt: RT0, updatedAt: rday(3) })], rjobs(3)), L1For(3)],
+    ['clock seenAt later', () => retire([RL({ seenAt: rday(1) })], rjobs(3)), []],
+    ['clock seenAt soon', () => retire([RL({ seenAt: 'soon' })], rjobs(3)), L1For(3)],
+    ['clock createdAt', () => retire([RL({ seenAt: null, updatedAt: 'x' })], rjobs(3)), L1For(3)],
+    ['clock seenAt undefined', () => retire([RL({ seenAt: undefined })], rjobs(3)), L1For(3)],
+    ['clock restoredAt later', () => retire([RL({ restoredAt: rday(1) })], rjobs(3)), []],
+    ['clock seenAt later than restoredAt', () => retire([RL({ seenAt: rday(1), restoredAt: RT0 })], rjobs(3)), []],
+    ['clock restoredAt unreadable', () => retire([RL({ restoredAt: 'x' })], rjobs(3)), L1For(3)],
+    ['clock restoredAt alone', () => retire([RL({ updatedAt: 'x', createdAt: 7, restoredAt: RT0 })], rjobs(3)), L1For(3)],
+    ['start date only', () => retire([RL({ seenAt: '2026-01-01' })], rjobs(3)), L1For(3)],
+    ['start none', () => retire([RL({ updatedAt: 'x', createdAt: 'y' })], rjobs(3)), []],
+    ['start=0', () => retire([RL({ seenAt: new Date(0).toISOString() })], rjobs(3)), L1For(3)],
+    ['start=max', () => retire([RL({ seenAt: new Date(8.64e15).toISOString() })], rjobs(3)), []],
+    ['start=max+1', () => retire([RL({ seenAt: '+275760-09-13T00:00:00.001Z' })], rjobs(3)), L1For(3)],
+    ['counted=0', () => retire([RL()], []), []],
+    ['S2 missing', () => retire([RL()], null), []],
+    ['S2 twice', () => retire([RL()], [RJ(1), RJ(1), RJ(2)]), []],
+    ['S2 twice first judged', () => retire([RL()], [RJ(1, { history: [] }), RJ(1), RJ(2), RJ(3)]), []],
+    ['S2 history entry not plain', () => retire([RL()], [RJ(1, { history: [null, { stage: 'merged', at: rday(1) }] }), RJ(2), RJ(3)]), L1For(3)],
+    ['job type missing', () => retire([RL({ types: ['bug'] })], rjobs(3).map((j) => ({ ...j, type: undefined }))), L1For(3)],
+    ['S2 stray entries', () => retire([RL()], [null, 'j1', [RJ(1)], RJ(1, { id: '' }), RJ(2, { id: 7 }), RJ(3)], RA(1)), L1For(1)],
+    ['S2 history throws', () => retire([RL()], [throwing(RJ(1), 'history'), RJ(2), RJ(3), RJ(4)]), []],
+    ['S2 no finish', () => retire([RL()], [RJ(1, { history: [] }), RJ(2), RJ(3)]), []],
+    ['job prototype ids', () => retire([RL()], [RJ(1, { id: 'constructor' }), RJ(2, { id: '__proto__' }), RJ(3)]), L1For(3)],
+    ['counted=max', () => retire([RL()], rjobs(1000), RA(30)), L1For(1000)],
+    ['stage rejected never learned', () => retire([RL()], [RJ(1, { stage: 'rejected', history: [{ stage: 'rejected', at: rday(1) }] }), RJ(2), RJ(3)]), []],
+    ['stage rejected learned', () => retire([RL()], [RJ(1, { stage: 'rejected', learn: 'done', history: [{ stage: 'rejected', at: rday(1) }] }), RJ(2), RJ(3)]), L1For(3)],
+    ['stage build', () => retire([RL()], [RJ(1, { stage: 'build' }), RJ(2), RJ(3)]), []],
+    ['learn pending', () => retire([RL()], [RJ(1, { learn: 'pending' }), RJ(2), RJ(3)]), []],
+    ['learn undefined', () => retire([RL()], [RJ(1, { learn: undefined }), RJ(2), RJ(3)]), L1For(3)],
+    ['learn split done', () => retire([RL()], [RJ(1, { stage: 'split', learn: 'done', history: [{ stage: 'split', at: rday(1) }] }), RJ(2), RJ(3)]), L1For(3)],
+    ['end last terminal entry', () => retire([RL()], [RJ(1, { history: [{ stage: 'merged', at: rday(1) }, { stage: 'build', at: rday(5) }] }), RJ(2), RJ(3)]), L1For(3)],
+    ['end no terminal entry', () => retire([RL()], [RJ(1, { history: [{ stage: 'build', at: rday(1) }] }), RJ(2), RJ(3)]), []],
+    ['finished unparseable', () => retire([RL()], [RJ(1, { history: [{ stage: 'merged', at: 'later' }] }), RJ(2), RJ(3)]), []],
+    ['finished date only', () => retire([RL()], [RJ(1, { history: [{ stage: 'merged', at: '2026-02-01' }] }), RJ(2), RJ(3)]), L1For(3)],
+    ['finished=0', () => retire([RL()], [RJ(1, { history: [{ stage: 'merged', at: new Date(0).toISOString() }] }), RJ(2), RJ(3)]), []],
+    ['finished=max', () => retire([RL()], [RJ(1, { history: [{ stage: 'merged', at: new Date(8.64e15).toISOString() }] }), RJ(2), RJ(3)]), L1For(3)],
+    ['finished=max+1', () => retire([RL()], [RJ(1, { history: [{ stage: 'merged', at: '+275760-09-13T00:00:00.001Z' }] }), RJ(2), RJ(3)]), []],
+    ['S3 missing 30', () => retire([RL()], rjobs(30), DEFAULT_CONFIG), L1For(30)],
+    ['S3 missing 29', () => retire([RL()], rjobs(29), DEFAULT_CONFIG), []],
+    ['S3 twice', () => retire([RL()], rjobs(2), JSON.parse('{"memory":{"retireAfterJobs":1,"retireAfterJobs":3}}')), []],
+    ['S3 case', () => retire([RL()], rjobs(3), { memory: { retireafterjobs: 1 } }), []],
+    ['S3 top level', () => retire([RL()], rjobs(3), { retireAfterJobs: 1 }), []],
+    ['S3 null cfg', () => retire([RL()], rjobs(30), null), L1For(30)],
+    ['S3 cfg throws: archived', () => archiveLessons([RL({ seen: '9' })], rjobs(30), badCfg(), RNOW).archived, []],
+    ['S3 cfg throws: after', () => archiveLessons([RL({ seen: '9' })], rjobs(30), badCfg(), RNOW).after, 30],
+    ['S3 empty cfg', () => retire([RL({ seen: '9' })], rjobs(30), {}), L1For(30)],
+    ['after=0', () => retire([RL()], rjobs(3), RA(0)), []],
+    ['after 0 reads as 30', () => retire([RL()], rjobs(30), RA(0)), L1For(30)],
+    ['after string', () => retire([RL()], rjobs(3), RA('3')), []],
+    ['after fraction', () => retire([RL()], rjobs(3), RA(2.5)), []],
+    ['after negative', () => retire([RL()], rjobs(3), RA(-1)), []],
+    ['after boolean', () => retire([RL()], rjobs(3), RA(true)), []],
+    ['after 1', () => retire([RL()], rjobs(1), RA(1)), L1For(1)],
+    ['after=max', () => retire([RL()], rjobs(1000), RA(Number.MAX_SAFE_INTEGER)), []],
+    ['after=max+1', () => retire([RL()], rjobs(30), RA(2 ** 53)), L1For(30)],
+    ['S4 missing', () => archiveLessons([RL()], rjobs(3), RA(3)).archived, L1For(3)],
+    ['S4 twice', () => archiveLessons([RL()], rjobs(3), RA(3), RNOW, 'not a time').archived, L1For(3)],
+    ['S4 stray', () => retire([RL()], rjobs(3), RA(3), 'not a time'), []],
+    ['S4 number', () => retire([RL()], rjobs(3), RA(3), Date.parse(RNOW)), []],
+    ['now date only', () => retire([RL()], rjobs(3), RA(3), '2026-06-01'), L1For(3)],
+    ['now empty', () => retire([RL()], rjobs(3), RA(3), ''), []],
+    ['R1 edge', () => retire([RL()], rjobs(3), RA(3)), L1For(3)],
+    ['R1 past', () => retire([RL()], rjobs(2), RA(3)), []],
+    ['R2 edge', () => retire([RL({ seenAt: '2026-01-31T23:59:59.999Z' })], [RJ(1)], RA(1)), L1For(1)],
+    ['R2 past', () => retire([RL({ seenAt: rday(1) })], [RJ(1)], RA(1)), []],
+  ];
+  for (const [name, run, expected] of rows) assert.deepEqual(run(), expected, name);
+});
+
+test('archive: memory.retireAfterJobs defaults to 30 and the shipped config leaves it unset (#237 AC1)', () => {
+  assert.equal(DEFAULT_CONFIG.memory.retireAfterJobs, 30);
+  const shipped = JSON.parse(readFileSync(new URL('../factory/factory.config.json', import.meta.url), 'utf8'));
+  assert.equal(Object.hasOwn(shipped.memory, 'retireAfterJobs'), false);
+  for (const n of [0, -1, 2.5, '3', true, null, 2 ** 53]) assert.equal(archiveLessons([], [], RA(n), RNOW).after, 30, String(n));
+  assert.equal(archiveLessons([], [], null, RNOW).after, 30);
+  assert.equal(archiveLessons([], [], RA(7), RNOW).after, 7);
+});
+
+test('archive: the clock starts at the last sighting or the hand restore, whichever is later (#237 AC3)', () => {
+  // The fixture where the two methods disagree: updatedAt would count no job, seenAt counts all three.
+  assert.deepEqual(retire([RL({ seenAt: RT0, updatedAt: rday(3) })], rjobs(3)), L1For(3));
+  assert.deepEqual(retire([RL({ updatedAt: rday(3) })], rjobs(3)), []);
+  assert.deepEqual(retire([RL({ seenAt: null, updatedAt: 'x', createdAt: rday(1) })], rjobs(3)), []);
+  assert.deepEqual(retire([RL({ updatedAt: 'x', createdAt: 7, restoredAt: rday(2) })], rjobs(3)), []);
+  assert.deepEqual(retire([RL({ updatedAt: 'x', createdAt: 'y' })], rjobs(30), RA(1)), []);
+});
+
+test('archive: what is archived, what is kept, and the result shape (#237 AC4)', () => {
+  const given = [RL(), RL({ id: 'L2', seen: 3 }), RL({ id: 'L3', text: 'A third lesson text, long enough to be one.' })];
+  const r = archiveLessons(given, rjobs(4), RA(3), RNOW);
+  assert.deepEqual(r.archived, [{ id: 'L1', unseenFor: 4 }, { id: 'L3', unseenFor: 4 }]);
+  assert.equal(r.after, 3);
+  assert.equal(r.lessons[1], given[1]);
+  assert.notEqual(r.lessons, given);
+  assert.deepEqual(r.lessons, [{ ...given[0], archivedAt: RNOW }, given[1], { ...given[2], archivedAt: RNOW }]);
+  assert.deepEqual(given[0], RL(), 'the input is not mutated');
+  const landed = RL({ promotion: RLANDED, archivedAt: 'x' });
+  assert.equal(archiveLessons([landed], rjobs(3), RA(3), RNOW).lessons[0], landed);
+});
+
+test('archive: unreadable input archives nothing and returns what was given (#237 AC5)', () => {
+  assert.deepEqual(archiveLessons(null, null, RA(3), RNOW), { lessons: null, archived: [], after: 3 });
+  assert.deepEqual(archiveLessons([null], [null], RA(3), RNOW), { lessons: [null], archived: [], after: 3 });
+  assert.equal(archiveLessons('x', rjobs(3), RA(3), RNOW).lessons, 'x');
+  const lessons = [RL({ seen: '9' })];
+  const bad = throwing({}, 'memory');
+  const r = archiveLessons(lessons, rjobs(30), bad, RNOW);
+  assert.deepEqual([r.archived, r.after], [[], 30]);
+  assert.equal(r.lessons, lessons);
+  assert.deepEqual(archiveLessons(lessons, rjobs(30), {}, RNOW).archived, L1For(30));
+  const marked = [throwing(RL(), 'archivedAt')];
+  const m = archiveLessons(marked, rjobs(3), RA(3), RNOW);
+  assert.deepEqual(m.archived, []);
+  assert.equal(m.lessons, marked);
+  assert.equal(isArchived(marked[0]), false);
+  const jobs = [throwing(RJ(1), 'history'), RJ(2), RJ(3), RJ(4)];
+  assert.equal(archiveLessons(lessons, jobs, RA(3), RNOW).lessons, lessons);
+});
+
+test('archive: isArchived reads a parseable archivedAt on a lesson with no promotion (#237 AC6)', () => {
+  assert.equal(isArchived(null), false);
+  assert.equal(isArchived([null]), false);
+  assert.equal(isArchived(RL()), false);
+  assert.equal(isArchived(RL({ archivedAt: RT0 })), true);
+  assert.equal(isArchived(RL({ archivedAt: RT0 }), null), true);
+  for (const archivedAt of ['yesterday', '', 7, null]) assert.equal(isArchived(RL({ archivedAt })), false, String(archivedAt));
+  assert.equal(isArchived(RL({ archivedAt: RT0, seen: 3 })), false);
+  assert.equal(isArchived(RL({ archivedAt: RT0, seen: 3 }), mergeConfig(DEFAULT_CONFIG, { memory: { promoteAfter: 5 } })), true);
+  assert.equal(isArchived(RL({ archivedAt: RT0, promotion: RLANDED })), false);
+  assert.equal(isArchived(throwing(RL(), 'archivedAt')), false);
+});
+
+test('archive: an archive reads back as archived and a hand unarchive restarts the clock (#237 AC7, lesson L96)', () => {
+  const C5 = mergeConfig(DEFAULT_CONFIG, { memory: { retireAfterJobs: 3, promoteAfter: 5 } });
+  const memory = [RL({ seen: 4 }), RL({ id: 'L2', text: 'A lesson stored without an updatedAt field at all.', updatedAt: undefined })];
+  const r = archiveLessons(memory, rjobs(3), C5, RNOW);
+  assert.deepEqual(r.archived.map((a) => a.id), ['L1', 'L2']);
+  for (const a of r.archived) assert.equal(isArchived(r.lessons.find((l) => l.id === a.id), C5), true, a.id);
+  assert.equal(isArchived(r.lessons[0]), false);
+  const back = unarchiveLesson(r.lessons, 'L1', '2026-07-01T00:00:00.000Z', C5);
+  assert.deepEqual(back.lesson, { ...RL({ seen: 4 }), restoredAt: '2026-07-01T00:00:00.000Z' });
+  assert.equal(Object.hasOwn(back.lesson, 'archivedAt'), false);
+  assert.equal(isArchived(back.lesson, C5), false);
+  assert.deepEqual(archiveLessons(back.lessons, rjobs(3), C5, '2026-07-02T00:00:00.000Z').archived, []);
+});
+
+test('archive: a sighting sets seenAt and brings an archived lesson back (#237 AC8)', () => {
+  const seen = markSeen([RL({ archivedAt: RT0 })], 'L1', 'j9', RNOW);
+  assert.deepEqual(seen, { lessons: [{ ...RL(), seen: 2, jobs: ['j9'], updatedAt: RNOW, seenAt: RNOW }], unarchived: true });
+  assert.equal(Object.hasOwn(seen.lessons[0], 'archivedAt'), false);
+  assert.equal(markSeen([RL()], 'L1', undefined, RNOW).unarchived, false);
+  const stray = markSeen([RL({ archivedAt: 'x' })], 'L1', undefined, RNOW);
+  assert.deepEqual([Object.hasOwn(stray.lessons[0], 'archivedAt'), stray.unarchived], [false, false]);
+  assert.equal(markSeen([RL({ archivedAt: RT0, seen: 3 })], 'L1', undefined, RNOW).unarchived, false);
+  assert.equal(markSeen([RL({ archivedAt: RT0, seen: 3 })], 'L1', undefined, RNOW, mergeConfig(DEFAULT_CONFIG, { memory: { promoteAfter: 5 } })).unarchived, true);
+  const added = addLesson([], { text: 'A brand new lesson about a thing that went wrong.' }, RNOW);
+  assert.deepEqual([added.lesson.seenAt, added.unarchived], [RNOW, false]);
+  const again = addLesson([RL({ archivedAt: RT0 })], { text: RL().text, job: 'j9' }, RNOW);
+  assert.deepEqual([again.duplicate, again.unarchived, again.lessons[0].seenAt, Object.hasOwn(again.lessons[0], 'archivedAt')], [true, true, RNOW, false]);
+  assert.equal(again.lesson.id, 'L1');
+  assert.deepEqual(archiveLessons(markSeen([RL()], 'L1', undefined, RNOW).lessons, rjobs(3), RA(3), RNOW).archived, []);
+});
+
+test('archive: edits and promotion changes are not sightings (#237 AC9)', () => {
+  const edited = editLesson([RL({ seenAt: RT0, archivedAt: RT0 })], 'L1', { text: 'A reworded lesson about a step the spec writer gets wrong.' }, RNOW).lesson;
+  assert.deepEqual([edited.seenAt, edited.archivedAt, edited.updatedAt], [RT0, RT0, RNOW]);
+  const promoted = changePromotion([RL({ seen: 3, seenAt: RT0, archivedAt: RT0 })], 'L1', { draft: { kind: 'gate-check' } }, DEFAULT_CONFIG, RNOW).lesson;
+  assert.deepEqual([promoted.seenAt, promoted.archivedAt], [RT0, RT0]);
+});
+
+test('archive: unarchiveLesson refuses an unknown or unarchived lesson (#237 AC10)', () => {
+  assert.throws(() => unarchiveLesson([RL({ archivedAt: RT0 })], 'L99', RNOW), { message: 'No lesson L99' });
+  assert.throws(() => unarchiveLesson(null, 'L1', RNOW), { message: 'No lesson L1' });
+  assert.throws(() => unarchiveLesson([RL()], 'L1', RNOW), { message: 'Lesson L1 is not archived.' });
+  assert.throws(() => unarchiveLesson([RL({ archivedAt: 'x' })], 'L1', RNOW), { message: 'Lesson L1 is not archived.' });
+  assert.throws(() => unarchiveLesson([throwing(RL(), 'archivedAt')], 'L1', RNOW), { message: 'Lesson L1 is not archived.' });
+  const other = RL({ id: 'L2', text: 'Another lesson text, long enough here.' });
+  const given = [other, RL({ archivedAt: RT0, seenAt: RT0, jobs: ['j1'], seen: 2 })];
+  const r = unarchiveLesson(given, 'L1', RNOW);
+  assert.deepEqual(r.lessons, [other, { ...RL({ seenAt: RT0, jobs: ['j1'], seen: 2 }), restoredAt: RNOW }]);
+  assert.equal(r.lessons[0], other);
+  assert.equal(r.lesson, r.lessons[1]);
+});
+
+test('archive: LESSONS.md lists archived lessons under their own heading, newest first (#237 AC13)', () => {
+  const memory = [
+    RL({ archivedAt: '2026-03-02T10:00:00.000Z' }),
+    RL({ id: 'L2', text: 'Second lesson text, long enough.', seen: 2, archivedAt: '2026-03-05T00:00:00.000Z' }),
+    RL({ id: 'L3', text: 'Third lesson text, long enough.' }),
+  ];
+  const md = renderLessons(memory);
+  const all = md.indexOf('## All lessons');
+  const archived = md.indexOf('## Archived');
+  assert.ok(all > 0 && archived > all, md);
+  assert.ok(md.slice(all, archived).includes('[L3]'));
+  assert.ok(!md.slice(all, archived).includes('[L1]') && !md.slice(all, archived).includes('[L2]'));
+  assert.ok(md.endsWith([
+    '## Archived',
+    '',
+    'These lessons are left out of the briefs of jobs planned from now on: no job sighted them in `memory.retireAfterJobs` counted jobs they apply to. A sighting or `node factory/bin/job.mjs lesson unarchive <id>` brings one back.',
+    '',
+    '- [L2] Second lesson text, long enough. (archived 2026-03-05; seen 2 times)',
+    '- [L1] Retire me: a lesson about a step the spec writer gets wrong. (archived 2026-03-02; seen 1 time)',
+    '',
+  ].join('\n')), md);
+  const same = renderLessons([RL({ archivedAt: RT0 }), RL({ id: 'L2', text: 'Second lesson text, long enough.', archivedAt: RT0 })]);
+  assert.ok(same.indexOf('- [L1]') < same.indexOf('- [L2]'), 'equal times keep memory order');
+  assert.ok(!same.includes('## All lessons'));
+  assert.ok(renderLessons([]).includes('Nothing recorded yet.'));
+  const live = [RL(), RL({ id: 'L2', text: 'Second lesson text, long enough.', seen: 2 })];
+  assert.equal(renderLessons(live), renderLessons(live.map((l) => ({ ...l, archivedAt: 'x' }))));
+  assert.ok(!renderLessons(live).includes('## Archived'));
 });
