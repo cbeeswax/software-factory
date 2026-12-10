@@ -1136,7 +1136,8 @@ function noteEvidence(job, { diff, tracked }) {
   const note = `build-${job.round}.md`;
   const spec = read('spec.md');
   const noteText = read(note);
-  return { note, noteText, specProblem: checkSpecCriteria(spec), evidence: checkBuildNote({ spec, note: noteText, files: tracked, round: job.round, diff }, cfg) };
+  const evidence = checkBuildNote({ spec, note: noteText, files: tracked, round: job.round, diff }, cfg);
+  return { note, noteText, specProblem: checkSpecCriteria(spec), evidence };
 }
 
 /**
