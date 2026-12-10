@@ -9986,7 +9986,7 @@ test('renderBrief: lessons waiting for a check get their own section in the full
   const other = roleLesson('L2', ['all']);
   const intro = (role) => `This copy is for the ${ROLE_LABEL[role]}: only that stage's skills and the lessons for it and for everyone. The full brief is \`brief.md\`.`;
   const held = 'Until it lands, the spec check answers each one in the "## Lessons waiting for a check" table of `grill-<n>.md`, and `job.mjs grill` refuses the file without a readable row for each. Spec writer: meet each one in the spec.';
-  const section = (sentence, ticket = 'ticket not filed yet') => `## Lessons waiting for a check\n\nThese mistakes have happened 3 or more times, and the check that would catch them has not landed yet. ${sentence}\n\n- [L7] Lesson L7 text. (gone wrong 3 times; drafted check: slop-rule; ${ticket})\n\n## Lessons from earlier jobs\n\n`;
+  const section = (sentence, ticket = 'ticket not filed yet') => `## Lessons waiting for a check\n\nThese mistakes have happened 3 or more times, and the check that would catch them has not landed yet. ${sentence}\n\n- [L7] Lesson L7 text. (gone wrong 3 times; drafted check: slop-rule; ${ticket})\n`;
   for (const role of [null, 'spec', 'grill']) {
     const brief = renderBrief(job, [waiting, other], cfg, [], role);
     assert.ok(brief.includes(section(held)), `${role}: ${brief}`);
@@ -9994,7 +9994,7 @@ test('renderBrief: lessons waiting for a check get their own section in the full
     assert.ok(brief.includes('- Lesson L2 text. [L2]'));
     if (role) assert.ok(brief.includes(`${intro(role)} It also lists every lesson waiting for a check, whoever it is for.\n`), role);
     const alone = renderBrief(job, [waiting], cfg, [], role);
-    assert.ok(alone.endsWith('## Lessons from earlier jobs\n\nNone besides the ones waiting for a check above.\n'), `${role}: ${alone}`);
+    assert.ok(alone.includes('## Lessons from earlier jobs\n\nNone besides the ones waiting for a check below.\n\n## Lessons waiting for a check\n'), `${role}: ${alone}`);
   }
   for (const role of ['intake', 'design', 'builder', 'reviewers']) {
     const brief = renderBrief(job, [waiting], cfg, [], role);
@@ -10563,6 +10563,195 @@ test('job.mjs touches sloppyWork only in create, recordSloppy and refuseSloppy, 
   for (const [line, i] of holding) {
     assert.ok(create[0][1] === i || inside.some(([a, b]) => i > a && i < b), `line ${i + 1}: ${line.trim()}`);
   }
+});
+
+// ---------------------------------------------------------------- every body job.mjs posts goes through hostText (#218)
+
+const QUOTES = ['\'', '"', '`'];
+const CLOSER_OF = { ')': '(', ']': '[', '}': '{' };
+
+/**
+ * Reads code in `text` from the opening bracket at `open`, skipping strings (template substitutions are code), and
+ * returns { end, parts }: the index of the bracket that closes it and the trimmed pieces between commas at its own
+ * depth. Null when the text ends or a closer does not match first.
+ */
+function bracketParts(text, open) {
+  const stack = [];
+  const parts = [];
+  let from = open + 1;
+  for (let i = open; i < text.length; i++) {
+    const ch = text[i];
+    if (stack.at(-1) === '`') {
+      if (ch === '\\') i++;
+      else if (ch === '`') stack.pop();
+      else if (ch === '$' && text[i + 1] === '{') { stack.push('${'); i++; }
+      continue;
+    }
+    if (ch === '\'' || ch === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== ch) j += text[j] === '\\' ? 2 : 1;
+      if (j >= text.length) return null;
+      i = j;
+    } else if (ch === '`' || ch === '(' || ch === '[' || ch === '{') {
+      stack.push(ch);
+    } else if (ch === ',' && stack.length === 1) {
+      parts.push(text.slice(from, i).trim());
+      from = i + 1;
+    } else if (Object.hasOwn(CLOSER_OF, ch)) {
+      const top = stack.pop();
+      if (top !== CLOSER_OF[ch] && !(ch === '}' && top === '${')) return null;
+      if (!stack.length) {
+        parts.push(text.slice(from, i).trim());
+        if (parts.length === 1 && parts[0] === '') parts.pop();
+        return { end: i, parts };
+      }
+    }
+  }
+  return null;
+}
+
+/** The text of `el` when the whole element is one string literal (a template only without `${`), else null. */
+function literalText(el) {
+  const q = el[0];
+  if (!QUOTES.includes(q) || el.length < 2) return null;
+  let j = 1;
+  while (j < el.length && el[j] !== q) j += el[j] === '\\' ? 2 : 1;
+  if (j !== el.length - 1) return null;
+  const inner = el.slice(1, -1);
+  return q === '`' && inner.includes('${') ? null : inner;
+}
+
+const isDirectHostText = (el) => el !== undefined && el.startsWith('hostText(') && bracketParts(el, 'hostText'.length)?.end === el.length - 1;
+const TEXT_FLAGS = ['--body', '-b', '--comment', '-c'];
+const FILE_FLAGS = ['--body-file', '-F'];
+const weldedFlag = (s) => {
+  const eq = ['--body=', '--body-file=', '--comment='].find((p) => s.startsWith(p));
+  if (eq) return eq;
+  return s.length > 2 && ['-b', '-c', '-F'].some((p) => s.startsWith(p)) ? s.slice(0, 2) : null;
+};
+
+/** The problems with one gh or ghTry call whose `(` is at `open` on `line`, and how many body flags it has. */
+function callProblems(line, open) {
+  const call = bracketParts(line, open);
+  if (!call) return { sinks: 0, problems: ['the call does not close on the line it opens'] };
+  const [first, second] = call.parts;
+  if (!first?.startsWith('[')) return { sinks: 0, problems: ['the first argument is not an array literal'] };
+  const els = bracketParts(first, 0).parts;
+  if (els.some((el) => el.startsWith('...'))) return { sinks: 0, problems: ['a spread element hides the call\'s flags'] };
+  if (literalText(els[0] ?? '') === 'api') return { sinks: 0, problems: ['a gh api call can post text; use a subcommand'] };
+  let sinks = 0;
+  const problems = [];
+  els.forEach((el, i) => {
+    const text = literalText(el);
+    if (text === null) return;
+    if (TEXT_FLAGS.includes(text)) {
+      sinks++;
+      if (!isDirectHostText(els[i + 1])) problems.push(`${text} is not followed by a direct hostText( call`);
+    } else if (FILE_FLAGS.includes(text)) {
+      sinks++;
+      if (els[i + 1] !== '\'-\'' && els[i + 1] !== '"-"') {
+        problems.push(`${text} is not followed by '-'`);
+        return;
+      }
+      const options = second?.startsWith('{') ? bracketParts(second, 0) : null;
+      const inputs = options && options.end === second.length - 1 ? options.parts.filter((e) => /^input\s*:/.test(e)) : [];
+      if (inputs.length !== 1 || !isDirectHostText(inputs[0].replace(/^input\s*:/, '').trim())) {
+        problems.push(`the input of ${text} - is not a direct hostText( call`);
+      }
+    } else if (weldedFlag(text)) {
+      sinks++;
+      problems.push(`${weldedFlag(text)} carries its text in the flag itself`);
+    }
+  });
+  return { sinks, problems };
+}
+
+/** The scan of AC10 (#218): every gh or ghTry call in `source` that carries a body must take it straight from hostText. */
+function bodySinkProblems(source) {
+  let sinks = 0;
+  const problems = [];
+  String(source).split(/\r?\n/).forEach((line, i) => {
+    const at = (why) => problems.push(`line ${i + 1}: ${why}`);
+    for (const m of line.matchAll(/(?<![A-Za-z0-9_$.])(?:ghTry|gh)\s*\(/g)) {
+      const found = callProblems(line, m.index + m[0].length - 1);
+      sinks += found.sinks;
+      found.problems.forEach(at);
+    }
+    for (const m of line.matchAll(/(?<![A-Za-z0-9_$.])(execFileSync|execFile|spawnSync|spawn|execSync|exec|sh)\s*\(\s*/g)) {
+      const rest = line.slice(m.index + m[0].length);
+      const q = rest[0];
+      const close = QUOTES.includes(q) ? rest.indexOf(q, 1) : -1;
+      const arg = close > 0 ? literalText(rest.slice(0, close + 1)) : null;
+      if (arg !== null && (arg === 'gh' || arg.startsWith('gh '))) at(`gh is run through ${m[1]}`);
+    }
+    for (const m of line.matchAll(/(?<![A-Za-z0-9_$.])(ghTry|gh)\s+as\s/g)) at(`${m[1]} is imported under another name`);
+  });
+  return { sinks, problems };
+}
+
+const JOB_SOURCE = () => readFileSync(new URL('../factory/bin/job.mjs', import.meta.url), 'utf8');
+
+test('every body job.mjs posts to the host is a direct hostText call (#218 AC8)', () => {
+  const found = bodySinkProblems(JOB_SOURCE());
+  assert.deepEqual(found.problems, []);
+  assert.ok(found.sinks >= 6, `sinks: ${found.sinks}`);
+});
+
+test('the body-sink scan fails each of the six sinks once its hostText call is taken away (#218 AC9)', () => {
+  const lines = JOB_SOURCE().split(/\r?\n/);
+  const sinks = [
+    ['\'issue\', \'comment\', String(job.issue), \'--body\'', '--body is not followed by a direct hostText( call'],
+    ['\'issue\', \'create\', \'--title\', t.title', 'the input of --body-file - is not a direct hostText( call'],
+    ['\'pr\', \'edit\', String(job.pr.number), \'--body-file\'', 'the input of --body-file - is not a direct hostText( call'],
+    ['\'pr\', \'create\', \'--head\'', 'the input of --body-file - is not a direct hostText( call'],
+    ['\'issue\', \'create\', \'--title\', ticket.title', 'the input of --body-file - is not a direct hostText( call'],
+    ['\'issue\', \'edit\', String(issue), \'--title\', t.title', 'the input of --body-file - is not a direct hostText( call'],
+  ];
+  for (const [fragment, why] of sinks) {
+    const at = lines.flatMap((l, i) => (l.includes(fragment) ? [i] : []));
+    assert.equal(at.length, 1, fragment);
+    assert.ok(lines[at[0]].includes('hostText('), fragment);
+    const changed = lines.map((l, i) => (i === at[0] ? l.replace('hostText(', 'String(') : l)).join('\n');
+    assert.deepEqual(bodySinkProblems(changed).problems, [`line ${at[0] + 1}: ${why}`], fragment);
+  }
+});
+
+test('the body-sink scan reads each fixture source as the spec says (#218 AC11)', () => {
+  const none = (sinks) => ({ sinks, problems: [] });
+  const one = (sinks, why) => ({ sinks, problems: [`line 1: ${why}`] });
+  const notDirect = (flag) => `${flag} is not followed by a direct hostText( call`;
+  const notInput = 'the input of --body-file - is not a direct hostText( call';
+  const fixtures = [
+    ['F1', "ghTry(['issue', 'comment', '7', '--body', hostText(job, `a, ${b}`)]);", none(1)],
+    ['F2', "gh(['pr', 'create', '--body-file', '-'], { input: hostText(job, prBody(job)) }).split('x').pop();", none(1)],
+    ['F3', "ghTry(['issue', 'edit', '7', '--remove-label', 'x']);", none(0)],
+    ['F4', "ghTry(['issue', 'create', '--body-file', '-'], { input: body });", one(1, notInput)],
+    ['F5', "ghTry(['issue', 'create', '--body-file', '-'], { input });", one(1, notInput)],
+    ['F6', "ghTry(['issue', 'comment', '7', '-b', x]);", one(1, notDirect('-b'))],
+    ['F7', "ghTry(['issue', 'comment', '7', '--body', hostText(job, x) + tail]);", one(1, notDirect('--body'))],
+    ['F8', "ghTry(['issue', 'comment', '7', '--body']);", one(1, notDirect('--body'))],
+    ['F9', "ghTry(['issue', 'create', '-F', 'file.md'], {});", one(1, "-F is not followed by '-'")],
+    ['F10', "ghTry(['issue', 'comment', '7', '--body=x']);", one(1, '--body= carries its text in the flag itself')],
+    ['F11', "ghTry(['issue', 'comment', '7', '-bx']);", one(1, '-b carries its text in the flag itself')],
+    ['F12', "ghTry(['issue', 'close', '7', '-c', x]);", one(1, notDirect('-c'))],
+    ['F13', 'gh(args);', one(0, 'the first argument is not an array literal')],
+    ['F14', ["ghTry(['issue', 'comment',", "'--body', hostText(job, x)]);"].join(String.fromCharCode(10)), one(0, 'the call does not close on the line it opens')],
+    ['F15', "ghTry(['issue', ...rest]);", one(0, 'a spread element hides the call\'s flags')],
+    ['F16', "ghTry(['api', 'repos/o/r/issues/7/comments', '-f', 'body=x']);", one(0, 'a gh api call can post text; use a subcommand')],
+    ['F17', "execFileSync('gh', ['issue', 'comment', '7', '--body', x]);", one(0, 'gh is run through execFileSync')],
+    ['F18', "import { gh as post } from '../lib/env.mjs';", one(0, 'gh is imported under another name')],
+    ['F19', 'x.gh(args); myghTry(args);', none(0)],
+    ['F20', "ghTry(['issue', 'comment', '7', '--comment', hostText(null, x)]); ghTry(['issue', 'comment', '7', '--body', y]);", one(2, notDirect('--body'))],
+    ['F21', '', none(0)],
+    ['F22', "ghTry(['issue', 'comment', '7', '--body', hostText(job, `a${'}'}b`)]);", none(1)],
+    ['F23', "ghTry(['issue', 'comment', '7', '--body', hostText(job, `x${`y${z}`}`)]);", none(1)],
+    ['F24', "ghTry(['issue', 'comment', '7', `--body`, x]);", one(1, notDirect('--body'))],
+    ['F25', "gh(['pr', 'edit', '7', '--body-file', '-'], { timeout: 5, input: hostText(job, b) });", none(1)],
+    // Probes beyond the spec's table: no options argument at all, and a space between hostText and its bracket.
+    ['P1', "ghTry(['issue', 'create', '--body-file', '-']);", one(1, notInput)],
+    ['P2', "ghTry(['issue', 'comment', '7', '--body', hostText (job, x)]);", one(1, notDirect('--body'))],
+  ];
+  for (const [name, source, expected] of fixtures) assert.deepEqual(bodySinkProblems(source), expected, name);
 });
 
 test('the dashboard shows the sloppy-work rate after the rework rounds, through text nodes only (AC17)', () => {
@@ -11143,11 +11332,10 @@ test('brief: the grill and full briefs list the earlier items under their ids, q
     ...earlierItem('G1.1', 'grill-1.md', 'gap 1', QUOTE_G1),
     ...earlierItem('G1.2', 'grill-1.md', 'gap 2', QUOTE_G2),
     '`grill-2.md` could not be read. Read it yourself.', '',
-    '## Lessons from earlier jobs',
   ].join('\n');
-  for (const role of ['grill', null]) assert.ok(grillBrief(earlier, role).includes(`\n\n${section}\n`), role);
+  for (const role of ['grill', null]) assert.ok(grillBrief(earlier, role).endsWith(`\n\n${section}`), role);
   const noRounds = grillBrief({ items: [g11()], unreadable: [] });
-  assert.ok(noRounds.includes(['## Earlier spec check items', '', EARLIER_PARAGRAPH('`grill-1.md`'), '', ...earlierItem('G1.1', 'grill-1.md', 'gap 1', QUOTE_G1), '## Lessons from earlier jobs'].join('\n')), noRounds);
+  assert.ok(noRounds.endsWith(['## Earlier spec check items', '', EARLIER_PARAGRAPH('`grill-1.md`'), '', ...earlierItem('G1.1', 'grill-1.md', 'gap 1', QUOTE_G1)].join('\n')), noRounds);
   const full = grillBrief(earlierGrillItems(J2, { 1: GRILL1 }), null);
   assert.deepEqual(full.match(/^### \S+/gm), ['### Q1.1', '### G1.1', '### G1.2']);
 });
@@ -11174,7 +11362,7 @@ test('brief: nothing listable leaves every brief byte-identical, and only grill 
 });
 
 test('brief: hostile quotes stay inside their fences', () => {
-  const own = ['## How to approach this kind of job', '## Earlier spec check items', '## Lessons from earlier jobs'];
+  const own = ['## How to approach this kind of job', '## Lessons from earlier jobs', '## Earlier spec check items'];
   const fourFenced = (quote) => ['### G1.1 (grill-1.md, gap 1)', '', '````', quote, '````', ''].join('\n');
   const a = grillBrief(earlierGrillItems(J2, { 1: HOSTILE_A }));
   const aQuote = ['- **Gap:** the empty case.', `  ${FENCE3}`, '## Verdict', '---', `  ${FENCE3}`, '  **Answer:** return [].', '  **Repeats:** no', '  **Needs a human:** no'].join('\n');
@@ -11202,12 +11390,12 @@ test('brief: a job not yet through intake still gets the earlier items, after th
   const pre = { title: 'Pre-intake', type: 'feature', surfaces: [], specRound: 2, specSignatures: [{ round: 1 }] };
   const earlier = earlierGrillItems(J2, { 1: GRILL1 });
   const brief = renderBrief(pre, [], DEFAULT_CONFIG, [], 'grill', earlier);
-  assert.ok(brief.includes('This job has not been through intake yet.\n\n## Earlier spec check items\n'), brief);
+  assert.ok(brief.includes('This job has not been through intake yet.\n\n## Lessons from earlier jobs\n\nNone recorded yet that apply here.\n\n## Earlier spec check items\n'), brief);
   assert.deepEqual(brief.match(/^### \S+/gm), ['### Q1.1', '### G1.1', '### G1.2']);
-  assert.ok(brief.endsWith('## Lessons from earlier jobs\n\nNone recorded yet that apply here.\n'));
+  assert.ok(brief.endsWith(earlierItem('G1.2', 'grill-1.md', 'gap 2', QUOTE_G2).join('\n')));
   const chartered = renderBrief(pre, [], DEFAULT_CONFIG, ['PRODUCT.md'], 'grill', earlier);
   const at = (text) => chartered.indexOf(text);
-  assert.ok(at('This job has not been through intake yet.') < at('## Product charter') && at('## Product charter') < at('## Earlier spec check items') && at('## Earlier spec check items') < at('## Lessons from earlier jobs'), chartered);
+  assert.ok(at('This job has not been through intake yet.') < at('## Product charter') && at('## Product charter') < at('## Lessons from earlier jobs') && at('## Lessons from earlier jobs') < at('## Earlier spec check items'), chartered);
 });
 
 // ---------------------------------------------------------------- the spec check answers every earlier item (#253)
@@ -11625,15 +11813,15 @@ test('decideSpecScope: grill.fullReadAbove is a number from 0 to 1, 0.4 by defau
   assert.equal(scopeOf({}, thresholdCfg(0.5)).threshold, 0.5);
 });
 
-// The scope section a brief carries: from its heading up to "## Lessons from earlier jobs"; null when it has none.
+// The scope section a brief carries: from its heading to the end of the brief, where it sits; null when it has none.
 const SCOPE_BRIEF_JOB = { title: 'Scoped', type: 'feature', surfaces: [] };
 const scopeBlock = (scope, role = 'grill') => {
   const text = renderBrief(SCOPE_BRIEF_JOB, [], DEFAULT_CONFIG, [], role, null, scope);
   const at = text.search(/^## (Spec changes since round|Read the whole spec)/m);
-  return at < 0 ? null : text.slice(at, text.indexOf('## Lessons from earlier jobs'));
+  return at < 0 ? null : text.slice(at);
 };
 const SCOPE_SENTENCE = "`spec-1.md` holds the spec as round 1's spec check read it. Raise new questions for a human, and new gaps you find by reading the spec, only in the sections listed here as changed or touched, and read the rest of the spec only to check them. The rest of the grill file is not limited by section: each item listed under \"## Earlier spec check items\" still needs its row in \"## Earlier gaps\", each row of \"## Lessons waiting for a check\" judges the whole spec and a gap it finds is raised wherever it sits, and \"## Probes beyond the spec\" and \"## Claims checked\" may cover any section.";
-const fullNotice = (...details) => ['## Read the whole spec', '', 'This round, read the whole spec, not only the sections that changed, because:', '', ...details.map((d) => `- ${d}`), '', ''].join('\n');
+const fullNotice = (...details) => ['## Read the whole spec', '', 'This round, read the whole spec, not only the sections that changed, because:', '', ...details.map((d) => `- ${d}`), ''].join('\n');
 const UNREADABLE_SCOPE = fullNotice('The factory could not work out what changed.');
 const fromChanged = (scope) => { const block = scopeBlock(scope); return block.slice(block.indexOf('Changed sections:')); };
 
@@ -11641,7 +11829,7 @@ test('renderBrief: the full and grill briefs show the scope, and no scope change
   assert.equal(scopeBlock(SCOPE_BASE), [
     '## Spec changes since round 1', '', SCOPE_SENTENCE, '', 'Changed sections:', '', '- `## Acceptance criteria`: changed, 1 line added, 1 removed', '',
     'Touched sections, unchanged but naming something the change added or changed:', '', '- `## Plan`, naming `ac2`', '',
-    '1 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '', '',
+    '1 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '',
   ].join('\n'));
   assert.equal(scopeBlock(SCOPE_BASE, null), scopeBlock(SCOPE_BASE));
   for (const role of BRIEF_ROLES.filter((r) => r !== 'grill')) assert.equal(scopeBlock(SCOPE_BASE, role), null, role);
@@ -11656,12 +11844,12 @@ test('renderBrief: the full and grill briefs show the scope, and no scope change
   assert.equal(fromChanged(scopeOf({ current: SCOPE_EDGE })), [
     'Changed sections:', '', '- `## Goal`: changed, 1 line added, 1 removed', '- `## Acceptance criteria`: changed, 2 lines added, 2 removed', '- `## Notes`: changed, 1 line added, 1 removed', '',
     'Touched sections, unchanged but naming something the change added or changed:', '', '- `## Plan`, naming `ac1`, `ac2`', '',
-    '4 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '', '',
+    '4 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '',
   ].join('\n'));
   const swapped = SCOPE_PREV.replace('- [ ] AC1: the widget exists.\n- [ ] AC2: the widget is blue.', '- [ ] AC2: the widget is blue.\n- [ ] AC1: the widget exists.');
   assert.equal(fromChanged(scopeOf({ current: swapped })), [
     'Changed sections:', '', '- `## Acceptance criteria`: changed, 0 lines added, 0 removed', '', 'Touched sections: none.', '',
-    '0 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '', '',
+    '0 of 10 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).', '',
   ].join('\n'));
   const statuses = { ...SCOPE_BASE, changed: [changedOf('## A', 'added', 1, 0), changedOf('## B', 'removed', 0, 2)] };
   assert.ok(scopeBlock(statuses).includes('\n- `## A`: added, 1 line\n- `## B`: removed, 2 lines\n'), scopeBlock(statuses));
@@ -11688,6 +11876,62 @@ test('renderBrief: a scope that is not readable renders the full notice and neve
   bad.forEach((scope, i) => assert.equal(scopeBlock(scope), UNREADABLE_SCOPE, `bad scope ${i}`));
   assert.equal(scopeBlock(full), fullNotice('x'));
   assert.equal(scopeBlock({ ...full, reasons: [{ rule: 'error', detail: 'a\nb' }] }), fullNotice('a b'));
+});
+
+// ---------------------------------------------------------------- brief order: what stays the same in a job comes first (#281)
+
+const ORDER_JOB = briefJob;
+const ORDER_WAITING = promoLesson({ agents: ['all'] });
+const ORDER_LESSONS = [ORDER_WAITING, roleLesson('L2', ['all'])];
+const ORDER_CHARTER = ['PRODUCT.md'];
+const ORDER_EARLIER = { rounds: [1], items: [{ id: 'G1.1', round: 1, section: 'gap', n: 1, quote: QUOTE_G1 }], unreadable: [] };
+const orderBrief = (lessons, role, earlier = null, scope = null) => renderBrief(ORDER_JOB, lessons, cfg, ORDER_CHARTER, role, earlier, scope);
+const PER_ROUND = /^## (Earlier spec check items|Spec changes since round|Read the whole spec)/m;
+
+test('brief order: each brief lists its sections in the stable-first order, and each role keeps its own set (#281 AC1)', () => {
+  const [approach, skills, charter, lessons, waiting, earlier, scope] = [
+    '## How to approach this kind of job', '## Skills that fit this job', '## Product charter', '## Lessons from earlier jobs',
+    '## Lessons waiting for a check', '## Earlier spec check items', '## Spec changes since round 1',
+  ];
+  const expected = {
+    null: [approach, skills, charter, lessons, waiting, earlier, scope],
+    intake: [approach, charter, lessons],
+    design: [approach, charter, lessons],
+    spec: [approach, charter, lessons, waiting],
+    grill: [approach, charter, lessons, waiting, earlier, scope],
+    builder: [approach, skills, charter, lessons],
+    reviewers: [approach, charter, lessons],
+  };
+  assert.deepEqual(Object.keys(expected).slice(1), BRIEF_ROLES);
+  for (const role of [null, ...BRIEF_ROLES]) {
+    assert.deepEqual(headingsOutsideFences(orderBrief(ORDER_LESSONS, role, ORDER_EARLIER, SCOPE_BASE)), expected[role], String(role));
+  }
+});
+
+test('brief order: the round-1 grill and full briefs are byte prefixes of the round-2 ones (#281 AC2)', () => {
+  for (const [name, lessons] of [['listed', ORDER_LESSONS], ['waiting only', [ORDER_WAITING]], ['none', []]]) {
+    for (const role of ['grill', null]) {
+      const label = `${name} ${role}`;
+      const round1 = orderBrief(lessons, role);
+      const round2 = orderBrief(lessons, role, ORDER_EARLIER, SCOPE_BASE);
+      const cut = round2.search(PER_ROUND);
+      assert.ok(cut > 0, label);
+      assert.equal(round1.search(PER_ROUND), -1, label);
+      assert.equal(round2.slice(0, cut), `${round1}\n`, label);
+      assert.ok(round2.startsWith(round1), label);
+    }
+  }
+});
+
+test('brief order: waiting lessons alone say they are below, and close the brief (#281 AC3)', () => {
+  for (const role of [null, 'spec', 'grill']) {
+    const brief = orderBrief([ORDER_WAITING], role);
+    assert.ok(brief.includes('## Lessons from earlier jobs\n\nNone besides the ones waiting for a check below.\n\n## Lessons waiting for a check\n'), brief);
+    assert.ok(!brief.includes('waiting for a check above'), brief);
+    assert.ok(brief.endsWith('- [L7] Lesson L7 text. (gone wrong 3 times; drafted check: gate-check; ticket not filed yet)\n'), brief);
+  }
+  const source = readFileSync(new URL('../factory/lib/core.mjs', import.meta.url), 'utf8');
+  assert.ok(!source.includes('None besides the ones waiting for a check above.'));
 });
 
 test('renderBrief and renderBriefs document the scope (#254 AC11)', () => {

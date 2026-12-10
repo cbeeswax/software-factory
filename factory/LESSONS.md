@@ -28,30 +28,6 @@ Add a reader in `factory/lib/core.mjs`, called by `spec-done` beside `missingIoT
 Filed automatically by the software factory from its lessons.
 Factory-Source: lesson:L14:20261204154637563
 
-### Turn lesson L26 into a check (spec-done): comment() in factory/bin/job.mjs now blanks local roots (ROO...
-
-Ticket: not filed yet
-
-A lesson in the factory's memory has gone wrong 3 times, at or over `memory.promoteAfter` (3). Advice is not working: it needs a check.
-
-**The lesson** (L26, for spec, grill)
-
-```
-comment() in factory/bin/job.mjs now blanks local roots (ROOT, job.worktree, os.tmpdir(), os.homedir()) before posting, but the PR body (gh pr create/edit) and split child tickets are posted verbatim. When a spec puts data into either, list each field with its source in one table and keep every local path out. Word a block reason so it still reads once its local paths are blanked.
-```
-
-**Seen in jobs:** `14-stop-a-job-whose-gate-fails-the-same-way`, `12-keep-head-and-tail-of-failed-check-outpu`, `87-skip-protected-path-holds-on-automatic-a`
-
-**Drafted check (spec-done)**
-
-Add a reader in `factory/lib/core.mjs`, called by `spec-done` beside `missingIoTrace`, that refuses a spec repeating this mistake, with a test in `test/core.test.mjs` and a case in `bench/cases/`.
-
-**Done when** the check is on the default branch and someone has run `node factory/bin/job.mjs lesson landed L26 --check "<what and where>"`. Until then, every job whose brief carries this lesson answers it in the `## Lessons waiting for a check` table of its spec check. Closing this ticket without a check leaves the lesson waiting.
-
----
-Filed automatically by the software factory from its lessons.
-Factory-Source: lesson:L26:20261205061450092
-
 ### Turn lesson L30 into a check (spec-done): Every regex scanDiff in factory/lib/core.mjs runs reads untr...
 
 Ticket: not filed yet
@@ -196,6 +172,10 @@ Add a reader in `factory/lib/core.mjs`, called by `spec-done` beside `missingIoT
 Filed automatically by the software factory from its lessons.
 Factory-Source: lesson:L78:20261208044806101
 
+## Checks that landed
+
+- [L26] hostText in factory/bin/job.mjs and the body-sink scan in test/core.test.mjs (landed 2026-12-10)
+
 ## All lessons
 
 **Design**
@@ -210,7 +190,7 @@ Factory-Source: lesson:L78:20261208044806101
 - When a spec changes what a job.mjs command refuses or writes (spec-done, grill, gate, a gate-N.md section, a probes-N.md file), grep .claude/skills/factory/SKILL.md (step 4's refusal list), .claude/agents/factory-*.md Inputs lines, factory/REVIEW_CONTRACT.md, README.md config table and factory/DESIGN.md for it, and give each line's new text in one criterion (jobs 89, 191). (this has gone wrong 10 times) [L51]
 - spec-done requires a ## I/O trace for every probes.traceAnchors name (format in factory-spec.md). Every other sentence about when a gate or merge step runs (Assumptions, Decisions, risk notes) cites the trace step that shows it and must agree with it: job 193's Assumption said the checks run 'moments later' than the bench, but runGate skips them on a scan problem (step 9). (this has gone wrong 6 times) [L14]
 - When a spec classifies inputs in a decision table (candidate files, config entries, CLI args), make the rows exhaustive and exclusive: add a row for when the classifying call itself throws (statSync on a dangling link gives ENOENT), and say which message wins when two rows apply to one input set. Put both cases in a criterion (job 99). (this has gone wrong 6 times) [L41]
-- comment() in factory/bin/job.mjs now blanks local roots (ROOT, job.worktree, os.tmpdir(), os.homedir()) before posting, but the PR body (gh pr create/edit) and split child tickets are posted verbatim. When a spec puts data into either, list each field with its source in one table and keep every local path out. Word a block reason so it still reads once its local paths are blanked. (this has gone wrong 3 times) [L26]
+- Word a block reason so it still reads once its local paths are blanked. (this has gone wrong 3 times) [L26]
 - Every regex scanDiff in factory/lib/core.mjs runs reads untrusted diff text: keep quantifiers that can match the same character apart (fold \s*(?:...)?\s* into the group; no (a+)+). The test 'every scan regex runs in linear time' in test/core.test.mjs times all of SCAN_PATTERNS; table rows join it by construction, a new standalone regex constant must be added to SCAN_PATTERNS. (this has gone wrong 3 times) [L30]
 - A core.mjs function the spec says never throws must not destructure its argument in the signature: f(x, { bench } = {}) throws a TypeError on null, since defaults apply only to undefined. Take the argument whole and read fields only when isPlain(arg) in factory/lib/core.mjs; give null and [null] calls in a criterion (job 193). (this has gone wrong 3 times) [L78]
 - Budget a spec at slop.maxDiffLines (800), the target, counted as scanDiff does: added plus removed, minus slop.generated paths. Count generated files line by line and aim about 40 under the target. Going over is only a reviewer flag; slop.diffCeiling (default 2x) blocks, so never cut needed scope or tests to fit. (this has gone wrong 2 times) [L3]
@@ -293,7 +273,7 @@ Factory-Source: lesson:L78:20261208044806101
 - When a spec changes what a job.mjs command refuses or writes (spec-done, grill, gate, a gate-N.md section, a probes-N.md file), grep .claude/skills/factory/SKILL.md (step 4's refusal list), .claude/agents/factory-*.md Inputs lines, factory/REVIEW_CONTRACT.md, README.md config table and factory/DESIGN.md for it, and give each line's new text in one criterion (jobs 89, 191). (this has gone wrong 10 times) [L51]
 - spec-done requires a ## I/O trace for every probes.traceAnchors name (format in factory-spec.md). Every other sentence about when a gate or merge step runs (Assumptions, Decisions, risk notes) cites the trace step that shows it and must agree with it: job 193's Assumption said the checks run 'moments later' than the bench, but runGate skips them on a scan problem (step 9). (this has gone wrong 6 times) [L14]
 - When a spec classifies inputs in a decision table (candidate files, config entries, CLI args), make the rows exhaustive and exclusive: add a row for when the classifying call itself throws (statSync on a dangling link gives ENOENT), and say which message wins when two rows apply to one input set. Put both cases in a criterion (job 99). (this has gone wrong 6 times) [L41]
-- comment() in factory/bin/job.mjs now blanks local roots (ROOT, job.worktree, os.tmpdir(), os.homedir()) before posting, but the PR body (gh pr create/edit) and split child tickets are posted verbatim. When a spec puts data into either, list each field with its source in one table and keep every local path out. Word a block reason so it still reads once its local paths are blanked. (this has gone wrong 3 times) [L26]
+- Word a block reason so it still reads once its local paths are blanked. (this has gone wrong 3 times) [L26]
 - Every regex scanDiff in factory/lib/core.mjs runs reads untrusted diff text: keep quantifiers that can match the same character apart (fold \s*(?:...)?\s* into the group; no (a+)+). The test 'every scan regex runs in linear time' in test/core.test.mjs times all of SCAN_PATTERNS; table rows join it by construction, a new standalone regex constant must be added to SCAN_PATTERNS. (this has gone wrong 3 times) [L30]
 - A core.mjs function the spec says never throws must not destructure its argument in the signature: f(x, { bench } = {}) throws a TypeError on null, since defaults apply only to undefined. Take the argument whole and read fields only when isPlain(arg) in factory/lib/core.mjs; give null and [null] calls in a criterion (job 193). (this has gone wrong 3 times) [L78]
 - Tool calls decode a backslash-u escape to its character when writing a file: job 22's spec meant the escape for A in AC4 and wrote a bare A, and grill's probe wrote a bare #. After writing one, grep the file for it; if it is gone, spell it in words ('backslash, u, 0041'), and in tests build it at runtime: String.fromCharCode(92) + 'u0041'. (this has gone wrong 2 times) [L37]
