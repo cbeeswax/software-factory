@@ -16,7 +16,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 - `<job dir>/design.md`, if the job had a design stage. Its decisions are settled: build the spec on them, copy them into "Decisions that are hard to reverse", and carry its open questions into Assumptions. Do not redesign.
 - `<job dir>/grill-*.md`: the spec check's findings on an earlier draft. For the newest one, close every item under "Gaps the spec writer should close" in the spec itself, and record each recommended answer you adopt under Assumptions.
 - `<job dir>/feedback-*.md`: human feedback and answers. They override the spec check's recommendations and your previous choices.
-- `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace, Self-check and Tests that change checks found wrong in an earlier draft. Fix every item.
+- `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace, Self-check, Tests that change and Never throws checks found wrong in an earlier draft. Fix every item.
 - The worktree: read the code this will touch. Match its existing patterns and names.
 - The files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). Build the spec on them; when the request needs one changed or contradicted, say so under "Decisions that are hard to reverse", naming the file, instead of planning it silently.
 
@@ -70,7 +70,7 @@ When the spec changes what a function returns or what a config list holds (a new
 
 | Name | Where | Change |
 |---|---|---|
-| `probes.anchors` | `test/core.test.mjs` | `READERS` ends with `'missingTestImpact'` |
+| `probes.anchors` | `test/core.test.mjs` | `READERS` ends with `'missingNullSafety'` |
 | `CHECK_KINDS` | none | `grep -rn CHECK_KINDS test bench/cases` finds one pin, which this spec keeps |
 
 - One row per test or bench line that changes. Name holds, in a code span, the function, constant or config key whose output changes. Where holds the file in a code span; a `:line` may follow, but lines drift as the build edits the file. Change gives the line's new expected value.
@@ -79,6 +79,20 @@ When the spec changes what a function returns or what a config list holds (a new
 - `job.mjs spec-done` refuses the spec, and lists the problems in `probes-<spec round>.md`, when the first `## Plan` section names one of `probes.testAnchors` in `DEFAULT_CONFIG` (`factory/lib/core.mjs`) as a whole name (a lower-case-only name only in a code span; code blocks and comments are read) and: there is no `## Tests that change` heading outside a code block or HTML comment (a heading with a colon, at another level, or inside a fence or a comment does not count); the section's first table does not have exactly the header above (letter case aside) followed by a three-cell separator (alignment colons allowed); a row does not have exactly three cells (escape a pipe inside a cell as `\|`); a row's Name has no code span holding a letter or digit that is not only `TBD` or a bare `<placeholder>`; a row's Where is neither the word `none` (any letter case, a full stop, bold or a code span allowed) nor a code span holding a letter or digit that is not only `TBD` or a bare `<placeholder>`; a row's Change has no letter or digit, or is only `TBD` or a bare `<placeholder>`, with or without a full stop (so an empty cell, `-` and `...` fail), or, on a `none` row, has no code span holding such text; or a name that fired has no readable row whose Name code span names it. The table ends at the first line that does not start with `|`: a blank line, an indented row or a prose line ends it. Only the first `## Plan` and the first `## Tests that change` sections are read. A Plan that names none of the list owes no section, and the section is then not checked.
 - Names in this section still fire Boundary probes and I/O trace anchors: a name changed here is changed in the Plan too.
 - Code checks the shape only. The spec check re-runs each search and greps each file, and an assertion the table misses is a gap.
+
+## Never throws
+
+A default in a signature applies only to `undefined`, so a function written `f(x, { bench } = {})` throws a TypeError when called as `f(x, null)` (lesson L78). When the spec says a function never throws:
+
+- Write its signature so that it takes each argument whole, and read an argument's fields only when it is a plain object (`isPlain` in `factory/lib/core.mjs`). No signature the spec writes for it destructures a parameter.
+- Give, in an acceptance criterion, a call with `null` and a call with `[null]` (or `null` and `[null]` inside the argument it takes whole), each with the result it gives.
+- Write the claim on a line that names, in code spans in call form such as `parseRow(line)`, only the functions it covers. Say how far it reaches (every argument, or only strings) and which helpers it covers: a helper that throws makes it false.
+- `job.mjs spec-done` refuses the spec, and lists the problems in `probes-<spec round>.md`, when a function a claim ties has a signature in the spec that destructures a parameter; when no code span or code block line of the first `## Acceptance criteria` section holds its name and `(` followed later in that span or line by the lower-case word `null` outside a `[null]`; or when none holds its name and `(` followed later by `[null]` (white space allowed inside the brackets, and a `null` inside such brackets is never the plain `null` call).
+- A claim is a phrase of `probes.throwClaims` in `DEFAULT_CONFIG` (`never throw`, `does not throw`, `doesn't throw`, `must not throw`, `cannot throw`, `nothing throws`, `without throwing`) in the text of a line between its code spans: any letter case, any run of white space read as one space, starting at the start of a word, any ending after it (`never throw` matches `never throws`). A phrase inside a code span, or split by one, is not a claim, and `doesn't throw` matches only with a straight apostrophe. Mood is not read: a conditional or a question holding a phrase is a claim.
+- A claim ties, on its own line only, each code span that starts, after any of the words `export` and `async`, with `function`, a name and `(` (white space allowed before the bracket) or with a name directly followed by `(` (a dotted `rows.parseRow(` ties `parseRow`), and each code span holding only a name that the spec writes in that call form (directly followed by `(`, or after `function` with white space allowed before the bracket) in some code span or code block line outside the exempt sections. A code block holding a claim ties each function it declares with the `function` keyword. A claim that ties nothing, such as one about a git call, fires nothing.
+- A signature is a name and its parameters in brackets, in a code span or code block line outside the exempt sections, when the `function` keyword comes before the name (white space allowed between the name and its bracket) or a parameter is a destructuring pattern given a default (`{ sep } = {}`, `[a] = []`, with the bracket directly after the name). It destructures a parameter when a parameter starts with `{` or `[`. A call with an object literal, such as `exportRows({ rows, sep })`, is not a signature.
+- Code blocks are read as code: they hold calls and signatures, and a claim in one counts only through the `function` keyword rule. Lines in HTML comments are not read. The exempt sections are `## Out of scope`, `## Assumptions`, `## Self-check`, `## I/O trace` and `## Boundary probes`; when a code block is left unclosed, no section is exempt.
+- Code checks the shape only. The spec check judges whether each claim holds for the code and the helpers it calls, and judges the claims the code could not tie.
 
 ## Output
 
