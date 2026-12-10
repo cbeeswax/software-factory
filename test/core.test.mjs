@@ -83,6 +83,7 @@ import {
   decideReworkScope,
   decideSpecScope,
   decideTicketIntake,
+  decideTrackerChildIntake,
   defersLessonTickets,
   detectedSloppy,
   diffCeiling,
@@ -4723,6 +4724,255 @@ test('probes beyond the spec: decideTicketIntake holds on keys, values and objec
   assert.equal(call(Object.freeze({ ...CLS })).skip, true, 'a frozen classification is read, not changed');
 });
 
+// ---------------------------------------------------------------- tracker split children (#277)
+
+const RATED = { type: 'bug', risk: 'low', pain: 'low', surfaces: ['logic'] };
+const DOCS_RATED = { type: 'docs', risk: 'low', pain: 'low', surfaces: ['docs'] };
+// A tracker-split parent with one filed child: issue 101, ticket api, rated.
+const ONE = { id: '7-add-a', title: 'Add a', issue: 7, stage: 'split', children: { api: 101 }, childClassifications: { api: RATED } };
+// The parent of the job tests: three filed children, ui not rated.
+const PARENT = {
+  id: '7-add-a', title: 'Add a', issue: 7, stage: 'split',
+  children: { api: 101, docs: 102, ui: 103 },
+  childClassifications: { api: RATED, docs: { type: 'feature', risk: 'medium', pain: 'high', surfaces: ['docs'] } },
+};
+/** What decideTrackerChildIntake returns when it skips intake for ticket `key` of `parent`. */
+function skipped(parent, key, rating, cfg = DEFAULT_CONFIG) {
+  const d = decideTicketIntake({ classification: rating }, cfg);
+  return { skip: true, stage: d.stage, fields: d.fields, parent: { id: parent.id, title: parent.title, issue: parent.issue }, key, classification: rating };
+}
+const NO_PARENT = { skip: false, rule: 'no-parent' };
+const LOOKUP_FAILED = { skip: false, rule: 'lookup-failed', problems: ['The split jobs could not be read, so the issue goes through intake.'] };
+const ambiguous = (claims) => ({ skip: false, rule: 'ambiguous-parent', problems: [`Issue #101 is recorded as a child by more than one split: ${claims}.`] });
+const alreadyRan = (job) => ({ skip: false, rule: 'already-run', problems: [`Issue #101 already ran as job ${job}, so it goes through intake again.`] });
+const unrated = (key) => ({ skip: false, rule: 'no-classification', problems: [`Job 7-add-a recorded no classification for ticket "${key}".`] });
+const without = (obj, name) => Object.fromEntries(Object.entries(obj).filter(([k]) => k !== name));
+
+test('decideTrackerChildIntake: a recorded child skips intake (AC1)', () => {
+  const api = decideTrackerChildIntake(101, [PARENT]);
+  assert.deepEqual(api, skipped(PARENT, 'api', RATED));
+  assert.equal(api.stage, 'spec');
+  assert.deepEqual(api.parent, { id: '7-add-a', title: 'Add a', issue: 7 });
+  assert.equal(api.key, 'api');
+  assert.deepEqual(api.fields, decideTicketIntake({ classification: RATED }, DEFAULT_CONFIG).fields);
+  assert.equal(api.fields.classifiedBy, 'decompose');
+  assert.deepEqual(api.fields.plan.stages, ['spec', 'spec check', 'build', 'gate', 'review (code, qa)', 'approve']);
+  const docs = decideTrackerChildIntake(102, [PARENT]);
+  assert.deepEqual(docs, skipped(PARENT, 'docs', PARENT.childClassifications.docs));
+  assert.equal(docs.stage, 'design');
+  assert.deepEqual(Object.keys(api), ['skip', 'stage', 'fields', 'parent', 'key', 'classification']);
+});
+
+test('decideTrackerChildIntake round-trips a recorded rating with the caller\'s config (AC2)', () => {
+  const cfg = { ...DEFAULT_CONFIG, planReview: 'always' };
+  const P = JSON.parse(JSON.stringify(PARENT));
+  const d = decideTrackerChildIntake(101, [P], cfg);
+  assert.equal(d.skip, true);
+  assert.deepEqual(d.classification, RATED);
+  assert.deepEqual(d.fields, decideTicketIntake({ classification: RATED }, cfg).fields);
+  assert.equal(d.fields.planReview, true);
+  assert.equal(decideTrackerChildIntake(101, [P]).fields.planReview, false);
+  const lane = decideTrackerChildIntake(101, [{ ...ONE, childClassifications: { api: DOCS_RATED } }]);
+  assert.equal(lane.stage, 'spec');
+  assert.equal(lane.fields.plan.specCheck, false);
+  assert.equal(lane.fields.plan.design, false);
+  assert.deepEqual(lane.fields.reviewers.map((r) => r.name), ['code']);
+});
+
+test('decideTrackerChildIntake: no parent means intake, silently (AC3)', () => {
+  const inherited = Object.assign(Object.create({ children: { api: 101 } }), { id: '7-add-a', title: 'Add a', issue: 7, stage: 'split', childClassifications: { api: RATED } });
+  const cases = [
+    decideTrackerChildIntake(55, [PARENT]),
+    decideTrackerChildIntake(101, []),
+    decideTrackerChildIntake(101, [{ ...PARENT, stage: 'decompose' }]),
+    decideTrackerChildIntake(101, [{ ...PARENT, children: { api: '101' } }]),
+    decideTrackerChildIntake('101', [PARENT]),
+    decideTrackerChildIntake(0, [{ ...ONE, children: { api: 0 } }]),
+    decideTrackerChildIntake(-101, [{ ...ONE, children: { api: -101 } }]),
+    decideTrackerChildIntake(101.5, [{ ...ONE, children: { api: 101.5 } }]),
+    decideTrackerChildIntake(MAX + 1, [{ ...ONE, children: { api: MAX + 1 } }]),
+    decideTrackerChildIntake(101, [{ ...ONE, issue: 101 }]),
+    decideTrackerChildIntake(101, [{ ...ONE, children: '101' }]),
+    decideTrackerChildIntake(101, 'x'),
+    decideTrackerChildIntake(101),
+    decideTrackerChildIntake(101, [inherited]),
+  ];
+  cases.forEach((actual, i) => assert.deepEqual(actual, NO_PARENT, `case ${i}`));
+  // A coercing match would have found ticket api and skipped.
+  assert.equal(Number({ ...PARENT, children: { api: '101' } }.children.api) === 101, true);
+});
+
+test('decideTrackerChildIntake: two claims mean intake, ahead of already-run and no-classification (AC4)', () => {
+  const B = { ...ONE, id: '9-add-b', issue: 9 };
+  assert.deepEqual(decideTrackerChildIntake(101, [ONE, B]), ambiguous('job 7-add-a ticket "api", job 9-add-b ticket "api"'));
+  assert.deepEqual(
+    decideTrackerChildIntake(101, [{ ...ONE, children: { api: 101, web: 101 }, childClassifications: { api: RATED, web: RATED } }]),
+    ambiguous('job 7-add-a ticket "api", job 7-add-a ticket "web"'),
+  );
+  const three = [ONE, B, { ...ONE, id: '8-add-c', issue: 8, childClassifications: {} }, { id: '101-billing-api', issue: 101, stage: 'merged' }];
+  assert.deepEqual(decideTrackerChildIntake(101, three), ambiguous('job 7-add-a ticket "api", job 9-add-b ticket "api", job 8-add-c ticket "api"'));
+});
+
+test('decideTrackerChildIntake: a child that already ran goes through intake (AC5)', () => {
+  assert.deepEqual(decideTrackerChildIntake(101, [ONE, { id: '101-billing-api', issue: 101, stage: 'rejected' }]), alreadyRan('101-billing-api (stage rejected)'));
+  const two = [{ id: '101-billing-api', issue: 101, stage: 'merged' }, ONE, { id: '101-billing-api-r2', issue: 101, stage: 'rejected' }];
+  assert.deepEqual(decideTrackerChildIntake(101, two), alreadyRan('101-billing-api (stage merged)'));
+  assert.deepEqual(decideTrackerChildIntake(101, [ONE, { id: '55-other', issue: 55, stage: 'build' }]), skipped(ONE, 'api', RATED));
+});
+
+test('decideTrackerChildIntake: no recorded rating means intake (AC6)', () => {
+  assert.deepEqual(decideTrackerChildIntake(103, [PARENT]), unrated('ui'));
+  const values = [null, [RATED], 'x', { api: undefined }, { web: RATED }, Object.create({ api: RATED })];
+  assert.deepEqual(decideTrackerChildIntake(101, [without(ONE, 'childClassifications')]), unrated('api'));
+  for (const childClassifications of values) {
+    assert.deepEqual(decideTrackerChildIntake(101, [{ ...ONE, childClassifications }]), unrated('api'), String(childClassifications));
+  }
+  assert.deepEqual(decideTrackerChildIntake(101, [{ ...ONE, children: { constructor: 101 }, childClassifications: {} }]), unrated('constructor'));
+});
+
+test('decideTrackerChildIntake: an unusable recorded rating means intake, with decideTicketIntake\'s messages (AC7)', () => {
+  const rated = (api) => [{ ...ONE, childClassifications: { api } }];
+  const notObject = invalid('"classification" must be an object with type, risk, pain and surfaces, or be left out.');
+  assert.deepEqual(decideTrackerChildIntake(101, rated(null)), notObject);
+  assert.deepEqual(decideTrackerChildIntake(101, rated([null])), notObject);
+  assert.deepEqual(decideTrackerChildIntake(101, rated({ ...RATED, risk: 'severe' })), invalid('"classification.risk" must be one of: low, medium, high.'));
+  assert.deepEqual(decideTrackerChildIntake(101, [ONE], null), PLAN_FAILED);
+});
+
+test('decideTrackerChildIntake: odd inputs never make it throw (AC8)', () => {
+  for (const actual of [decideTrackerChildIntake(null), decideTrackerChildIntake([null]), decideTrackerChildIntake(101, null), decideTrackerChildIntake(101, [null])]) {
+    assert.deepEqual(actual, NO_PARENT);
+  }
+  assert.deepEqual(decideTrackerChildIntake(101, [null, 'x', [ONE], ONE]), skipped(ONE, 'api', RATED));
+  const throwingChildren = { id: '7-add-a', title: 'Add a', issue: 7, stage: 'split', get children() { throw new Error('x'); } };
+  assert.deepEqual(decideTrackerChildIntake(101, [throwingChildren]), LOOKUP_FAILED);
+  const throwingRating = { ...ONE, childClassifications: { get api() { throw new Error('x'); } } };
+  assert.deepEqual(decideTrackerChildIntake(101, [throwingRating]), LOOKUP_FAILED);
+  assert.deepEqual(decideTrackerChildIntake(101, [{ ...ONE, get title() { throw new Error('x'); } }]), LOOKUP_FAILED);
+  const throwingRisk = { ...ONE, childClassifications: { api: { type: 'bug', pain: 'low', surfaces: ['logic'], get risk() { throw new Error('x'); } } } };
+  assert.deepEqual(decideTrackerChildIntake(101, [throwingRisk]), PLAN_FAILED);
+});
+
+test('renderPrescopedIntake names a tracker child and warns its issue may have been edited (AC9)', () => {
+  const LF = String.fromCharCode(10);
+  const facts = { title: 'Billing API', key: 'api', parentId: '7-add-a', parentTitle: 'Add a', parentIssue: 7, issue: 101, classification: RATED };
+  const summary = 'This job is issue #101, ticket "api" of job 7-add-a (Add a), filed from issue #7. Its type, risk, pain and surfaces came from that job\'s decompose ticket, recorded in the parent\'s job.json. No intake agent checked this request against the code: treat issue.md as the request, not as verified findings, and check its claims yourself. issue.md is the issue as it reads on the tracker now, and it may have been edited after the ticket was rated: if it asks for more than the rating covers, say so in your own output.';
+  const block = (line) => [
+    '# Intake: Billing API',
+    '',
+    '**Decision:** accept (pre-scoped: no intake agent ran)',
+    '**Type:** bug',
+    '**Risk:** low',
+    '**Pain:** low',
+    '**Surfaces:** logic',
+    '',
+    '## Summary',
+    line,
+    '',
+    '## Scope',
+    '- In: what issue.md describes.',
+    '- Out: what issue.md lists as out of scope, and the other tickets of job 7-add-a.',
+    '',
+    '## Risks and open questions',
+    'The decompose agent rated this ticket and no intake agent reviewed the rating. If the work is riskier than rated, or touches surfaces it does not list, say so in your own output: the gate adds reviewers for surfaces the diff touches, but nothing raises the risk.',
+    '',
+  ].join(LF);
+  assert.equal(renderPrescopedIntake(facts), block(summary));
+  const noParentIssue = block(summary.replace(', filed from issue #7.', '.'));
+  assert.ok(noParentIssue.includes('This job is issue #101, ticket "api" of job 7-add-a (Add a). Its type'));
+  for (const parentIssue of [null, undefined, '']) assert.equal(renderPrescopedIntake({ ...facts, parentIssue }), noParentIssue, String(parentIssue));
+  assert.equal(renderPrescopedIntake(without(facts, 'parentIssue')), noParentIssue);
+  assert.ok(renderPrescopedIntake({ ...facts, parentIssue: 0 }).includes('(Add a), filed from issue #0. Its type'));
+  const local = { title: 'Billing API', key: 'api', parentId: 'L1-rebuild-billing', parentTitle: 'Rebuild billing', classification: RATED };
+  for (const issue of [null, undefined, '']) assert.equal(renderPrescopedIntake({ ...local, issue, parentIssue: 7 }), renderPrescopedIntake(local), String(issue));
+});
+
+test('localSplitStatus: a tracker parent with recorded ratings is not a local split (AC10)', () => {
+  assert.equal(localSplitStatus(PARENT, []), null);
+});
+
+test('boundary probes: decideTrackerChildIntake skips intake only for one recorded, rated, unrun child (AC22)', () => {
+  const call = (jobs) => decideTrackerChildIntake(101, jobs);
+  const PLAN = PLAN_FAILED;
+  const inherited = Object.assign(Object.create({ children: { api: 101 } }), { id: '7-add-a', title: 'Add a', issue: 7, stage: 'split', childClassifications: { api: RATED } });
+  const rows = [
+    ['S1 missing: []', call([]), NO_PARENT],
+    ['S1 missing: no jobs', decideTrackerChildIntake(101), NO_PARENT],
+    ['S1 missing: null issue', decideTrackerChildIntake(null), NO_PARENT],
+    ['S1 missing: no childClassifications', call([without(ONE, 'childClassifications')]), unrated('api')],
+    ['S1 missing: childClassifications null', call([{ ...ONE, childClassifications: null }]), unrated('api')],
+    ['S1 twice: two jobs', call([ONE, { ...ONE, id: '9-add-b', issue: 9 }]), ambiguous('job 7-add-a ticket "api", job 9-add-b ticket "api"')],
+    ['S1 twice: one job listed twice', call([ONE, ONE]), ambiguous('job 7-add-a ticket "api", job 7-add-a ticket "api"')],
+    ['S1 twice: two keys', call([{ ...ONE, children: { api: 101, web: 101 }, childClassifications: { api: RATED, web: RATED } }]), ambiguous('job 7-add-a ticket "api", job 7-add-a ticket "web"')],
+    ['S1 stray: already merged', call([ONE, { id: '101-billing-api', issue: 101, stage: 'merged' }]), alreadyRan('101-billing-api (stage merged)')],
+    ['S1 stray: another issue ran', call([ONE, { id: '55-other', issue: 55, stage: 'build' }]), skipped(ONE, 'api', RATED)],
+    ['S1 stray: parent at decompose', call([{ ...ONE, stage: 'decompose' }]), NO_PARENT],
+    ['S1 stray: tickets field', call([{ ...ONE, tickets: [] }]), skipped({ ...ONE, tickets: [] }, 'api', RATED)],
+    ['S1 stray: non-plain entries', call([null, 'x', [ONE], ONE]), skipped(ONE, 'api', RATED)],
+    ['S1 stray: [null] issue', decideTrackerChildIntake([null]), NO_PARENT],
+    ['S1 stray: [null] jobs', call([null]), NO_PARENT],
+    ['S1 stray: children a string', call([{ ...ONE, children: '101' }]), NO_PARENT],
+    ['S1 stray: inherited children', call([inherited]), NO_PARENT],
+    ['S1 stray: children getter throws', call([{ id: '7-add-a', title: 'Add a', issue: 7, stage: 'split', get children() { throw new Error('x'); } }]), LOOKUP_FAILED],
+    ['S1 stray: title getter throws', call([{ ...ONE, get title() { throw new Error('x'); } }]), LOOKUP_FAILED],
+    ['S1 stray: stage SPLIT', call([{ ...ONE, stage: 'SPLIT' }]), NO_PARENT],
+    ['S1 stray: child NaN', call([{ ...ONE, children: { api: NaN } }]), NO_PARENT],
+    ['S1 stray: children a Map', call([{ ...ONE, children: new Map([['api', 101]]) }]), NO_PARENT],
+    ['S1 stray: null-prototype children', call([{ ...ONE, children: Object.assign(Object.create(null), { api: 101 }) }]), skipped(ONE, 'api', RATED)],
+    ['S1 stray: second job merged', call([ONE, { ...ONE, id: '9-add-b', issue: 9, stage: 'merged' }]), skipped(ONE, 'api', RATED)],
+    ['S1 stray: no playbooks', decideTrackerChildIntake(101, [ONE], { ...DEFAULT_CONFIG, playbooks: {} }), PLAN],
+    ['S1 stray: null config', decideTrackerChildIntake(101, [ONE], null), PLAN],
+    ['S1 stray: rating undefined', call([{ ...ONE, childClassifications: { api: undefined } }]), unrated('api')],
+    ['issue any', decideTrackerChildIntake(102, [{ ...ONE, children: { api: 102 } }]), skipped(ONE, 'api', RATED)],
+    ['issue string', decideTrackerChildIntake('101', [ONE]), NO_PARENT],
+    ['issue fraction', decideTrackerChildIntake(101.5, [{ ...ONE, children: { api: 101.5 } }]), NO_PARENT],
+    ['issue negative', decideTrackerChildIntake(-101, [{ ...ONE, children: { api: -101 } }]), NO_PARENT],
+    ['issue=0', decideTrackerChildIntake(0, [{ ...ONE, children: { api: 0 } }]), NO_PARENT],
+    ['issue=max', decideTrackerChildIntake(MAX, [{ ...ONE, children: { api: MAX } }]), skipped(ONE, 'api', RATED)],
+    ['issue=max+1', decideTrackerChildIntake(MAX + 1, [{ ...ONE, children: { api: MAX + 1 } }]), NO_PARENT],
+    ['id any', call([{ ...ONE, id: 'L9-x' }]), skipped({ ...ONE, id: 'L9-x' }, 'api', RATED)],
+    ['key any', call([{ ...ONE, children: { constructor: 101 }, childClassifications: { constructor: RATED } }]), skipped(ONE, 'constructor', RATED)],
+    ['key inherited name', call([{ ...ONE, children: { constructor: 101 }, childClassifications: {} }]), unrated('constructor')],
+    ['rating any', call([{ ...ONE, childClassifications: { api: DOCS_RATED } }]), skipped(ONE, 'api', DOCS_RATED)],
+    ['rating invalid: risk', call([{ ...ONE, childClassifications: { api: { ...RATED, risk: 'severe' } } }]), invalid('"classification.risk" must be one of: low, medium, high.')],
+    ['rating invalid: extra key', call([{ ...ONE, childClassifications: { api: { ...RATED, extra: 1 } } }]), invalid('"classification" has unknown key(s): "extra". It takes only type, risk, pain and surfaces.')],
+    ['rating invalid: surface twice', call([{ ...ONE, childClassifications: { api: { ...RATED, surfaces: ['logic', 'logic'] } } }]), invalid('"classification.surfaces" lists "logic" more than once.')],
+    ['rating null', call([{ ...ONE, childClassifications: { api: null } }]), invalid(CLS_MSG.notObject)],
+    ['rating list', call([{ ...ONE, childClassifications: [RATED] }]), unrated('api')],
+    ['rated any', call([{ ...ONE, children: { web: 101 }, childClassifications: { web: RATED } }]), skipped(ONE, 'web', RATED)],
+    ['rated same', call([ONE]), skipped(ONE, 'api', RATED)],
+    ['rated other', call([{ ...ONE, childClassifications: { web: RATED } }]), unrated('api')],
+    ['parent any', call([{ ...ONE, issue: 8 }]), skipped({ ...ONE, issue: 8 }, 'api', RATED)],
+    ['parent null', call([{ ...ONE, issue: null }]), skipped({ ...ONE, issue: null }, 'api', RATED)],
+    ['parent=0', call([{ ...ONE, issue: 0 }]), skipped({ ...ONE, issue: 0 }, 'api', RATED)],
+    ['parent=max', call([{ ...ONE, issue: MAX }]), skipped({ ...ONE, issue: MAX }, 'api', RATED)],
+    ['R3 edge', call([{ ...ONE, issue: 102 }]), skipped({ ...ONE, issue: 102 }, 'api', RATED)],
+    ['R3 past', call([{ ...ONE, issue: 101 }]), NO_PARENT],
+    ['child any', call([ONE]), skipped(ONE, 'api', RATED)],
+    ['child=0', call([{ ...ONE, children: { api: 0 } }]), NO_PARENT],
+    ['child=max', decideTrackerChildIntake(MAX, [{ ...ONE, children: { api: MAX } }]), skipped(ONE, 'api', RATED)],
+    ['R1 edge', call([ONE]), skipped(ONE, 'api', RATED)],
+    ['R1 past', call([{ ...ONE, children: { api: 102 } }]), NO_PARENT],
+    ['R1 past: string', call([{ ...ONE, children: { api: '101' } }]), NO_PARENT],
+  ];
+  for (const [probe, actual, expected] of rows) assert.deepEqual(actual, expected, probe);
+  assert.equal(call([{ ...ONE, childClassifications: { api: DOCS_RATED } }]).stage, 'spec', 'rating any: fast lane');
+});
+
+test('probes beyond the spec: decideTrackerChildIntake holds on proxies, JSON keys and numbers a hand edit could bring', () => {
+  const call = (jobs, issue = 101) => decideTrackerChildIntake(issue, jobs);
+  const boom = () => { throw new Error('boom'); };
+  const rows = [
+    ['a jobs array whose every lookup throws', call(new Proxy([ONE], { get: boom })), LOOKUP_FAILED],
+    ['a __proto__ child key from JSON.parse', call([JSON.parse('{"id":"7-add-a","title":"Add a","issue":7,"stage":"split","children":{"__proto__":101},"childClassifications":{"__proto__":{"type":"bug","risk":"low","pain":"low","surfaces":["logic"]}}}')]), skipped(ONE, '__proto__', RATED)],
+    ['issue as a BigInt', call([{ ...ONE, children: { api: 101 } }], 101n), NO_PARENT],
+    ['issue as a Number object', call([ONE], Object(101)), NO_PARENT],
+    ['a rating frozen by the caller', call([{ ...ONE, childClassifications: Object.freeze({ api: Object.freeze({ ...RATED }) }) }]), skipped(ONE, 'api', RATED)],
+    ['a sparse jobs array', call(Object.assign([], { 1: ONE })), skipped(ONE, 'api', RATED)],
+  ];
+  for (const [probe, actual, expected] of rows) assert.deepEqual(actual, expected, probe);
+});
+
 test('sampling is stable and close to the rate', () => {
   assert.equal(sampled('job-1', 0), false);
   assert.equal(sampled('job-1', 0.5), sampled('job-1', 0.5));
@@ -5462,6 +5712,7 @@ const REQUIRED_ANCHORS = [
   'missingNullSafety',
   'decideFastLane',
   'fastLane',
+  'decideTrackerChildIntake',
 ];
 const REQUIRED_TRACE_ANCHORS = [
   'tryMerge',
@@ -6443,7 +6694,7 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
 test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', () => {
   const READERS = ['specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription', 'missingIoTrace', 'missingSelfCheck', 'sectionTable', 'missingTestImpact', 'missingNullSafety'];
   // Rule anchors added after the readers (#276) follow them.
-  const LATER = ['decideFastLane', 'fastLane'];
+  const LATER = ['decideFastLane', 'fastLane', 'decideTrackerChildIntake'];
   const anchors = DEFAULT_CONFIG.probes.anchors;
   const OLD = anchors.filter((a) => !READERS.includes(a) && !LATER.includes(a));
   assert.deepEqual(anchors, [...OLD, ...READERS, ...LATER]);

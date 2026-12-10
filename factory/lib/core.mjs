@@ -296,6 +296,7 @@ export const DEFAULT_CONFIG = {
       'missingNullSafety',
       'decideFastLane',
       'fastLane',
+      'decideTrackerChildIntake',
     ],
     // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
     traceAnchors: [
@@ -3463,7 +3464,8 @@ export function acceptedPlan(classification, cfg = DEFAULT_CONFIG) {
 const PLAN_FAILED = 'No plan could be made from this classification with the current config.';
 
 /**
- * Does a local split's child skip intake? Only when its ticket carries its own, valid `classification`: the child is
+ * Does a split's child skip intake? (A local child's ticket is passed in directly; a tracker child's is found by decideTrackerChildIntake.)
+ * Only when its ticket carries its own, valid `classification`: the child is
  * then planned as an accepted intake would plan it (acceptedPlan), minus the intake stage, and marked classifiedBy
  * 'decompose'. Otherwise it runs intake: rule no-classification, invalid-classification (with the problems), or
  * plan-failed when the config cannot plan it. Never throws.
@@ -3482,15 +3484,55 @@ export function decideTicketIntake(ticket, cfg = DEFAULT_CONFIG) {
 }
 
 /**
+ * Does the job for tracker issue `issue` skip intake? Only when exactly one job at stage `split` (not the issue's own)
+ * records the issue as a child (`children[key] === issue`), no job has run for the issue yet, and the classification
+ * that job recorded beside it (`childClassifications[key]`) passes decideTicketIntake. Otherwise it falls back to
+ * intake: no-parent, ambiguous-parent, already-run, no-classification, decideTicketIntake's own refusals, or
+ * lookup-failed when reading the jobs throws. It reads only the jobs, never the issue's text. Never throws.
+ */
+export function decideTrackerChildIntake(issue, jobs, cfg = DEFAULT_CONFIG) {
+  try {
+    if (!Number.isSafeInteger(issue) || issue <= 0 || !Array.isArray(jobs)) return { skip: false, rule: 'no-parent' };
+    const plain = jobs.filter(isPlain);
+    const claims = [];
+    for (const job of plain) {
+      if (job.stage !== 'split' || job.issue === issue || !Object.hasOwn(job, 'children') || !isPlain(job.children)) continue;
+      for (const key of Object.keys(job.children)) if (job.children[key] === issue) claims.push({ job, key });
+    }
+    if (!claims.length) return { skip: false, rule: 'no-parent' };
+    if (claims.length > 1) {
+      const named = claims.map(({ job, key }) => `job ${job.id} ticket "${key}"`).join(', ');
+      return { skip: false, rule: 'ambiguous-parent', problems: [`Issue #${issue} is recorded as a child by more than one split: ${named}.`] };
+    }
+    const ran = plain.find((job) => job.issue === issue);
+    if (ran) return { skip: false, rule: 'already-run', problems: [`Issue #${issue} already ran as job ${ran.id} (stage ${ran.stage}), so it goes through intake again.`] };
+    const [{ job, key }] = claims;
+    const rated = Object.hasOwn(job, 'childClassifications') && isPlain(job.childClassifications) && Object.hasOwn(job.childClassifications, key) ? job.childClassifications[key] : undefined;
+    if (rated === undefined) return { skip: false, rule: 'no-classification', problems: [`Job ${job.id} recorded no classification for ticket "${key}".`] };
+    const decided = decideTicketIntake({ classification: rated }, cfg);
+    if (!decided.skip) return decided;
+    return { skip: true, stage: decided.stage, fields: decided.fields, parent: { id: job.id, title: job.title, issue: job.issue }, key, classification: rated };
+  } catch {
+    return { skip: false, rule: 'lookup-failed', problems: ['The split jobs could not be read, so the issue goes through intake.'] };
+  }
+}
+
+/**
  * The intake.md of a pre-scoped ticket's child: the decompose agent's rating, and a warning that no intake agent ran.
- * facts: { title, key, parentId, parentTitle, classification }. Each value is written as one line of text.
+ * facts: { title, key, parentId, parentTitle, classification, parentIssue, issue }; with issue, the text names a tracker child and warns that its issue may have been edited.
+ * Each value is written as one line of text.
  */
 export function renderPrescopedIntake(facts) {
   const f = isPlain(facts) ? facts : {};
   const c = isPlain(f.classification) ? f.classification : {};
   const text = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
   const surfaces = Array.isArray(c.surfaces) ? c.surfaces.map(text).join(', ') : text(c.surfaces);
-  const [key, parentId] = [text(f.key), text(f.parentId)];
+  const [key, parentId, issue, parentIssue] = [text(f.key), text(f.parentId), text(f.issue), text(f.parentIssue)];
+  const provenance = "Its type, risk, pain and surfaces came from that job's decompose ticket, recorded in the parent's job.json. No intake agent checked this request against the code: treat issue.md as the request, not as verified findings, and check its claims yourself.";
+  const filedFrom = parentIssue ? `, filed from issue #${parentIssue}` : '';
+  const summary = issue
+    ? `This job is issue #${issue}, ticket "${key}" of job ${parentId} (${text(f.parentTitle)})${filedFrom}. ${provenance} issue.md is the issue as it reads on the tracker now, and it may have been edited after the ticket was rated: if it asks for more than the rating covers, say so in your own output.`
+    : `This job is ticket "${key}" of job ${parentId} (${text(f.parentTitle)}). ${provenance}`;
   return [
     `# Intake: ${text(f.title)}`.trimEnd(),
     '',
@@ -3501,7 +3543,7 @@ export function renderPrescopedIntake(facts) {
     `**Surfaces:** ${surfaces || 'nothing flagged'}`,
     '',
     '## Summary',
-    `This job is ticket "${key}" of job ${parentId} (${text(f.parentTitle)}). Its type, risk, pain and surfaces came from that job's decompose ticket, recorded in the parent's job.json. No intake agent checked this request against the code: treat issue.md as the request, not as verified findings, and check its claims yourself.`,
+    summary,
     '',
     '## Scope',
     '- In: what issue.md describes.',
