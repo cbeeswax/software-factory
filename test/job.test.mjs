@@ -3263,6 +3263,25 @@ test('split: with GitHub on, tickets are filed on the tracker in dependency orde
   } finally { r.cleanup(); }
 });
 
+test('pre-scoped tickets: an issue job still says it starts intake, and a tracker split never files a classification (AC19)', () => {
+  const r = makeRepo();
+  try {
+    const h = makeHost(r);
+    assert.equal(r.job('create', '7', '--no-setup').code, 0);
+    const id = '7-add-a';
+    assert.ok(h.log().split('\n').some((l) => l.startsWith('issue comment 7 --body ') && l.includes('picked up. Starting intake. To answer the factory')), h.log());
+    assert.equal(r.state(id).stage, 'intake');
+    r.jobFile(id, 'tickets.json', JSON.stringify(PRESCOPED_TICKETS.slice(0, 2)));
+    assert.equal(r.job('intake', id, '--decision', 'split', '--reason', 'pieces').code, 0);
+    const split = r.job('split', id);
+    assert.equal(split.code, 0, split.out);
+    const log = h.log();
+    assert.ok(log.includes('issue create --title Billing API'), log);
+    assert.doesNotMatch(log, /classification|"risk"/);
+    assert.deepEqual([r.state(id).children, r.state(id).tickets], [{ api: 101, docs: 102 }, undefined]);
+  } finally { r.cleanup(); }
+});
+
 test('split: a tracker split cut short by a host failure is not finished locally', () => {
   const r = makeRepo();
   try {
