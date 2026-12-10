@@ -15,6 +15,7 @@ import {
   afterGrill,
   parseGrill,
   renderBriefs,
+  renderPrescopedIntake,
   specSubstance,
 } from '../factory/lib/core.mjs';
 import { readCommitted, staleProblems } from '../bench/bench.mjs';
@@ -3091,6 +3092,118 @@ test('create --parent refuses bad input and creates nothing', () => {
       assert.match(out.out, expected, args.join(' '));
     }
     assert.equal(jobCount(r), count);
+  } finally { r.cleanup(); }
+});
+
+// ---------------------------------------------------------------- pre-scoped tickets: a local split's child may skip intake
+
+const PRESCOPED_TICKETS = [
+  { key: 'api', title: 'Billing API', body: TICKET_BODY, dependsOn: [], classification: { type: 'bug', risk: 'low', pain: 'low', surfaces: ['logic'] } },
+  { key: 'docs', title: 'Billing docs', body: TICKET_BODY, dependsOn: [], classification: { type: 'feature', risk: 'medium', pain: 'high', surfaces: ['docs'] } },
+  { key: 'ui', title: 'Billing page', body: TICKET_BODY, dependsOn: [] },
+];
+
+/** Asserts a child started at intake exactly as one without a classification always has. */
+function assertStartedAtIntake(r, id) {
+  const s = r.state(id);
+  assert.equal(s.stage, 'intake');
+  assert.deepEqual(s.history, [{ stage: 'intake', at: s.createdAt }]);
+  assert.deepEqual([s.type, s.plan, Object.hasOwn(s, 'classifiedBy')], [null, null, false]);
+  assert.equal(existsSync(join(r.root, 'factory', 'jobs', id, 'intake.md')), false);
+}
+
+test('pre-scoped tickets: a split keeps each classification, and a classified child starts planned (AC12, AC14, AC15, AC17, AC19)', () => {
+  const r = makeRepo();
+  try {
+    const parent = splitLocally(r, 'Rebuild billing', PRESCOPED_TICKETS);
+    assert.equal(parent, 'L1-rebuild-billing');
+    const { tickets } = r.state(parent);
+    assert.deepEqual(tickets, PRESCOPED_TICKETS);
+    assert.deepEqual(tickets.slice(0, 2).map((t) => Object.keys(t.classification)), [['type', 'risk', 'pain', 'surfaces'], ['type', 'risk', 'pain', 'surfaces']]);
+    assert.equal(Object.hasOwn(tickets[2], 'classification'), false);
+
+    const made = r.job('create', '--parent', parent, '--ticket', 'api', '--no-setup');
+    assert.equal(made.code, 0, made.out);
+    assert.match(made.out, /Created job L2-billing-api/);
+    assert.match(made.out, /NEXT:.*factory-spec/);
+    const api = r.state('L2-billing-api');
+    assert.deepEqual(
+      [api.stage, api.prevStage, api.waitingFor, api.type, api.risk, api.pain, api.surfaces, api.reviewers.map((x) => x.name), api.planReview, api.classifiedBy],
+      ['spec', null, null, 'bug', 'low', 'low', ['logic'], ['code', 'qa'], false, 'decompose'],
+    );
+    assert.deepEqual(api.plan.stages, ['spec', 'spec check', 'build', 'gate', 'review (code, qa)', 'approve']);
+    assert.deepEqual([api.parent, api.ticket, api.dependsOn, api.source], [parent, 'api', [], 'local']);
+    assert.deepEqual(api.history, [{ stage: 'spec', at: api.createdAt, note: 'intake skipped: ticket "api" was pre-scoped by job L1-rebuild-billing' }]);
+    assert.equal(jobText(r, api.id, 'intake.md'), renderPrescopedIntake({ title: 'Billing API', key: 'api', parentId: parent, parentTitle: 'Rebuild billing', classification: PRESCOPED_TICKETS[0].classification }));
+    assert.ok(jobText(r, api.id, 'issue.md').endsWith(`Part of job ${parent} (Rebuild billing), ticket "api".\n`));
+    assert.match(jobText(r, api.id, 'brief.md'), /^- \*\*Pipeline:\*\* spec → spec check → build → gate → review \(code, qa\) → approve\r?$/m);
+
+    const docs = r.job('create', '--parent', parent, '--ticket', 'docs', '--no-setup');
+    assert.equal(docs.code, 0, docs.out);
+    assert.match(docs.out, /NEXT:.*factory-design/);
+    const d = r.state('L3-billing-docs');
+    assert.deepEqual([d.stage, d.planReview, d.reviewers.map((x) => x.name)], ['design', true, ['code', 'qa', 'security', 'architecture']]);
+    assert.deepEqual(d.plan.stages, ['design', 'spec', 'spec check', 'human plan review', 'build', 'gate', 'review (code, qa, security, architecture)', 'approve']);
+
+    const ui = r.job('create', '--parent', parent, '--ticket', 'ui', '--no-setup');
+    assert.equal(ui.code, 0, ui.out);
+    assert.match(ui.out, /NEXT:.*factory-intake/);
+    assert.doesNotMatch(ui.out, /^Ticket "ui"/m);
+    assertStartedAtIntake(r, 'L4-billing-page');
+
+    const timeLine = (id) => r.job('status', id).out.split(/\r?\n/).find((l) => l.trimStart().startsWith('time:'));
+    assert.doesNotMatch(timeLine(api.id), /intake/);
+    assert.match(timeLine('L4-billing-page'), /intake/);
+  } finally { r.cleanup(); }
+});
+
+test('pre-scoped tickets: split refuses an invalid classification and saves nothing (AC13)', () => {
+  const r = makeRepo();
+  try {
+    assert.equal(r.job('create', '--title', 'Rebuild billing', '--no-setup').code, 0);
+    const id = 'L1-rebuild-billing';
+    assert.equal(r.job('intake', id, '--decision', 'split', '--reason', 'separate pieces').code, 0);
+    const { pain, ...noPain } = PRESCOPED_TICKETS[0].classification;
+    assert.equal(pain, 'low');
+    r.jobFile(id, 'tickets.json', JSON.stringify([{ ...PRESCOPED_TICKETS[0], classification: noPain }, ...PRESCOPED_TICKETS.slice(1)]));
+    const split = r.job('split', id);
+    assert.equal(split.code, 1, split.out);
+    assert.ok(split.out.includes('tickets.json needs fixing:'), split.out);
+    assert.ok(split.out.includes('  - Ticket 1: "classification" is missing "pain".'), split.out);
+    const s = r.state(id);
+    assert.equal(s.stage, 'decompose');
+    assert.equal(Object.hasOwn(s, 'tickets'), false);
+  } finally { r.cleanup(); }
+});
+
+test('pre-scoped tickets: a classification that became invalid after the split falls back to intake (AC16)', () => {
+  const r = makeRepo();
+  try {
+    const parent = splitLocally(r, 'Rebuild billing', PRESCOPED_TICKETS);
+    const file = join(r.root, 'factory', 'jobs', parent, 'job.json');
+    const job = JSON.parse(readFileSync(file, 'utf8'));
+    job.tickets.find((t) => t.key === 'api').classification.risk = 'severe';
+    writeFileSync(file, JSON.stringify(job, null, 2));
+    const made = r.job('create', '--parent', parent, '--ticket', 'api', '--no-setup');
+    assert.equal(made.code, 0, made.out);
+    assert.ok(made.out.includes('Ticket "api" starts at intake: "classification.risk" must be one of: low, medium, high.'), made.out);
+    assertStartedAtIntake(r, 'L2-billing-api');
+  } finally { r.cleanup(); }
+});
+
+test('pre-scoped tickets: sending the child back to intake re-plans it (AC18)', () => {
+  const r = makeRepo();
+  try {
+    const parent = splitLocally(r, 'Rebuild billing', PRESCOPED_TICKETS);
+    const api = startTicket(r, parent, 'api');
+    assert.equal(r.job('block', api, '--reason', 'x').code, 0);
+    assert.equal(r.job('feedback', api, 'rate it again', '--to', 'intake').code, 0);
+    assert.equal(r.state(api).stage, 'intake');
+    r.jobFile(api, 'intake.md', '# Intake\n');
+    const accepted = r.job('intake', api, '--decision', 'accept', '--type', 'feature', '--risk', 'medium', '--surfaces', 'logic', '--reason', 'ok');
+    assert.equal(accepted.code, 0, accepted.out);
+    const s = r.state(api);
+    assert.deepEqual([Object.hasOwn(s, 'classifiedBy'), s.risk, s.stage, s.plan.stages[0]], [false, 'medium', 'design', 'intake']);
   } finally { r.cleanup(); }
 });
 
