@@ -4702,6 +4702,22 @@ test('boundary probes: decideTicketIntake skips intake only for a complete, vali
   assert.equal(decideTicketIntake(twice).fields.risk, 'medium', 'JSON.parse keeps the last classification');
 });
 
+test('probes beyond the spec: decideTicketIntake holds on keys, values and objects JSON or a hand edit could bring', () => {
+  const call = (classification) => decideTicketIntake({ key: 'api', classification });
+  const circular = {};
+  circular.self = circular;
+  const boom = () => { throw new Error('boom'); };
+  const rows = [
+    ['a __proto__ key from JSON.parse', decideTicketIntake(JSON.parse('{"classification":{"type":"feature","risk":"medium","pain":"low","surfaces":[],"__proto__":{"risk":"low"}}}')), invalid(CLS_MSG.unknownKeys('"__proto__"'))],
+    ['a surface with a zero-width space', call({ ...CLS, surfaces: [`logic${String.fromCharCode(0x200b)}`] }), invalid(CLS_MSG.unknownSurfaces(JSON.stringify(`logic${String.fromCharCode(0x200b)}`)))],
+    ['a surface JSON cannot write', call({ ...CLS, surfaces: [circular] }), invalid(CLS_MSG.unknownSurfaces('object'))],
+    ['a getter that throws', call({ ...CLS, get risk() { return boom(); } }), PLAN_FAILED],
+    ['a ticket whose every lookup throws', decideTicketIntake(new Proxy({}, { has: boom, getOwnPropertyDescriptor: boom })), PLAN_FAILED],
+  ];
+  for (const [probe, actual, expected] of rows) assert.deepEqual(actual, expected, probe);
+  assert.equal(call(Object.freeze({ ...CLS })).skip, true, 'a frozen classification is read, not changed');
+});
+
 test('sampling is stable and close to the rate', () => {
   assert.equal(sampled('job-1', 0), false);
   assert.equal(sampled('job-1', 0.5), sampled('job-1', 0.5));
