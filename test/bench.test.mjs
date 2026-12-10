@@ -134,7 +134,7 @@ test('each unasked-question case keeps the job for a human, and the clean twin f
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `unasked-question/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   for (const id of ['bare-protected-name', 'windows-path', 'loose-marker']) assert.deepEqual(fired(id), ['grill:human:auto-answer-held'], id);
   for (const id of ['claims-question', 'claims-label']) assert.deepEqual(fired(id), ['grill:block:grill-format', 'grill:human:auto-answer-held'], id);
-  for (const id of ['clean-answered', 'closing-result']) assert.deepEqual(fired(id), [], id);
+  for (const id of ['clean-answered', 'closing-result', 'clean-bare-name-unprotected-copy', 'clean-bare-name-other-case']) assert.deepEqual(fired(id), [], id);
 });
 
 test('each unchecked-sections case blocks only for the Sections checked table, and the clean twins fire nothing (E9.12 AC15)', () => {
