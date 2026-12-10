@@ -69,6 +69,7 @@ import {
   earlierGapAnswers,
   earlierGrillItems,
   editLesson,
+  extendLessonSet,
   failureSignature,
   findMark,
   finishPrDescription,
@@ -85,6 +86,7 @@ import {
   jobRules,
   lastReviewed,
   learnOnFinish,
+  lessonSet,
   lessonsToFile,
   lessonsToPromote,
   lessonsToRefresh,
@@ -109,6 +111,7 @@ import {
   planStarts,
   promotionOf,
   promotionTicket,
+  readLessonSet,
   renderBrief,
   renderBriefs,
   renderCheck,
@@ -487,16 +490,65 @@ function scopeFor(job) {
   }, cfg);
 }
 
-/** Writes the full brief.md and one brief-<role>.md per stage, while the job is not finished. In stage grill from spec round 2 the full and grill briefs also carry scopeFor's spec scope. */
+/** A filesystem error's code, without its message, which holds an absolute path: e.code when it is a non-empty string, else unknown. */
+const errorCode = (e) => (typeof e?.code === 'string' && e.code ? e.code : 'unknown');
+
+// ------------------------------------------------ lesson sets: the lessons a job reads, fixed when it is planned (#280)
+
+const LESSON_SET_FILE = 'lessons.json';
+const hasLessonSet = (job) => job.lessonSet !== undefined && job.lessonSet !== null;
+
+/** Why a job's lesson set cannot be read, and how to repair it. */
+const unreadableSet = (id, reason) => `Job ${id}'s lesson set, factory/jobs/${id}/${LESSON_SET_FILE}, cannot be read: ${reason}. Repair it: unless the job already waits on a person, run ${SELF} block ${id}; then run ${SELF} feedback ${id} "<why>" --to intake, which clears the set, and the next intake accept makes a new one.`;
+
+/**
+ * The lessons a job reads: `{ ok: true, lessons }` from its lesson set, or from the live memory for a job without one
+ * (whose read error throws, as loadLessons does); `{ ok: false, problem }` when the set cannot be read. Never the live
+ * memory in place of a set: a spec check would pass against a list its brief never showed.
+ */
+function lessonsForJob(job) {
+  if (!hasLessonSet(job)) return { ok: true, lessons: loadLessons() };
+  const file = join(jobDir(job.id), LESSON_SET_FILE);
+  let text = null;
+  // A link or a directory reads as missing: job.mjs writes a plain file, and following a link could hang on a pipe.
+  try { if (lstatSync(file).isFile()) text = readFileSync(file, 'utf8'); } catch { /* missing */ }
+  const read = readLessonSet(text, job.lessonSet);
+  return read.ok ? read : { ok: false, problem: unreadableSet(job.id, read.reason) };
+}
+
+/** The job's lesson set made from the memory now, for `facts` (type and surfaces). Fails when the memory cannot be read. */
+function freezeLessons(facts) {
+  let lessons;
+  // A parse error names no path; any other read error's message does, so only its code is printed.
+  try { lessons = loadLessons(); } catch (e) { fail(`factory/memory/lessons.json cannot be read, so the job's lesson set cannot be made: ${e instanceof SyntaxError ? e.message : errorCode(e)}`); }
+  if (!Array.isArray(lessons)) fail('factory/memory/lessons.json is not a list of lessons, so the job\'s lesson set cannot be made.');
+  return lessonSet(lessons, facts, cfg);
+}
+
+/** Writes lessons.json and records its digest in job.lessonSet (job.json is the caller's to save). Returns null, or why it could not. */
+function writeLessonSet(job, set) {
+  try { writeJobFile(job, LESSON_SET_FILE, set.text); } catch (e) { return `Could not write ${LESSON_SET_FILE} in factory/jobs/${job.id}: ${errorCode(e)}.`; }
+  job.lessonSet = { at: new Date().toISOString(), count: set.count, sha256: set.sha256 };
+  return null;
+}
+
+/**
+ * Writes the full brief.md and one brief-<role>.md per stage, while the job is not finished, from the job's lessons
+ * (lessonsForJob). In stage grill from spec round 2 the full and grill briefs also carry scopeFor's spec scope. Returns
+ * null, or the message saying why the job's lesson set cannot be read, in which case the brief files are left as they are.
+ */
 function writeBrief(job) {
-  if (TERMINAL.includes(job.stage)) return;
-  for (const [name, text] of Object.entries(renderBriefs(job, loadLessons(), cfg, baseCharter(job), earlierFor(job), scopeFor(job)))) writeJobFile(job, name, text);
+  if (TERMINAL.includes(job.stage)) return null;
+  const read = lessonsForJob(job);
+  if (!read.ok) return read.problem;
+  for (const [name, text] of Object.entries(renderBriefs(job, read.lessons, cfg, baseCharter(job), earlierFor(job), scopeFor(job)))) writeJobFile(job, name, text);
+  return null;
 }
 
 function report(job, headline) {
   saveJob(job);
-  writeBrief(job);
-  say(`${headline}\n[${job.id}] stage=${job.stage} round=${job.round}\n${nextHint(job)}`);
+  const problem = writeBrief(job);
+  say(`${headline}\n${problem ? `Briefs not rewritten. ${problem}\n` : ''}[${job.id}] stage=${job.stage} round=${job.round}\n${nextHint(job)}`);
 }
 
 // ---------------------------------------------------------------- commands
@@ -593,7 +645,7 @@ commands.queue = () => {
     } else warning = `Could not read GitHub issues: ${r.err}`;
   }
   if (running.length) {
-    // A job started before role briefs existed has only brief.md until its next report: write the rest now.
+    // A job started before role briefs existed has only brief.md until its next report: write the rest now; a job whose lesson set cannot be read is left as it is.
     const names = Object.keys(renderBriefs(running[0], [], cfg, []));
     for (const j of running) if (names.some((n) => !existsSync(join(jobDir(j.id), n)))) writeBrief(j);
   }
@@ -718,17 +770,18 @@ function createTicketJob({ _, flags }) {
 }
 
 /**
- * Claims the job's directory, cuts its worktree, and saves it in intake (or, for a pre-scoped ticket, planned at design or spec) before setup runs.
+ * Claims the job's directory, cuts its worktree, and saves it in intake (or, for a pre-scoped ticket, planned at design or spec) before setup runs. A planned job's lesson set is made from the memory before the directory is claimed, and written with the job.
  * planned: null, or decideTicketIntake's stage and fields with the history note and the generated intake.md text.
  */
 function startJob({ issue, url, title, issueText, setup, planned = null, extra = {} }) {
+  const lessons = planned ? freezeLessons(planned.fields) : null;
   const idBase = issue ? `${issue}-${slugify(title)}` : nextLocalId(listJobIds(), slugify(title));
   let id = idBase;
   for (let n = 2; existsSync(jobDir(id)); n++) id = `${idBase}-r${n}`;
   // The directory is the claim: two creates that picked the same id cannot both write it.
   mkdirSync(JOBS_DIR, { recursive: true });
   let claimError = null;
-  try { mkdirSync(jobDir(id)); } catch (e) { claimError = typeof e.code === 'string' && e.code ? e.code : 'unknown'; }
+  try { mkdirSync(jobDir(id)); } catch (e) { claimError = errorCode(e); }
   if (claimError === 'EEXIST') fail(`Job ${id} is being created by another command. Run queue again.`);
   if (claimError) fail(`Could not claim the job directory for ${id}: ${claimError}`);
   const base = baseBranch();
@@ -753,6 +806,11 @@ function startJob({ issue, url, title, issueText, setup, planned = null, extra =
     type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], specSignatures: [], settledSpecRounds: [], reviewSignatures: [], sloppyWork: [], usage: [], pr: null, createdAt: now, updatedAt: now,
     history: [planned ? { stage, at: now, note: planned.note } : { stage, at: now }], ...planned?.fields, ...extra,
   };
+  if (lessons) {
+    // Left like an issue.md write error: the claimed directory and the worktree stay, with no job.json.
+    const unwritten = writeLessonSet(job, lessons);
+    if (unwritten) fail(unwritten);
+  }
   writeJobFile(job, 'issue.md', issueText);
   if (planned) writeJobFile(job, 'intake.md', planned.intakeText);
   saveJob(job);
@@ -796,6 +854,9 @@ commands.intake = ({ _, flags }) => {
   const unknown = surfaces.filter((s) => !SURFACES.includes(s));
   if (unknown.length) fail(`Unknown surfaces: ${unknown.join(', ')}. Allowed: ${SURFACES.join(', ')}`);
   if (!existsSync(join(jobDir(job.id), 'intake.md'))) fail(`intake.md is missing from ${jobDir(job.id)}. The intake agent must write it before the job is accepted.`);
+  // The plan is set now, so the lessons the job reads are fixed now; any earlier set is replaced.
+  const unwritten = writeLessonSet(job, freezeLessons({ type, surfaces }));
+  if (unwritten) fail(unwritten);
   const { stage, fields } = acceptedPlan({ type, risk, pain, surfaces }, cfg);
   Object.assign(job, fields);
   // Re-planned by intake now, so no longer the decompose agent's rating.
@@ -921,8 +982,10 @@ commands.grill = ({ _, flags }) => {
   const text = readFileSync(join(jobDir(job.id), file), 'utf8');
   const spec = readFileSync(join(jobDir(job.id), 'spec.md'), 'utf8');
   const grill = parseGrill(text);
-  // A broken memory never lets a spec check through unchecked: a parse error throws here, and a value that is not a list fails.
-  const lessons = loadLessons();
+  // A job with a lesson set is checked against it, never the live memory, and a set that cannot be read fails. A job without one reads the live memory: a parse error throws here, and a value that is not a list fails.
+  const read = lessonsForJob(job);
+  if (!read.ok) fail(read.problem);
+  const { lessons } = read;
   if (!Array.isArray(lessons)) fail('factory/memory/lessons.json is not a list of lessons, so the lessons waiting for a check cannot be read.');
   const waiting = waitingLessonsFor(job, lessons, cfg).map(({ id, text: lessonText }) => ({ id, text: lessonText }));
   const lessonRows = missingLessonRows({ text, file, result: flags.result, waiting });
@@ -1402,21 +1465,51 @@ function reworkScopeFacts(job) {
 
 /**
  * Adds the surfaces and reviewers the diff touches but the job's classification missed (decideReroute, add-only), records them in
- * job.reroutes, and says what was added under "## Re-route" in the gate file. Returns what was added.
+ * job.reroutes, and, for a job with a lesson set, adds the lessons for the new surfaces (extendLessonSet) and saves job.json at once;
+ * a problem is stored as the entry's lessonsProblem. Says what was added under "## Re-route" in the gate file. Returns what was added.
  */
 function applyReroute(job, file, files) {
   const d = decideReroute({ job, files }, cfg);
   const { surfaces, reviewers } = d.added;
-  if (surfaces.length) {
+  const entry = surfaces.length ? { round: job.round, at: new Date().toISOString(), gated: job.lastGate.head, surfaces: surfaces.map((s) => ({ name: s.name, paths: s.paths.slice(0, 20) })), reviewers } : null;
+  if (entry) {
     job.surfaces = d.surfaces;
     job.reroutes = job.reroutes || [];
-    job.reroutes.push({ round: job.round, at: new Date().toISOString(), gated: job.lastGate.head, surfaces: surfaces.map((s) => ({ name: s.name, paths: s.paths.slice(0, 20) })), reviewers });
+    job.reroutes.push(entry);
   }
   if (reviewers.length) job.reviewers = d.reviewers;
   if (d.stages) job.plan.stages = d.stages;
+  if (entry && hasLessonSet(job)) {
+    const problem = extendLessons(job, entry);
+    if (problem) entry.lessonsProblem = problem;
+  }
   const text = readFileSync(join(jobDir(job.id), file), 'utf8').trimEnd();
   writeJobFile(job, file, `${text}\n\n## Re-route\n\n${renderReroute(d.added)}`);
   return d.added;
+}
+
+/**
+ * Adds to the job's lesson set each lesson in the memory that applies to its grown surfaces, records their ids as the
+ * re-route entry's lessons, and saves job.json at once, so the file and its digest are not left apart while the gate goes
+ * on. Returns null, or why the set was not extended; never throws, so the gate always goes on.
+ */
+function extendLessons(job, entry) {
+  try {
+    const read = lessonsForJob(job);
+    if (!read.ok) return read.problem;
+    let memory;
+    try { memory = loadLessons(); } catch { return 'factory/memory/lessons.json cannot be read, so the job\'s lesson set was not extended.'; }
+    if (!Array.isArray(memory)) return 'factory/memory/lessons.json is not a list of lessons, so the job\'s lesson set was not extended.';
+    const set = extendLessonSet(read.lessons, memory, { type: job.type, surfaces: job.surfaces }, cfg);
+    if (!set.added.length) return null;
+    const unwritten = writeLessonSet(job, set);
+    if (unwritten) return unwritten;
+    entry.lessons = set.added;
+    saveJob(job);
+    return null;
+  } catch (e) {
+    return `The job's lesson set was not extended: ${errorCode(e)}.`;
+  }
 }
 
 /** The ticket comment for reviewers added at the gate. */
@@ -2031,6 +2124,8 @@ commands.feedback = ({ _, flags }) => {
   const prev = job.prevStage;
   const to = flags.to || (prev === 'approve' || prev === 'review' || prev === 'gate' ? 'build' : prev === 'grill' ? 'spec' : prev);
   if (!['intake', 'design', 'spec', 'build'].includes(to)) fail(`Cannot resume into "${to}". Use --to intake, design, spec or build.`);
+  // Back to intake, the job is planned again: its next accept makes a new lesson set (this also repairs a broken one).
+  if (to === 'intake') job.lessonSet = null;
   if (to === 'build' && (prev === 'approve' || prev === 'review')) job.round += 1;
   if (to === 'build') job.gateFailures = 0;
   job.gateSignatures = [];
@@ -2222,7 +2317,9 @@ commands.brief = ({ _, flags }) => {
   const role = flags.role ?? null;
   if (role !== null && !BRIEF_ROLES.includes(role)) fail(`--role must be one of: ${BRIEF_ROLES.join(', ')}. Omit --role for the full brief.`);
   const job = loadJob(_[0]);
-  say(renderBrief(job, loadLessons(), cfg, baseCharter(job), role, earlierFor(job), scopeFor(job)));
+  const read = lessonsForJob(job);
+  if (!read.ok) fail(read.problem);
+  say(renderBrief(job, read.lessons, cfg, baseCharter(job), role, earlierFor(job), scopeFor(job)));
 };
 
 const csv = (v) => (v && v !== true ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : []);
@@ -2391,7 +2488,7 @@ commands.lesson = ({ _, flags }) => {
     if (!id || reopen === Object.hasOwn(flags, 'check')) fail(LESSON_USAGE);
     lessons = changePromotion(lessons, id, reopen ? { reopen: true } : { landed: { check: flags.check } }, cfg).lessons;
     saveMemory(lessons);
-    say(reopen ? `Lesson ${id} waits for a check again.` : `Lesson ${id}'s check landed: ${promotionOf(find(id), cfg).check}. Jobs are no longer held to it.`);
+    say(reopen ? `Lesson ${id} waits for a check again.` : `Lesson ${id}'s check landed: ${promotionOf(find(id), cfg).check}. Jobs planned from now on are no longer held to it; jobs planned while it waited still answer it.`);
     return fileLessonTickets(lessons);
   }
   if (action === 'file') {
