@@ -567,10 +567,10 @@ export function jobOnlyFindings(main, own) {
 }
 
 /**
- * Is this job in the fast lane: no design stage, one reviewer (code), and no spec check unless planJob's front-page rule adds one? Decided from type, risk, pain and
- * surfaces, and at the gate also from the changed paths (`files`): each must be trivial, that is under fastLane.paths,
- * outside fastLane.exclude, approval.escalatePaths and the charter, and of no surface but docs. Never throws; anything
- * it cannot read keeps the job out of the lane.
+ * Is this job in the fast lane: no design stage, one reviewer (code), and no spec check unless planJob's front-page rule
+ * adds one? Decided from type, risk, pain and surfaces, and at the gate also from the changed paths (`files`): each must
+ * be trivial, that is under fastLane.paths, outside fastLane.exclude, approval.escalatePaths and the charter, and of no
+ * surface but docs. Never throws; anything it cannot read keeps the job out of the lane.
  */
 export function decideFastLane(input, cfg = DEFAULT_CONFIG) {
   try {
