@@ -81,6 +81,8 @@ test('each unprobed-rule case fires only its intended rules, and the clean twins
   // #221: an anchor named only under Assumptions, and one a Plan helper reaches in the same file, each owe the section.
   assert.deepEqual([fired('assumptions-only'), fired('plan-edits-helper')], [['spec:block:probes-missing'], ['spec:block:probes-missing']]);
   assert.deepEqual(fired('clean-helper-elsewhere'), [], 'a helper only a non-rule uses in its file, or a rule in another file or a test, owes nothing');
+  // #282: the I/O trace step reader is a rule anchor, so a spec that changes it owes the section.
+  assert.deepEqual(fired('trace-reader-no-section'), ['spec:block:probes-missing']);
 });
 
 test('each untraced-criterion case blocks only for its Self-check rule, and the clean twins fire nothing', () => {

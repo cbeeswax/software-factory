@@ -25,6 +25,7 @@ import {
   waitingLessonsFor,
 } from '../factory/lib/core.mjs';
 import { readCommitted, staleProblems } from '../bench/bench.mjs';
+import { FX_PACK, FX_SPEC, FX_SRC } from './context-pack-fixtures.mjs';
 
 const SHARDS = 4;
 const rawShard = new URL(import.meta.url).searchParams.get('shard');
@@ -2724,6 +2725,106 @@ test('Self-check: spec-done refuses a spec without the section, writes probes-1.
     assert.deepEqual(refusals(noneDir), [['spec-no-criteria', undefined]], 'refused only for having no criteria');
     assert.ok(!existsSync(join(noneDir, 'probes-1.md')), 'that refusal writes no probes file');
   } finally { r.cleanup(); }
+});
+
+// A feature job in spec with src/flow.mjs staged in its worktree and spec.md holding `spec` (#282).
+function packJob(r, title, spec = FX_SPEC) {
+  const id = toBuild(r, title, undefined, 'feature');
+  stage(r, id, { 'src/flow.mjs': FX_SRC });
+  r.jobFile(id, 'spec.md', spec);
+  return id;
+}
+const packFile = (r, id) => join(r.root, 'factory', 'jobs', id, 'context.md');
+const firstLine = (out) => out.split('\n')[0];
+
+test('Context pack: spec-done writes context.md from the accepted spec and the worktree before the spec check (#282 AC17)', () => {
+  const r = makeRepo();
+  try {
+    const id = packJob(r, 'Pack a feature');
+    const before = r.state(id).sloppyWork;
+    const out = r.job('spec-done', id);
+    assert.deepEqual([out.code, r.state(id).stage], [0, 'grill'], out.out);
+    assert.equal(readFileSync(packFile(r, id), 'utf8'), FX_PACK);
+    assert.equal(firstLine(out.out), 'Spec written. It goes to the spec check next.');
+    assert.deepEqual(r.state(id).sloppyWork, before);
+  } finally { r.cleanup(); }
+});
+
+test('Context pack: a job without a spec check gets context.md too (#282 AC18)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Pack a chore');
+    stage(r, id, { 'src/flow.mjs': FX_SRC });
+    r.jobFile(id, 'spec.md', FX_SPEC);
+    const out = r.job('spec-done', id);
+    assert.deepEqual([out.code, r.state(id).stage], [0, 'build'], out.out);
+    assert.ok(readFileSync(packFile(r, id), 'utf8').startsWith('# Context pack\n'));
+  } finally { r.cleanup(); }
+});
+
+test('Context pack: every accepted spec-done rebuilds context.md and a refused one leaves it alone (#282 AC19)', () => {
+  const r = makeRepo();
+  try {
+    const x = packJob(r, 'Pack round one');
+    specRound1(r, x);
+    const a = readFileSync(packFile(r, x), 'utf8');
+    r.jobFile(x, 'spec.md', '# Spec\n\nNo criteria.\n');
+    assert.equal(r.job('spec-done', x).code, 1);
+    assert.equal(readFileSync(packFile(r, x), 'utf8'), a);
+    r.jobFile(x, 'spec.md', FX_SPEC);
+    const accepted = r.job('spec-done', x);
+    assert.equal(accepted.code, 0, accepted.out);
+    assert.equal(readFileSync(packFile(r, x), 'utf8'), a);
+
+    const y = packJob(r, 'Pack round two');
+    specRound1(r, y);
+    r.jobFile(y, 'spec.md', FX_SPEC.replace('`greet`', '`main`'));
+    assert.equal(r.job('spec-done', y).code, 0);
+    const b = readFileSync(packFile(r, y), 'utf8');
+    assert.ok(b.includes('### `main` (src/flow.mjs:6)') && !b.includes('### `greet`'), b);
+
+    const refused = packJob(r, 'Pack refused', '# Spec\n\nNo criteria.\n');
+    assert.equal(r.job('spec-done', refused).code, 1);
+    assert.ok(!existsSync(packFile(r, refused)));
+  } finally { r.cleanup(); }
+});
+
+test('Context pack: a likely secret, a cap of 0 or a failed write leaves no context.md and the spec still goes on (#282 AC20, AC21)', () => {
+  const r = makeRepo();
+  const off = makeRepo({ contextPack: { maxBytes: 0 } });
+  try {
+    const key = 'AKIA' + 'ABCDEFGHIJKLMNOP';
+    const id = packJob(r, 'Pack a secret');
+    specRound1(r, id);
+    assert.ok(existsSync(packFile(r, id)));
+    stage(r, id, { 'src/flow.mjs': FX_SRC.replace("  return 'hi ' + name;", `  return '${key}';`) });
+    reviseSpec(r, id);
+    const before = r.state(id).sloppyWork;
+    const out = r.job('spec-done', id);
+    assert.deepEqual([out.code, r.state(id).stage], [0, 'grill'], out.out);
+    assert.equal(firstLine(out.out), 'Spec written. It goes to the spec check next. context.md not written: the secrets scan found aws-access-key at src/flow.mjs:3.');
+    assert.ok(!existsSync(packFile(r, id)));
+    assert.ok(!out.out.includes(key));
+    const dir = join(r.root, 'factory', 'jobs', id);
+    for (const name of readdirSync(dir)) assert.ok(!readFileSync(join(dir, name), 'utf8').includes(key), name);
+    assert.deepEqual(r.state(id).sloppyWork, before);
+
+    const quiet = packJob(off, 'Pack turned off');
+    writeFileSync(packFile(off, quiet), 'stale\n');
+    const offOut = off.job('spec-done', quiet);
+    assert.equal(offOut.code, 0, offOut.out);
+    assert.ok(firstLine(offOut.out).endsWith(' context.md not written: contextPack.maxBytes is 0.'), offOut.out);
+    assert.ok(!existsSync(packFile(off, quiet)));
+
+    const blocked = packJob(r, 'Pack cannot be written');
+    mkdirSync(packFile(r, blocked));
+    const blockedBefore = r.state(blocked).sloppyWork;
+    const blockedOut = r.job('spec-done', blocked);
+    assert.deepEqual([blockedOut.code, r.state(blocked).stage], [0, 'grill'], blockedOut.out);
+    assert.match(firstLine(blockedOut.out), /^Spec written\. It goes to the spec check next\. context\.md not written: it could not be written \((?:[A-Z]+|unknown)\)\.$/);
+    assert.ok(statSync(packFile(r, blocked)).isDirectory());
+    assert.deepEqual(r.state(blocked).sloppyWork, blockedBefore);
+  } finally { r.cleanup(); off.cleanup(); }
 });
 
 test('Self-check: spec-done names two or three failed checks in one sentence and one probes file (#214 AC16)', () => {

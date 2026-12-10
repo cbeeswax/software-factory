@@ -1,8 +1,8 @@
 {
   "version": 1,
   "config": "DEFAULT_CONFIG + autoMerge on, audit rate 0",
-  "cases": { "total": 272, "planted": 161, "clean": 111 },
-  "detection": { "detected": 159, "planted": 161, "rate": 0.988 },
+  "cases": { "total": 273, "planted": 162, "clean": 111 },
+  "detection": { "detected": 160, "planted": 162, "rate": 0.988 },
   "falsePositives": { "fired": 0, "clean": 111, "rate": 0 },
   "unsupportedProbes": [],
   "byClass": {
@@ -34,7 +34,7 @@
     "unchecked-sections": { "planted": 4, "detected": 4, "clean": 2, "fired": 0 },
     "undecided-table": { "planted": 6, "detected": 6, "clean": 4, "fired": 0 },
     "unlocked-dependency": { "planted": 3, "detected": 3, "clean": 1, "fired": 0 },
-    "unprobed-rule": { "planted": 8, "detected": 8, "clean": 4, "fired": 0 },
+    "unprobed-rule": { "planted": 9, "detected": 9, "clean": 4, "fired": 0 },
     "unproven-claim": { "planted": 6, "detected": 6, "clean": 2, "fired": 0 },
     "untested-change": { "planted": 5, "detected": 5, "clean": 3, "fired": 0 },
     "untraced-criterion": { "planted": 3, "detected": 3, "clean": 2, "fired": 0 }
@@ -310,6 +310,7 @@
     "unprobed-rule/plan-edits-helper": "detected",
     "unprobed-rule/reader-no-section": "detected",
     "unprobed-rule/syntax-rows-only": "detected",
+    "unprobed-rule/trace-reader-no-section": "detected",
     "unproven-claim/build-without-spec": "detected",
     "unproven-claim/clean-all-evidence": "ok",
     "unproven-claim/criterion-missing-from-build": "detected",
