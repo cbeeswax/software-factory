@@ -358,7 +358,7 @@
   },
   {
     "id": "L26",
-    "text": "comment() in factory/bin/job.mjs now blanks local roots (ROOT, job.worktree, os.tmpdir(), os.homedir()) before posting, but the PR body (gh pr create/edit) and split child tickets are posted verbatim. When a spec puts data into either, list each field with its source in one table and keep every local path out. Word a block reason so it still reads once its local paths are blanked.",
+    "text": "Word a block reason so it still reads once its local paths are blanked.",
     "agents": [
       "spec",
       "grill"
@@ -375,7 +375,17 @@
     ],
     "seen": 3,
     "createdAt": "2026-12-05T06:14:50.092Z",
-    "updatedAt": "2026-12-07T15:49:12.918Z"
+    "updatedAt": "2026-12-10T19:33:19.539Z",
+    "promotion": {
+      "state": "landed",
+      "kind": "spec-done",
+      "draft": null,
+      "issue": null,
+      "filedAt": null,
+      "check": "hostText in factory/bin/job.mjs and the body-sink scan in test/core.test.mjs",
+      "landedAt": "2026-12-10T19:33:20.463Z",
+      "since": "2026-12-10T19:33:19.539Z"
+    }
   },
   {
     "id": "L27",
