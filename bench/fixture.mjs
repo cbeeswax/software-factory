@@ -43,3 +43,6 @@ const PATTERNS = { 'ts-ignore': ['@ts-', 'ignore'], 'it-skip': ['it.', 'skip('],
 
 export const credential = (kind) => CREDENTIALS[kind]();
 export const pattern = (kind) => PATTERNS[kind].join('');
+
+// The "## Sections checked" table `grill` needs in every spec check file (E9.12): one readable row, then a blank line.
+export const SECTIONS_CHECKED = '## Sections checked\n| Section | Checked | Raised |\n|---|---|---|\n| ## Acceptance criteria | AC1 | none |\n\n';

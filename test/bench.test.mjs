@@ -135,6 +135,12 @@ test('each unasked-question case keeps the job for a human, and the clean twin f
   for (const id of ['clean-answered', 'closing-result']) assert.deepEqual(fired(id), [], id);
 });
 
+test('each unchecked-sections case blocks only for the Sections checked table, and the clean twins fire nothing (E9.12 AC15)', () => {
+  const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `unchecked-sections/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
+  for (const id of ['no-table', 'no-table-clear', 'placeholder-row', 'spec-run-no-table']) assert.deepEqual(fired(id), ['grill:block:sections-unchecked'], id);
+  for (const id of ['clean-checked', 'clean-checked-clear']) assert.deepEqual(fired(id), [], id);
+});
+
 test('each recurring-lesson case blocks only for the unanswered lesson, and the clean twins fire nothing', () => {
   const fired = (id) => evaluate(cases.find((c) => c.id === `recurring-lesson/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
   for (const id of ['no-row', 'commented-row', 'gap-cleared', 'short-reason']) {

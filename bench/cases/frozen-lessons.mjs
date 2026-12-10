@@ -1,10 +1,10 @@
-import { defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
+import { SECTIONS_CHECKED, defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
 
 // Issue #280: a job's lessons are fixed when it is planned. `grill` checks the waiting lessons of the job's lesson set
 // (readLessonSet, then waitingLessonsFor), not the live memory, and refuses a set whose text no longer matches its sha256.
 // `frozen.memory` is the memory when the job was planned; `memory` is the live memory. Every grill is recurring-lesson.mjs's clean shape.
 const grill = (lessons = '') => [
-  '# Spec check, round 1: REVISE', '', '## Verdict', 'One gap, settled by the code.', '', '## Questions for a human', 'None.', '',
+  '# Spec check, round 1: REVISE', '', '## Verdict', 'One gap, settled by the code.', '', SECTIONS_CHECKED, '## Questions for a human', 'None.', '',
   '## Gaps the spec writer should close', '- **Gap:** what an empty list returns.', '  **Answer:** edit `src/app.js` to return early.', '  **Repeats:** no', '  **Needs a human:** no', '',
   '## Claims checked', 'The spec\'s claim about `src/app.js` holds.', '', ...(lessons ? [lessons, ''] : [])].join('\n');
 const table = ['## Lessons waiting for a check', '| Lesson | Result | Reason |', '|---|---|---|', '| L7 | met | the spec returns null for an empty list, as the lesson asks |'].join('\n');

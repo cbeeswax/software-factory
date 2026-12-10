@@ -42,6 +42,7 @@ import {
   missingIoTrace,
   missingLessonRows,
   missingNullSafety,
+  missingSectionsChecked,
   missingSelfCheck,
   missingTestImpact,
   parseGrill,
@@ -147,6 +148,10 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     for (const r of fixture.reviews ?? []) if (!checkReview(r.text, r.verdict).length) signals.push(...citations('review', r.text, touched, r.name));
     // The spec check's write-time refusal: a grill fixture is a REVISE file unless it says clear, as `grill` reads no format for clear.
     if (fixture.grill !== undefined && fixture.grillResult !== 'clear') signals.push(...grillFormatProblems(parseGrill(fixture.grill)).map(() => ({ probe: 'grill', outcome: 'block', rule: 'grill-format' })));
+    // Sections checked (E9.12): `grill` refuses the file, for every result, without a readable table of the sections it read.
+    if (typeof fixture.grill === 'string') {
+      signals.push(...missingSectionsChecked({ text: fixture.grill, file: 'grill-1.md' }).map(() => ({ probe: 'grill', outcome: 'block', rule: 'sections-unchecked' })));
+    }
     // Lessons waiting for a check: `grill` refuses the file, for every result, without a readable row for each.
     if (Array.isArray(fixture.waiting) && typeof fixture.grill === 'string') {
       const rows = missingLessonRows({ text: fixture.grill, file: 'grill-1.md', result: fixture.grillResult ?? 'revise', waiting: fixture.waiting });
@@ -224,10 +229,10 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
       }
     }
     if (Array.isArray(fixture.specRuns)) {
-      // Spec-check rounds of one job, each through earlierGapAnswers, parseGrill and afterGrill as `grill` runs them: a
-      // round that leaves an earlier item unanswered is refused, and the first stall goes to a human. A round's `settle`
-      // ('accepted' or 'answered', with `by: 'human'` for a person's approval) settles it as job.mjs records it, and an
-      // item a later round restates is counted (#247).
+      // Spec-check rounds of one job, each through earlierGapAnswers, missingSectionsChecked, parseGrill and afterGrill as
+      // `grill` runs them: a round that leaves an earlier item unanswered or has no readable Sections checked table is
+      // refused, and the first stall goes to a human. A round's `settle` ('accepted' or 'answered', with `by: 'human'` for
+      // a person's approval) settles it as job.mjs records it, and an item a later round restates is counted (#247).
       let specSignatures = [];
       let settled = [];
       const texts = {};
@@ -237,6 +242,7 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
         const runJob = { ...job, specRound: round, specSignatures, history: [] };
         const answers = earlierGapAnswers({ text: grill, file: `grill-${round}.md`, result, earlier: earlierGrillItems(runJob, texts) });
         if (answers.problems.length) { signals.push({ probe: 'grill', outcome: 'block', rule: 'earlier-gaps' }); break; }
+        if (missingSectionsChecked({ text: grill, file: `grill-${round}.md` }).length) { signals.push({ probe: 'grill', outcome: 'block', rule: 'sections-unchecked' }); break; }
         texts[round] = grill;
         specs[round] = spec;
         if (result === 'revise' || result === 'ask') {

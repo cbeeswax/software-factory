@@ -1,4 +1,4 @@
-import { defineCase as c, fixture as f } from '../fixture.mjs';
+import { SECTIONS_CHECKED, defineCase as c, fixture as f } from '../fixture.mjs';
 
 // A spec check that raises again an item an earlier settled round closed (#247): a question a human answered, or any
 // item of a round whose recommended answers were accepted. The detector only counts, so a planted case's one signal is
@@ -9,7 +9,7 @@ const SPEC_B = SPEC_A.replace('null.', 'null.\n- [ ] AC2: a list of one gives it
 const SPEC_B_AC1 = SPEC_B.replace('an empty list gives null.', 'an empty list throws an error.');
 const earlierGaps = (rows) => (rows.length ? `## Earlier gaps\n| Gap | Closed | Where |\n|---|---|---|\n${rows.map((r) => `${r}\n`).join('')}\n` : '');
 const grillFile = ({ result, questions = 'None.\n', gaps = 'None.\n', earlier = [] }) =>
-  `# Spec check, round 1: ${result}\n\n## Verdict\nv.\n\n${earlierGaps(earlier)}## Questions for a human\n${questions}\n## Gaps the spec writer should close\n${gaps}\n## Claims checked\nc.\n`;
+  `# Spec check, round 1: ${result}\n\n## Verdict\nv.\n\n${SECTIONS_CHECKED}${earlierGaps(earlier)}## Questions for a human\n${questions}\n## Gaps the spec writer should close\n${gaps}\n## Claims checked\nc.\n`;
 // A question item with its marker; `repeats` adds a Repeats: no line above the marker.
 const question = (text, marker, repeats = false) => `1. **${text}**\n   - Recommended: A.\n${repeats ? '   - Repeats: no\n' : ''}   - ${marker}\n`;
 const gap = (text) => `- **Gap:** ${text}\n  **Answer:** decide it in the spec.\n  **Needs a human:** no\n`;

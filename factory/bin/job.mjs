@@ -100,6 +100,7 @@ import {
   missingLessonRows,
   missingNullSafety,
   missingProbesBeyond,
+  missingSectionsChecked,
   missingSelfCheck,
   missingTestImpact,
   needsRegeneration,
@@ -139,6 +140,7 @@ import {
   sloppyEntry,
   sloppyTally,
   slugify,
+  specCheckRecord,
   splitTime,
   stageDurations,
   stalledJobs,
@@ -805,7 +807,7 @@ function startJob({ issue, url, title, issueText, setup, planned = null, extra =
   const job = {
     id, issue, url, title, source: issue ? 'issue' : 'local', branch, base, baseRef, worktree,
     stage, prevStage: null, waitingFor: null, round: 1, baseRounds: 0, specRound: 1, risk: null, pain: null, surfaces: [], reviewers: [],
-    type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], specSignatures: [], settledSpecRounds: [], reviewSignatures: [], sloppyWork: [], usage: [], pr: null, createdAt: now, updatedAt: now,
+    type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], specSignatures: [], settledSpecRounds: [], specCheckRounds: [], reviewSignatures: [], sloppyWork: [], usage: [], pr: null, createdAt: now, updatedAt: now,
     history: [planned ? { stage, at: now, note: planned.note } : { stage, at: now }], ...planned?.fields, ...extra,
   };
   if (lessons) {
@@ -1017,10 +1019,12 @@ commands.grill = ({ _, flags }) => {
   const rewrite = format.length ? [`${file} is not in the format the factory reads (see "Output" in .claude/agents/factory-grill.md). Rewrite it; it has:`, ...format.map((p) => `- ${p}`)] : [];
   // Every earlier item the brief lists needs its row, for clear too, so no round leaves one unanswered.
   const earlierGaps = earlierGapAnswers({ text, file, result: flags.result, earlier: earlierFor(job) });
-  // A waiting lesson needs its row for clear too: a clear spec check that skipped one is the recurrence this stops.
-  if (beyond.length || lessonRows.length || earlierGaps.problems.length || format.length) {
-    const message = [...beyond, ...lessonRows, ...earlierGaps.problems].map((p) => p.message).concat(rewrite).join('\n');
-    refuseSloppy(job, detectedSloppy('grill', { beyond, lessonRows, earlierGaps: earlierGaps.problems, format }), message);
+  const sectionsChecked = missingSectionsChecked({ text, file });
+  // A waiting lesson, an earlier item and the Sections checked table need their rows for clear too: a clear spec check
+  // that skipped one is the recurrence this stops.
+  if (beyond.length || lessonRows.length || earlierGaps.problems.length || sectionsChecked.length || format.length) {
+    const message = [...beyond, ...lessonRows, ...earlierGaps.problems, ...sectionsChecked].map((p) => p.message).concat(rewrite).join('\n');
+    refuseSloppy(job, detectedSloppy('grill', { beyond, lessonRows, earlierGaps: earlierGaps.problems, format, sectionsChecked }), message);
   }
   // The spec as this round checked it: the same text the stall brake hashes below, written before any state changes.
   writeJobFile(job, 'spec-' + job.specRound + '.md', spec);
@@ -1040,6 +1044,9 @@ commands.grill = ({ _, flags }) => {
   // Committed paths, so a recommendation naming a protected file without its folder still holds.
   const files = job.worktree && existsSync(job.worktree) ? git(['ls-files', '-z'], job.worktree).split('\0').filter(Boolean) : null;
   const next = afterGrill(job, flags.result, cfg, grill, probes.problems, files, spec, earlierGaps.open);
+  // What this accepted round raised, kept whatever the outcome below: nothing clears it, so stats can count gaps per round.
+  const checked = specCheckRecord({ round: job.specRound, result: flags.result, grill, open: earlierGaps.open, at: new Date().toISOString() });
+  if (checked) job.specCheckRounds = [...(Array.isArray(job.specCheckRounds) ? job.specCheckRounds : []), checked];
   if (next.record) job.specSignatures = [...(Array.isArray(job.specSignatures) ? job.specSignatures : []), next.record];
   const probeFile = flags.result === 'clear' && probes.problems.length ? writeProbes(job, [{ title: 'Boundary probes', ...probes }]) : null;
   if (flags.result !== 'clear') recordMistake(job, 'spec', flags.result === 'ask' ? 'spec-open-question' : 'spec-gap', flags.summary === true ? file : flags.summary || file);

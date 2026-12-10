@@ -1,10 +1,10 @@
-import { defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
+import { SECTIONS_CHECKED, defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
 
 // Issue #43: the factory answers the spec check's questions itself only when the file is in the template's
 // exact shape, every marker is `no`, and no answer names an absolute path or a protected file in any form.
 const ANSWER = 'edit `src/app.js` to return early.';
 const grill = ({ answer = ANSWER, marker = 'no', claims = 'The spec\'s claim about `src/app.js` holds.' } = {}) => [
-  '# Spec check, round 1: REVISE', '', '## Verdict', 'One gap, settled by the code.', '', '## Questions for a human', 'None.', '',
+  '# Spec check, round 1: REVISE', '', '## Verdict', 'One gap, settled by the code.', '', SECTIONS_CHECKED, '## Questions for a human', 'None.', '',
   '## Gaps the spec writer should close', '- **Gap:** what an empty list returns.', `  **Answer:** ${answer}`, '  **Repeats:** no', `  **Needs a human:** ${marker}`, '',
   '## Claims checked', claims, ''].join('\n');
 const code = d('src/app.js', { add: ['export const first = (xs) => (xs.length ? xs[0] : null);'] });

@@ -1,10 +1,10 @@
-import { defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
+import { SECTIONS_CHECKED, defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
 
 // Issue #152: a lesson seen memory.promoteAfter times waits for a check, and until the check lands, `grill` refuses
 // a spec check, clear included, without one readable row for it in the "## Lessons waiting for a check" table.
 // Every grill here is the clean shape of unasked-question.mjs (one gap with a recommendation), so no other probe fires.
 const grill = (lessons = '') => [
-  '# Spec check, round 1: REVISE', '', '## Verdict', 'One gap, settled by the code.', '', '## Questions for a human', 'None.', '',
+  '# Spec check, round 1: REVISE', '', '## Verdict', 'One gap, settled by the code.', '', SECTIONS_CHECKED, '## Questions for a human', 'None.', '',
   '## Gaps the spec writer should close', '- **Gap:** what an empty list returns.', '  **Answer:** edit `src/app.js` to return early.', '  **Repeats:** no', '  **Needs a human:** no', '',
   '## Claims checked', 'The spec\'s claim about `src/app.js` holds.', '', ...(lessons ? [lessons, ''] : [])].join('\n');
 const table = (result = 'met', reason = 'the spec returns null for an empty list, as the lesson asks') => ['## Lessons waiting for a check', '| Lesson | Result | Reason |', '|---|---|---|', `| L7 | ${result} | ${reason} |`].join('\n');
