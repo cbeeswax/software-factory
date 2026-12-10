@@ -128,6 +128,13 @@ test('each prescoped-tracker-child case blocks only for its own rule, and the cl
   for (const id of ['clean-recorded', 'clean-no-parent', 'clean-unrecorded', 'clean-string-number']) assert.deepEqual(fired(id), [], id);
 });
 
+test('each front-page case waits for a human only through the front-page rule, and the clean twins fire nothing (#224, AC9)', () => {
+  const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `front-page/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
+  for (const id of ['readme', 'dot-slash', 'lower-case']) assert.deepEqual(fired(id), ['plan:human:front-page-spec-check'], id);
+  assert.deepEqual(fired('answer-held'), ['plan:human:front-page-spec-check', 'grill:human:auto-answer-held']);
+  for (const id of ['clean-guide', 'clean-nested-readme', 'clean-chore', 'clean-summary-only', 'clean-answered']) assert.deepEqual(fired(id), [], id);
+});
+
 test('each unasked-question case keeps the job for a human, and the clean twin fires nothing', () => {
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `unasked-question/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   for (const id of ['bare-protected-name', 'windows-path', 'loose-marker']) assert.deepEqual(fired(id), ['grill:human:auto-answer-held'], id);
