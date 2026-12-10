@@ -10587,7 +10587,8 @@ function literalText(el) {
 }
 
 const isDirectHostText = (el) => el !== undefined && el.startsWith('hostText(') && bracketParts(el, 'hostText'.length)?.end === el.length - 1;
-const BODY_FLAGS = ['--body', '-b', '--comment', '-c', '--body-file', '-F'];
+const TEXT_FLAGS = ['--body', '-b', '--comment', '-c'];
+const FILE_FLAGS = ['--body-file', '-F'];
 const weldedFlag = (s) => {
   const eq = ['--body=', '--body-file=', '--comment='].find((p) => s.startsWith(p));
   if (eq) return eq;
@@ -10608,24 +10609,23 @@ function callProblems(line, open) {
   els.forEach((el, i) => {
     const text = literalText(el);
     if (text === null) return;
-    const welded = BODY_FLAGS.includes(text) ? null : weldedFlag(text);
-    if (welded) {
-      sinks++;
-      problems.push(`${welded} carries its text in the flag itself`);
-    } else if (['--body', '-b', '--comment', '-c'].includes(text)) {
+    if (TEXT_FLAGS.includes(text)) {
       sinks++;
       if (!isDirectHostText(els[i + 1])) problems.push(`${text} is not followed by a direct hostText( call`);
-    } else if (['--body-file', '-F'].includes(text)) {
+    } else if (FILE_FLAGS.includes(text)) {
       sinks++;
       if (els[i + 1] !== '\'-\'' && els[i + 1] !== '"-"') {
         problems.push(`${text} is not followed by '-'`);
         return;
       }
       const options = second?.startsWith('{') ? bracketParts(second, 0) : null;
-      const inputs = options?.end === second.length - 1 ? options.parts.filter((e) => /^input\s*:/.test(e)) : [];
+      const inputs = options && options.end === second.length - 1 ? options.parts.filter((e) => /^input\s*:/.test(e)) : [];
       if (inputs.length !== 1 || !isDirectHostText(inputs[0].replace(/^input\s*:/, '').trim())) {
         problems.push(`the input of ${text} - is not a direct hostText( call`);
       }
+    } else if (weldedFlag(text)) {
+      sinks++;
+      problems.push(`${weldedFlag(text)} carries its text in the flag itself`);
     }
   });
   return { sinks, problems };
@@ -10712,6 +10712,9 @@ test('the body-sink scan reads each fixture source as the spec says (#218 AC11)'
     ['F23', "ghTry(['issue', 'comment', '7', '--body', hostText(job, `x${`y${z}`}`)]);", none(1)],
     ['F24', "ghTry(['issue', 'comment', '7', `--body`, x]);", one(1, notDirect('--body'))],
     ['F25', "gh(['pr', 'edit', '7', '--body-file', '-'], { timeout: 5, input: hostText(job, b) });", none(1)],
+    // Probes beyond the spec's table: no options argument at all, and a space between hostText and its bracket.
+    ['P1', "ghTry(['issue', 'create', '--body-file', '-']);", one(1, notInput)],
+    ['P2', "ghTry(['issue', 'comment', '7', '--body', hostText (job, x)]);", one(1, notDirect('--body'))],
   ];
   for (const [name, source, expected] of fixtures) assert.deepEqual(bodySinkProblems(source), expected, name);
 });
