@@ -14,6 +14,7 @@ import {
   CHECK_KINDS,
   CHECK_OUTPUT_LINES,
   CITATION_LIMITS,
+  CODE_DECISION_TITLE,
   DEFAULT_CONFIG,
   HOST_NEXT_STEP,
   HOST_WATCH_SLICE_MS,
@@ -99,6 +100,7 @@ import {
   hostWaitSlice,
   installCommand,
   isBlocking,
+  isCodeDecision,
   isDependencyManifest,
   isFlag,
   jobFiles,
@@ -144,6 +146,7 @@ import {
   renderBriefs,
   renderCheck,
   renderCheckOutput,
+  renderCodeDecision,
   renderEvidence,
   renderFindings,
   renderLessons,
@@ -12410,4 +12413,100 @@ test('decideApprover: boundary probes', () => {
     const input = files === undefined ? { job } : { job, files };
     assert.deepEqual(decideApprover(input, c), { run: reasons.length === 0, reasons }, probe);
   }
+});
+
+// The code-written decision.md (#275). Texts are built from lines, so no escape sequence is written (lesson L37).
+const NOT_CHECKED = '- Not checked by anyone: whether the diff does what the issue asked, whether it stays inside the scope in intake.md, whether pr.md is true, and whether the reviews were deep enough. The approver checks these, and it did not run.';
+const decisionHead = (reasonLines, prLine) => [
+  '# Decision: escalate (written by the factory; the approver did not run)',
+  '',
+  '## Why',
+  'The rules already require a human to approve this merge, so the factory did not run the approver agent.',
+  ...reasonLines,
+  '',
+  '## For the human',
+  prLine,
+  NOT_CHECKED,
+  '- The question: should this merge as it stands?',
+  '',
+];
+const DECISION_JOB = {
+  id: 'j1', round: 2, branch: 'factory/7-x', pr: { url: 'https://github.com/o/r/pull/9', number: 9 },
+  lastGate: { head: 'abcdef1' + '0'.repeat(33), none: false,
+    checks: [{ name: 'test', cmd: 'npm test', set: 'main', pass: true }, { name: 'unit', cmd: 'npm run unit', set: 'job', pass: false }],
+    skipped: [{ name: 'lint', cmd: 'npm run lint', set: 'main', replacedBy: 'npm run unit' }] },
+  verdicts: { 1: { code: { verdict: 'fail', summary: 'old' } }, 2: { code: { verdict: 'pass', summary: 'line one' + LF + 'line two' }, qa: { verdict: 'pass', summary: '' } } },
+};
+const DECISION_TEXT = specOf([
+  ...decisionHead(['- Touches protected paths: factory/a.js', '- Risk is high'], '- Pull request: https://github.com/o/r/pull/9'),
+  '## Checked',
+  '### Gate, round 2',
+  '- Commit: abcdef1',
+  '- PASS `npm test` (main)',
+  '- FAIL `npm run unit` (job)',
+  '- SKIPPED `npm run lint`: replaced by `npm run unit`',
+  '',
+  '### Reviews, round 2',
+  '- code (pass): line one line two',
+  '- qa (pass)',
+]);
+const EMPTY_DECISION = specOf([
+  ...decisionHead(['- No reason was recorded.'], '- No pull request: review the branch `?` locally.'),
+  '## Checked',
+  '### Gate, round ?',
+  '- No gate record.',
+  '',
+  '### Reviews, round ?',
+  '- No verdicts recorded for round ?.',
+]);
+
+test('CODE_DECISION_TITLE names the factory as the writer (AC6)', () => {
+  assert.equal(CODE_DECISION_TITLE, '# Decision: escalate (written by the factory; the approver did not run)');
+});
+
+test('renderCodeDecision: reasons, the pull request, the gate and the round\'s reviews (AC7)', () => {
+  assert.equal(renderCodeDecision(DECISION_JOB, ['Touches protected paths: factory/a.js', 'Risk is high']), DECISION_TEXT);
+});
+
+test('renderCodeDecision states every gap instead of failing (AC8)', () => {
+  for (const [job, reasons] of [[null, null], [[null], [null]], [{}, 'Risk is high']]) {
+    assert.equal(renderCodeDecision(job, reasons), EMPTY_DECISION, JSON.stringify([job, reasons]));
+  }
+  const lines = (job, reasons) => renderCodeDecision(job, reasons).split(LF);
+  const local = lines({ round: 3, branch: 'factory/9-y', lastGate: { none: true, checks: [] } }, []);
+  assert.ok(local.includes('- No pull request: review the branch `factory/9-y` locally.'));
+  const gate = local.indexOf('### Gate, round 3');
+  assert.deepEqual(local.slice(gate, gate + 3), ['### Gate, round 3', '- Commit: ?', '- No checks ran.']);
+  const reviews = local.indexOf('### Reviews, round 3');
+  assert.deepEqual(local.slice(reviews, reviews + 2), ['### Reviews, round 3', '- No verdicts recorded for round 3.']);
+
+  const stray = renderCodeDecision({ round: '2', branch: 'b', pr: { url: 7 }, lastGate: { head: 'abc', checks: [{ pass: true }, null], skipped: [null] },
+    verdicts: { 2: { code: { verdict: 'pass', summary: 'x' } } } }, ['x']);
+  assert.ok(stray.split('## For the human' + LF)[1].startsWith('- No pull request: review the branch `b` locally.'));
+  assert.equal(stray.slice(stray.indexOf('## Checked')), specOf([
+    '## Checked', '### Gate, round ?', '- Commit: abc', '- PASS `?` (?)', '- SKIPPED `?`: replaced by `?`', '', '### Reviews, round ?', '- No verdicts recorded for round ?.',
+  ]));
+  assert.ok(stray.split(LF).every((line) => !line.endsWith(' ')), 'no line ends in a space');
+
+  const odd = lines({ round: 1, verdicts: { 1: { qa: { verdict: 7 }, ui: null } } }, []);
+  const at = odd.indexOf('### Reviews, round 1');
+  assert.deepEqual(odd.slice(at, at + 3), ['### Reviews, round 1', '- qa (?)', '- ui (?)']);
+
+  const unread = lines({ round: 1, lastGate: { head: 'abc', checks: [{ cmd: 'npm test', set: 'main', pass: true }], skipped: 'x' } }, []);
+  const check = unread.indexOf('- PASS `npm test` (main)');
+  assert.equal(unread[check + 1], '- The record of skipped checks cannot be read.');
+});
+
+test('isCodeDecision reads only the first line (AC9)', () => {
+  for (const text of [DECISION_TEXT, CODE_DECISION_TITLE, CODE_DECISION_TITLE + CR + LF]) assert.equal(isCodeDecision(text), true, JSON.stringify(text));
+  for (const text of [null, [null], undefined, '', '# Decision: escalate', '# Decision' + LF, ' ' + CODE_DECISION_TITLE]) {
+    assert.equal(isCodeDecision(text), false, JSON.stringify(text));
+  }
+});
+
+test('renderCodeDecision and isCodeDecision never throw on any JSON value', () => {
+  const values = [null, [null], undefined, 0, 1.5, '', 'x', true, [], {}, [{}], { round: null, pr: null, lastGate: null, verdicts: null },
+    { round: 1, lastGate: { checks: [null, 'x', 1], skipped: [1, 'y'] }, verdicts: { 1: [] } }, { round: 1, verdicts: { 1: 'x' } }];
+  for (const job of values) for (const reasons of values) assert.equal(typeof renderCodeDecision(job, reasons), 'string');
+  for (const text of values) assert.equal(typeof isCodeDecision(text), 'boolean');
 });
