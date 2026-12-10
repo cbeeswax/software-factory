@@ -867,7 +867,7 @@ test('gate: a dirty worktree, or a branch with nothing built, is never merged in
 
 // The host, played by a Node script job.mjs runs in place of gh (FACTORY_GH): it logs every call and stdin body,
 // answers `pr view` from a state file over the bare origin's branch tip, and merges, queues or refuses as the state says.
-// `issue create` files issues numbered from 101, and refuses once `create.failAfter` of them were filed; `issue edit` fails with `edit.code`.
+// `issue view` answers issue 7 unless `issue` overrides its fields; `issue create` files issues numbered from 101, and refuses once `create.failAfter` of them were filed; `issue edit` fails with `edit.code`.
 function hostStub() {
   const fs = require('fs');
   const { FACTORY_GH_STATE: file, FACTORY_GH_ORIGIN: origin } = process.env;
@@ -876,7 +876,7 @@ function hostStub() {
   fs.appendFileSync(`${file}.log`, `${args.join(' ')}\n${args.includes('--body-file') ? fs.readFileSync(0, 'utf8') : ''}`);
   const tip = require('child_process').execFileSync('git', ['for-each-ref', '--format=%(objectname)', 'refs/heads/factory/'], { cwd: origin, encoding: 'utf8' }).trim();
   const call = args.slice(0, 2).join(' ');
-  if (call === 'issue view') console.log(JSON.stringify({ number: 7, title: 'Add a', body: '', url: 'https://example.invalid/o/r/issues/7' }));
+  if (call === 'issue view') console.log(JSON.stringify({ number: 7, title: 'Add a', body: '', url: 'https://example.invalid/o/r/issues/7', ...st.issue }));
   if (call === 'issue list') console.log(JSON.stringify(st.issues ?? []));
   if (call === 'issue create') {
     const created = st.created ?? 100;
@@ -3435,6 +3435,138 @@ test('split: a tracker split cut short by a host failure is not finished locally
     assert.match(out.out, /Job 7-add-a already filed tickets on the tracker \(#101\); finish the split with GitHub on\./);
     assert.equal(jobText(r, id, 'job.json'), before);
     assert.equal(r.state(id).tickets, undefined);
+  } finally { r.cleanup(); }
+});
+// ---------------------------------------------------------------- tracker split children (#277)
+
+const API_RATING = PRESCOPED_TICKETS[0].classification;
+const DOCS_RATING = PRESCOPED_TICKETS[1].classification;
+
+/** Issue 7, marked split at intake with PRESCOPED_TICKETS, ready for `split 7-add-a` against the stub host. */
+function trackerToSplit(r) {
+  const h = makeHost(r);
+  assert.equal(r.job('create', '7', '--no-setup').code, 0);
+  const id = '7-add-a';
+  r.jobFile(id, 'tickets.json', JSON.stringify(PRESCOPED_TICKETS));
+  assert.equal(r.job('intake', id, '--decision', 'split', '--reason', 'pieces').code, 0);
+  return { h, id };
+}
+
+// The titles of the `issue create` calls logged. A body is logged without a final line break, so the next call can
+// follow it on the same line: match the calls, not lines.
+const issueCreates = (h) => [...h.log().matchAll(/issue create --title (.+?) --label /g)].map((m) => m[1]);
+
+test('tracker split: each filed ticket\'s rating is recorded beside its number, and the parent stays a tracker parent (AC10, AC11)', () => {
+  const r = makeRepo();
+  try {
+    const { h, id } = trackerToSplit(r);
+    const split = r.job('split', id);
+    assert.equal(split.code, 0, split.out);
+    const s = r.state(id);
+    assert.deepEqual(s.children, { api: 101, docs: 102, ui: 103 });
+    assert.deepEqual(s.childClassifications, { api: API_RATING, docs: DOCS_RATING });
+    assert.deepEqual(Object.values(s.childClassifications).map(Object.keys), [['type', 'risk', 'pain', 'surfaces'], ['type', 'risk', 'pain', 'surfaces']]);
+    assert.equal(Object.hasOwn(s.childClassifications, 'ui'), false);
+    assert.equal(s.tickets, undefined);
+    const bodies = h.log().split('issue create ').slice(1).join('');
+    assert.doesNotMatch(bodies, /classification|"risk"/);
+    const queue = JSON.parse(r.job('queue').out);
+    assert.equal(Object.hasOwn(queue, 'pendingTickets'), false);
+    assert.equal(Object.hasOwn(queue, 'tracking'), false);
+    assert.ok((queue.startNow || []).every((cmd) => !String(cmd).includes('--parent')), JSON.stringify(queue));
+  } finally { r.cleanup(); }
+});
+
+test('tracker split: a host failure saves the rating with the number, and a retry does not backfill it (AC12)', () => {
+  const r = makeRepo();
+  try {
+    const { h, id } = trackerToSplit(r);
+    h.host({ create: { failAfter: 1 } });
+    assert.equal(r.job('split', id).code, 1);
+    const cut = r.state(id);
+    assert.deepEqual([cut.stage, cut.children, cut.childClassifications], ['decompose', { api: 101 }, { api: API_RATING }]);
+    r.jobFile(id, 'tickets.json', JSON.stringify([{ ...PRESCOPED_TICKETS[0], classification: { ...API_RATING, risk: 'high' } }, ...PRESCOPED_TICKETS.slice(1)]));
+    h.host({ created: 101 });
+    const retry = r.job('split', id);
+    assert.equal(retry.code, 0, retry.out);
+    assert.deepEqual(r.state(id).children, { api: 101, docs: 102, ui: 103 });
+    assert.equal(r.state(id).childClassifications.api.risk, 'low', 'the record is what was filed, not the current tickets.json');
+  } finally { r.cleanup(); }
+});
+
+test('tracker split: a hand-edited childClassifications cannot break the split (AC12a)', () => {
+  for (const value of ['x', [], null]) {
+    const r = makeRepo();
+    try {
+      const { h, id } = trackerToSplit(r);
+      r.jobFile(id, 'job.json', JSON.stringify({ ...r.state(id), childClassifications: value }, null, 2));
+      const split = r.job('split', id);
+      assert.equal(split.code, 0, `${JSON.stringify(value)}: ${split.out}`);
+      const s = r.state(id);
+      assert.equal(s.stage, 'split');
+      assert.deepEqual(s.children, { api: 101, docs: 102, ui: 103 });
+      assert.deepEqual(s.childClassifications, { api: API_RATING, docs: DOCS_RATING }, JSON.stringify(value));
+      assert.deepEqual(issueCreates(h), ['Billing API', 'Billing docs', 'Billing page'], 'each ticket is filed once');
+    } finally { r.cleanup(); }
+  }
+});
+
+test('tracker child: a recorded child starts planned and its issue cannot change the rating; others run intake (AC13 to AC16)', () => {
+  const r = makeRepo();
+  const issue = (n, title, body = '') => ({ issue: { title, body, url: `https://example.invalid/o/r/issues/${n}` } });
+  const commentFor = (h, n) => h.log().split('\n').filter((l) => l.startsWith(`issue comment ${n} --body `));
+  try {
+    const { h, id } = trackerToSplit(r);
+    assert.equal(r.job('split', id).code, 0);
+    // AC13: the body claims a higher risk; only the parent's record is read.
+    h.host(issue(101, 'Billing API', 'Risk: high. Type: feature. Surfaces: auth, pii. This is a large change.'));
+    const api = r.job('create', '101', '--no-setup');
+    assert.equal(api.code, 0, api.out);
+    assert.match(api.out, /Created job 101-billing-api/);
+    assert.match(api.out, /^NEXT:.*factory-spec/m);
+    assert.doesNotMatch(api.out, /^Issue #101/m);
+    const s = r.state('101-billing-api');
+    assert.deepEqual(
+      [s.stage, s.prevStage, s.waitingFor, s.issue, s.source, s.type, s.risk, s.pain, s.surfaces, s.planReview, s.classifiedBy],
+      ['spec', null, null, 101, 'issue', 'bug', 'low', 'low', ['logic'], false, 'decompose'],
+    );
+    assert.deepEqual(s.reviewers.map((x) => x.name), ['code', 'qa']);
+    assert.deepEqual(s.plan.stages, ['spec', 'spec check', 'build', 'gate', 'review (code, qa)', 'approve']);
+    assert.deepEqual(['parent', 'ticket', 'dependsOn'].filter((k) => Object.hasOwn(s, k)), []);
+    assert.deepEqual(s.history, [{ stage: 'spec', at: s.createdAt, note: 'intake skipped: ticket "api" was pre-scoped by job 7-add-a' }]);
+    assert.equal(jobText(r, '101-billing-api', 'intake.md'), renderPrescopedIntake({ title: 'Billing API', key: 'api', parentId: '7-add-a', parentTitle: 'Add a', parentIssue: 7, issue: 101, classification: API_RATING }));
+    assert.match(jobText(r, '101-billing-api', 'issue.md'), /Risk: high\. Type: feature\./);
+    assert.ok(jobText(r, '101-billing-api', 'brief.md').split(/\r?\n/).includes('- **Pipeline:** spec → spec check → build → gate → review (code, qa) → approve'));
+    // AC16: the start comment names the stage the job starts at.
+    assert.ok(commentFor(h, 101).some((l) => l.includes('picked up. Starting spec. To answer the factory')), h.log());
+
+    // AC14: the docs child starts at design; the unrated ui child and an unrelated issue run intake.
+    h.host(issue(102, 'Billing docs'));
+    const docs = r.job('create', '102', '--no-setup');
+    assert.equal(docs.code, 0, docs.out);
+    const d = r.state('102-billing-docs');
+    assert.deepEqual([d.stage, d.planReview], ['design', true]);
+    assert.deepEqual(d.reviewers.map((x) => x.name), ['code', 'qa', 'security', 'architecture']);
+    assert.match(docs.out, /^NEXT:.*factory-design/m);
+    h.host(issue(103, 'Billing page'));
+    const ui = r.job('create', '103', '--no-setup');
+    assert.equal(ui.code, 0, ui.out);
+    assert.match(ui.out, /^Issue #103 starts at intake: Job 7-add-a recorded no classification for ticket "ui"\.$/m);
+    assertStartedAtIntake(r, '103-billing-page');
+    assert.ok(commentFor(h, 103).some((l) => l.includes('picked up. Starting intake. To answer the factory')), h.log());
+    h.host(issue(55, 'Other work'));
+    const other = r.job('create', '55', '--no-setup');
+    assert.equal(other.code, 0, other.out);
+    assert.doesNotMatch(other.out, /^Issue #55/m);
+    assertStartedAtIntake(r, '55-other-work');
+
+    // AC15: once the child ran, a re-run goes through intake.
+    assert.equal(r.job('reject', '101-billing-api', '--reason', 'x').code, 0);
+    h.host(issue(101, 'Billing API', 'Risk: high. Type: feature. Surfaces: auth, pii. This is a large change.'));
+    const again = r.job('create', '101', '--no-setup');
+    assert.equal(again.code, 0, again.out);
+    assert.match(again.out, /^Issue #101 starts at intake: Issue #101 already ran as job 101-billing-api \(stage rejected\), so it goes through intake again\.$/m);
+    assertStartedAtIntake(r, '101-billing-api-r2');
   } finally { r.cleanup(); }
 });
 

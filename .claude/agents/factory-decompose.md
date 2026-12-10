@@ -60,7 +60,7 @@ You may give a ticket a `classification`: its type, risk, pain and surfaces, rat
 
 Rate each ticket by itself, as intake would rate it if it were the whole request. When unsure between two ratings, take the higher one. Leave classification off a ticket you have not checked against the code: that child goes through intake instead.
 
-The factory uses the classification only when a local job is split: the child then skips intake and starts planned. On a tracker split it is checked and then dropped, and never written into an issue.
+The factory uses the classification to let the child skip intake and start planned. On a local split it is kept on the job; on a tracker split it is kept in this job's record beside the issue number, and never written into the issue, so the child skips intake only when it is created in the same checkout.
 
 split refuses tickets.json when a classification is not an object, has a key other than type, risk, pain and surfaces, is missing one of those four (pain has no default), has a type, risk or pain outside the allowed values (compared exactly, case included), has surfaces that is not a list, lists a surface that is not one of ui, api, data, pii, auth, infra, deps, perf, docs, logic, or lists a surface twice.
 

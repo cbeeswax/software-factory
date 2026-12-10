@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 119,
+  "detected": 123,
   "falsePositivesMax": 0,
   "replayFindingsMax": 1,
   "byClass": {
@@ -18,6 +18,7 @@
     "oversized-diff": { "detected": 3 },
     "pr-diagram": { "detected": 7 },
     "prescoped-ticket": { "detected": 5 },
+    "prescoped-tracker-child": { "detected": 4 },
     "reasked-item": { "detected": 3 },
     "recurring-lesson": { "detected": 4 },
     "rework-scope": { "detected": 3 },
