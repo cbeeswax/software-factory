@@ -8,6 +8,7 @@ import {
   LESSON_AGENTS,
   afterGrill,
   afterReviews,
+  callerSourcePaths,
   changedPaths,
   checkBuildNote,
   checkReview,
@@ -94,6 +95,12 @@ function swapGate({ main, branch, results }, cfg) {
   return { none: false, checks, skipped };
 }
 
+/** The sources spec-done would read for the Plan caller rule, from a fixture's `blobs` (path to file text), as `[{ path, text }]`. */
+function callerSources(blobs, cfg) {
+  if (!blobs || typeof blobs !== 'object') return [];
+  return callerSourcePaths(Object.keys(blobs), cfg).filter((path) => typeof blobs[path] === 'string').map((path) => ({ path, text: blobs[path] }));
+}
+
 /** Every signal the factory gives for one fixture: `{ probe, outcome, rule }`. A probe that throws is reported, not thrown. */
 export function evaluate(fixture, cfg = BENCH_CONFIG) {
   const signals = [];
@@ -110,7 +117,7 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
       : [];
     const evidence = [...noteProblems];
     if (fixture.spec !== undefined) {
-      for (const p of [...missingBoundaryProbes(fixture.spec, cfg).problems, ...missingIoTrace(fixture.spec, cfg).problems, ...missingSelfCheck(fixture.spec).problems, ...missingTestImpact(fixture.spec, cfg).problems, ...missingNullSafety(fixture.spec, cfg).problems]) signals.push({ probe: 'spec', outcome: 'block', rule: p.rule });
+      for (const p of [...missingBoundaryProbes(fixture.spec, cfg, callerSources(fixture.blobs, cfg)).problems, ...missingIoTrace(fixture.spec, cfg).problems, ...missingSelfCheck(fixture.spec).problems, ...missingTestImpact(fixture.spec, cfg).problems, ...missingNullSafety(fixture.spec, cfg).problems]) signals.push({ probe: 'spec', outcome: 'block', rule: p.rule });
     }
     // The pull request description, as the gate and pr-preview check pr.md: every problem blocks.
     if (fixture.pr !== undefined) signals.push(...validatePrDescription(fixture.pr).map(() => ({ probe: 'pr', outcome: 'block', rule: 'pr-description' })));

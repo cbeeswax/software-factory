@@ -78,6 +78,9 @@ test('each unprobed-rule case fires only its intended rules, and the clean twins
   assert.deepEqual(fired('emphasis-copy'), ['evidence:block:probes-beyond-missing']);
   assert.deepEqual(fired('clean-context-neighbour'), [], 'a rule name only on a context line owes no probes');
   assert.deepEqual([fired('no-io-trace'), fired('clean-traced')], [['spec:block:trace-missing', 'spec:block:trace-anchor-missing'], []]);
+  // #221: an anchor named only under Assumptions, and one a Plan helper reaches in the same file, each owe the section.
+  assert.deepEqual([fired('assumptions-only'), fired('plan-edits-helper')], [['spec:block:probes-missing'], ['spec:block:probes-missing']]);
+  assert.deepEqual(fired('clean-helper-elsewhere'), [], 'a helper only a non-rule uses in its file, or a rule in another file or a test, owes nothing');
 });
 
 test('each untraced-criterion case blocks only for its Self-check rule, and the clean twins fire nothing', () => {

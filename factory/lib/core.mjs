@@ -143,7 +143,7 @@ export const DEFAULT_CONFIG = {
     rules: [],
   },
   // Names that decide whether a job skips a human, a reviewer or a stage (lesson L10), and the Markdown readers
-  // whose output those decisions read (this replaces lesson L8). A spec or diff naming one needs Boundary probes.
+  // whose output those decisions read (this replaces lesson L8). A spec or diff naming one, or a spec whose Plan names a function and its file where one of them uses it (planCallers), needs Boundary probes.
   // Hand-maintained: a new function or config key that decides a skip, or a new reader of the factory's Markdown, must be added here.
   probes: {
     anchors: [
@@ -301,6 +301,8 @@ export const DEFAULT_CONFIG = {
       'lessonSet',
       'extendLessonSet',
       'readLessonSet',
+      'planCallers',
+      'callerSourcePaths',
     ],
     // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
     traceAnchors: [
@@ -5817,7 +5819,7 @@ function specAnchors(spec, anchors) {
   const lower = anchors.filter((a) => /^[a-z]+$/.test(a));
   let exempt = false;
   for (const l of lines) {
-    if (!l.inFence && /^#{1,2} /.test(l.line)) exempt = !lines.unclosed && /^## (?:out of scope|assumptions|self-check)\s*$/i.test(l.line);
+    if (!l.inFence && /^#{1,2} /.test(l.line)) exempt = !lines.unclosed && /^## self-check\s*$/i.test(l.line);
     if (exempt) continue;
     const hits = anchorHits(l.line, l.inFence ? anchors : anchors.filter((a) => !lower.includes(a)));
     if (!l.inFence) for (const s of codeSpans(l.line)) hits.push(...anchorHits(s.body, lower, s.start));
@@ -5859,6 +5861,104 @@ export function ruleAnchors(input, cfg = DEFAULT_CONFIG) {
   // A `path:<file>` anchor fires only on a changed path; every other anchor fires on text as well.
   const text = anchors.filter((a) => !a.startsWith('path:'));
   return { spec: specAnchors(input?.spec, text), diff: diffAnchors(input?.diff, anchors, text, cfg?.slop?.testPaths || []) };
+}
+
+// ---------------------------------------------------------------- Plan callers (#221)
+
+// The declaration grammar planCallers reads is JavaScript's, so the extensions follow the grammar, not the project.
+const SOURCE_EXTENSIONS = ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx'];
+
+/** The tracked paths spec-done reads for callers, in input order, each once: JavaScript and TypeScript sources outside test and generated paths. */
+export function callerSourcePaths(files, cfg = DEFAULT_CONFIG) {
+  if (!Array.isArray(files)) return [];
+  const skipped = [...stringList(cfg?.slop?.testPaths), ...stringList(cfg?.slop?.generated)];
+  const kept = new Set();
+  for (const p of files) {
+    if (typeof p === 'string' && SOURCE_EXTENSIONS.some((e) => p.endsWith(e)) && !matchesAny(p, skipped)) kept.add(p);
+  }
+  return [...kept];
+}
+
+// A maximal run of identifier characters; one that starts with a digit is not a name.
+const TOKEN_RUN = /[A-Za-z0-9_$]+/g;
+// A Plan file name run: identifier characters, `.` and `-`; anything else, `/` and `\` included, is a boundary.
+const FILE_RUN = /[\w$.-]+/g;
+// A column-0 declaration head: optional export, default and async, then `function` and a name, or const, let or var, a name and `=`.
+const DECLARED = /^(?:export[ \t]+)?(?:default[ \t]+)?(?:async[ \t]+)?(?:function(?:[ \t]*\*[ \t]*|[ \t]+)([A-Za-z_$][\w$]*)|(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)[ \t]*=)/;
+// What follows `=` in a function-valued constant: function, async, `(`, or a parameter name and `=>`.
+const FUNCTION_VALUE = /^[ \t]*(?:function|async|\(|[A-Za-z_$][\w$]*[ \t]*=>)/;
+// A line that keeps the open body going: empty, or starting with white space or a closing bracket.
+const BODY_GOES_ON = /^(?:$|[ \t})\]])/;
+const PLAIN_NAME = /^[A-Za-z_$][\w$]*$/;
+
+/** `[position, token]` for each identifier token of `text`. */
+const tokens = (text) => [...text.matchAll(TOKEN_RUN)].filter((m) => !/^\d/.test(m[0])).map((m) => [m.index, m[0]]);
+
+/** The first `## Plan` section's names, in first-seen order, and its file names, read as specAnchors reads a spec. */
+function planNames(spec) {
+  const names = new Set();
+  const files = new Set();
+  for (const { line, inFence } of sectionLines(fenced(spec.replace(INVISIBLE, '')), 'Plan') || []) {
+    const spanned = inFence ? null : new Set(spanBodies(line).flatMap((b) => tokens(b).map(([, t]) => t)));
+    for (const [, t] of tokens(line)) if (inFence || !/^[a-z]+$/.test(t) || spanned.has(t)) names.add(t);
+    for (const [run] of line.matchAll(FILE_RUN)) {
+      let end = run.length;
+      while (end > 0 && run[end - 1] === '.') end--;
+      if (end) files.add(run.slice(0, end));
+    }
+  }
+  return { names, files };
+}
+
+/**
+ * One source read for callers: the Plan names it declares as functions at top level, and for each anchor it declares
+ * at top level, the Plan names that anchor's bodies use (not its own name, not a property read after a single `.`).
+ */
+function sourceUses(text, names, anchors) {
+  const declared = new Set();
+  const uses = new Map();
+  let open = null;
+  for (const line of normalise(text).split(/[\r\n]/)) {
+    const head = line.match(DECLARED);
+    if (head) {
+      const name = head[1] ?? head[2];
+      if (names.has(name) && (head[1] || FUNCTION_VALUE.test(line.slice(head[0].length)))) declared.add(name);
+      open = anchors.has(name) ? name : null;
+      if (open && !uses.has(open)) uses.set(open, new Set());
+    } else if (!BODY_GOES_ON.test(line)) open = null;
+    if (!open) continue;
+    for (const [at, t] of tokens(line)) {
+      if (t !== open && names.has(t) && !(line[at - 1] === '.' && line[at - 2] !== '.')) uses.get(open).add(t);
+    }
+  }
+  return { declared, uses };
+}
+
+/**
+ * The anchors (plain names among `anchors`) whose top-level body, in a source whose file name the spec's first
+ * `## Plan` names, uses a function that the Plan names and that same source declares at top level. One level only.
+ * `input` is `{ spec, sources }`, sources `[{ path, text }]`. Returns `[{ anchor, calls, path }]` in `anchors` order;
+ * `calls` in Plan order, `path` the first such source. Pure; never throws; linear in the length of spec and sources.
+ */
+export function planCallers(input, anchors) {
+  const spec = isPlain(input) && typeof input.spec === 'string' ? input.spec : '';
+  const sources = isPlain(input) && Array.isArray(input.sources) ? input.sources : [];
+  const wanted = stringList(anchors).filter((a) => PLAIN_NAME.test(a));
+  const plan = planNames(spec);
+  if (!plan.names.size || !wanted.length) return [];
+  const order = new Map([...plan.names].map((n, i) => [n, i]));
+  const anchorSet = new Set(wanted);
+  const found = new Map();
+  for (const s of sources) {
+    if (!isPlain(s) || typeof s.path !== 'string' || typeof s.text !== 'string') continue;
+    if (!plan.files.has(s.path.slice(s.path.lastIndexOf('/') + 1))) continue;
+    const { declared, uses } = sourceUses(s.text, plan.names, anchorSet);
+    for (const [anchor, used] of uses) {
+      const calls = [...used].filter((n) => declared.has(n));
+      if (calls.length && !found.has(anchor)) found.set(anchor, { anchor, calls: calls.sort((a, b) => order.get(a) - order.get(b)), path: s.path });
+    }
+  }
+  return [...new Set(wanted)].filter((a) => found.has(a)).map((a) => found.get(a));
 }
 
 const probe = (rule, message) => ({ rule, message });
@@ -6003,16 +6103,27 @@ function probeCoverage({ shapes, relations, rows }) {
   return problems;
 }
 
-/** What stops this spec at spec-done: nothing when no anchor fires and it has no Boundary probes section. */
-export function missingBoundaryProbes(spec, cfg = DEFAULT_CONFIG) {
-  const anchors = ruleAnchors({ spec }, cfg).spec;
+/**
+ * What stops this spec at spec-done: nothing when no anchor fires and it has no Boundary probes section.
+ * An anchor fires when the spec names it outside Self-check, or when planCallers finds it using a function the Plan names in a file the Plan names; via lists those.
+ */
+export function missingBoundaryProbes(spec, cfg = DEFAULT_CONFIG, sources = []) {
+  const named = ruleAnchors({ spec }, cfg).spec;
+  const already = new Set(named);
+  const text = anchorList(cfg).filter((a) => !a.startsWith('path:'));
+  const via = planCallers({ spec, sources }, text).filter((v) => !already.has(v.anchor));
+  const anchors = [...named, ...via.map((v) => v.anchor)];
   const parsed = parseBoundaryProbes(spec);
   const problems = parsed ? [...parsed.problems, ...probeCoverage(parsed)]
     : anchors.length ? [probe('probes-missing', `Add a "## Boundary probes" section that declares the rule's allowed inputs and probes each of them. ${FORMAT}`)] : [];
   if (problems.length && anchors.length) {
-    problems[0] = { ...problems[0], message: `Lesson L10: the spec names ${anchors.join(', ')}, which decide whether a job skips a human, a review or a stage. ${problems[0].message}` };
+    const reasons = via.map((v) => `${v.calls.join(', ')}, which ${v.anchor} uses in ${v.path}`).join('; ');
+    const why = !via.length ? `the spec names ${named.join(', ')}, which decide`
+      : named.length ? `the spec names ${named.join(', ')}, and its Plan names ${reasons}; these decide`
+        : `the spec's Plan names ${reasons}; these decide`;
+    problems[0] = { ...problems[0], message: `Lesson L10: ${why} whether a job skips a human, a review or a stage. ${problems[0].message}` };
   }
-  return { anchors, problems };
+  return { anchors, problems, via };
 }
 
 // ---------------------------------------------------------------- I/O trace (lesson L14)
@@ -6022,7 +6133,10 @@ const ITEM = /^ {0,3}\d{1,9}[.)][ \t]+(?!`{3}|~{3})\S/;
 const END_HEADING = /^ {0,3}#{1,2}(?:[ \t]|$)/;
 const TRACE_FORMAT = 'See "I/O trace" in .claude/agents/factory-spec.md.';
 
-/** What stops this spec at spec-done for lesson L14: nothing when no trace anchor (cfg.probes.traceAnchors) fires. */
+/**
+ * What stops this spec at spec-done for lesson L14: nothing when no trace anchor (cfg.probes.traceAnchors) fires.
+ * A trace anchor fires when the spec names it outside Self-check; the Plan caller rule does not apply.
+ */
 export function missingIoTrace(spec, cfg = DEFAULT_CONFIG) {
   const text = typeof spec === 'string' ? spec.replace(INVISIBLE, '') : '';
   const anchors = specAnchors(text, traceAnchorList(cfg));

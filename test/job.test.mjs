@@ -5,7 +5,7 @@
 import nodeTest, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
@@ -2400,6 +2400,82 @@ test('I/O trace: spec-done refuses a spec naming tryMerge without a trace, then 
     assert.equal(r.job('spec-done', id).code, 0);
     assert.equal(r.state(id).stage, 'grill', 'moves on as today');
     assert.deepEqual(refusals(dir), three, 'a passing spec-done records nothing');
+  } finally { r.cleanup(); }
+});
+
+// Plan callers (#221): a helper in a file the Plan names fires the rule anchors in that file that use it.
+const joinLines = (...lines) => lines.join('\n');
+const JOB_SRC = joinLines("const skipHelper = (job) => job.risk === 'low';", '', 'export function afterGrill(job) {', '  return skipHelper(job);', '}', '');
+const JOB_TEST = joinLines('const skipHelper = (job) => true;', '', 'export function decideApproval(job) {', '  return skipHelper(job);', '}', '');
+const JOB_SPEC = `# Spec\n\n## Plan\nChange \`skipHelper\` in \`src/rules.mjs\`, \`src/link.mjs\` and \`test/rules.test.mjs\`.\n${CRITERIA}`;
+const CALLER_FIRED = 'Anchors that fired: afterGrill (uses skipHelper, which the Plan names; src/rules.mjs).';
+// Writes `files` (path to text) into the job's worktree and stages them.
+const stage = (r, id, files) => {
+  const wt = r.state(id).worktree;
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(wt, path)), { recursive: true });
+    writeFileSync(join(wt, path), text);
+  }
+  execFileSync('git', ['add', '-A'], { cwd: wt });
+  return wt;
+};
+
+test('Plan callers: spec-done reads the tracked sources, skipping test paths, links and deleted files, and names the helper (#221 AC16)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Change a skip helper', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const wt = stage(r, id, { 'src/rules.mjs': JOB_SRC, 'test/rules.test.mjs': JOB_TEST, 'src/gone.mjs': JOB_SRC });
+    let linked = true;
+    try { symlinkSync('rules.mjs', join(wt, 'src', 'link.mjs')); } catch { linked = false; } // Windows without the symlink privilege
+    if (linked) execFileSync('git', ['add', '-A'], { cwd: wt });
+    rmSync(join(wt, 'src', 'gone.mjs'));
+    r.jobFile(id, 'spec.md', JOB_SPEC);
+    const refused = r.job('spec-done', id);
+    assert.equal(refused.code, 1, refused.out);
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L10']]);
+    assert.ok(refused.out.includes('- Lesson L10: the spec\'s Plan names skipHelper, which afterGrill uses in src/rules.mjs; these decide whether a job skips a human, a review or a stage. Add a "## Boundary probes" section'), refused.out);
+    assert.equal(readFileSync(join(dir, 'probes-1.md'), 'utf8').split('\n').filter(Boolean)[1], CALLER_FIRED);
+    const listed = execFileSync('git', ['ls-files'], { cwd: wt, encoding: 'utf8' });
+    if (linked) assert.ok(listed.indexOf('src/link.mjs') < listed.indexOf('src/rules.mjs'), 'the link is listed first');
+    rmSync(wt, { recursive: true, force: true, maxRetries: 5 });
+    const passed = r.job('spec-done', id);
+    assert.deepEqual([passed.code, r.state(id).stage], [0, 'grill'], passed.out);
+  } finally { r.cleanup(); }
+});
+
+test('Plan callers: the I/O trace check counts a name under Assumptions but not a helper the Plan names (#221 AC17)', () => {
+  const r = makeRepo({ probes: { traceAnchors: ['pushStep'] } });
+  try {
+    const SRC_T = joinLines('function pushHelper(job) {', '  return job.branch;', '}', '', 'export function pushStep(job) {', '  return pushHelper(job);', '}', '');
+    const SPEC_T = `# Spec: push faster\n\n## Plan\n\n1. Change \`pushHelper\` in \`src/flow.mjs\`.\n${CRITERIA}`;
+    const id = toBuild(r, 'Change a push helper', undefined, 'feature');
+    stage(r, id, { 'src/flow.mjs': SRC_T });
+    r.jobFile(id, 'spec.md', SPEC_T);
+    const passed = r.job('spec-done', id);
+    assert.deepEqual([passed.code, r.state(id).stage], [0, 'grill'], passed.out);
+    assert.ok(!existsSync(join(r.root, 'factory', 'jobs', id, 'probes-1.md')), 'no probes file');
+    const parked = toBuild(r, 'Park a push step', undefined, 'feature');
+    stage(r, parked, { 'src/flow.mjs': SRC_T });
+    r.jobFile(parked, 'spec.md', `${SPEC_T}\n## Assumptions\n\n- \`pushStep\` is unchanged.\n`);
+    const refused = r.job('spec-done', parked);
+    assert.equal(refused.code, 1, refused.out);
+    assert.ok(refused.out.includes('spec.md does not pass the I/O trace check (lesson L14).'), refused.out);
+    assert.ok(readFileSync(join(r.root, 'factory', 'jobs', parked, 'probes-1.md'), 'utf8').startsWith('# I/O trace, spec round 1: FAIL\n\nAnchors that fired: pushStep.\n'));
+  } finally { r.cleanup(); }
+});
+
+test('Plan callers: the grill backstop reads the worktree too, and sends a clear spec back (#221 AC18)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Change a skip helper later', undefined, 'feature');
+    r.jobFile(id, 'spec.md', JOB_SPEC);
+    assert.deepEqual([r.job('spec-done', id).code, r.state(id).stage], [0, 'grill']);
+    stage(r, id, { 'src/rules.mjs': JOB_SRC });
+    r.jobFile(id, 'grill-1.md', '# Spec check\n');
+    assert.match(r.job('grill', id, '--result', 'clear').out, /must address probes-1\.md/);
+    assert.deepEqual([r.state(id).stage, r.state(id).specRound], ['spec', 2]);
+    assert.ok(readFileSync(join(r.root, 'factory', 'jobs', id, 'probes-1.md'), 'utf8').includes(CALLER_FIRED));
   } finally { r.cleanup(); }
 });
 

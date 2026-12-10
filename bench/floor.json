@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 131,
+  "detected": 133,
   "falsePositivesMax": 0,
   "replayFindingsMax": 1,
   "byClass": {
@@ -31,7 +31,7 @@
     "unasked-question": { "detected": 5 },
     "unchecked-sections": { "detected": 4 },
     "unlocked-dependency": { "detected": 3 },
-    "unprobed-rule": { "detected": 6 },
+    "unprobed-rule": { "detected": 8 },
     "unproven-claim": { "detected": 6 },
     "untested-change": { "detected": 5 },
     "untraced-criterion": { "detected": 3 }

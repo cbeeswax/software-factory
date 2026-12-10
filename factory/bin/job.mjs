@@ -33,6 +33,7 @@ import {
   afterReviews,
   benchFailure,
   blankRoots,
+  callerSourcePaths,
   changePromotion,
   changedLines,
   changedPaths,
@@ -932,7 +933,7 @@ commands['spec-done'] = ({ _ }) => {
   const noCriteria = checkSpecCriteria(spec);
   if (noCriteria) refuseSloppy(job, detectedSloppy('spec-done', { rule: noCriteria.rule }), noCriteria.message);
   const failed = [
-    { title: 'Boundary probes', lesson: 'L10', ...missingBoundaryProbes(spec, cfg) },
+    { title: 'Boundary probes', lesson: 'L10', ...missingBoundaryProbes(spec, cfg, callerSources(job)) },
     { title: 'I/O trace', lesson: 'L14', ...missingIoTrace(spec, cfg) },
     { title: 'Self-check', lesson: 'L39', scope: 'every spec with acceptance criteria', ...missingSelfCheck(spec) },
     { title: 'Tests that change', lesson: 'L91', ...missingTestImpact(spec, cfg) },
@@ -952,13 +953,33 @@ commands['spec-done'] = ({ _ }) => {
   specAccepted(job, 'Spec written.');
 };
 
+/**
+ * The tracked JavaScript and TypeScript sources of the job's worktree that the Plan caller rule reads, as
+ * `[{ path, text }]`; `[]` without a worktree. A path that is not a regular file, or cannot be read, is skipped.
+ */
+function callerSources(job) {
+  if (!job.worktree || !existsSync(job.worktree)) return [];
+  const files = git(['ls-files', '-z'], job.worktree).split('\0').filter(Boolean);
+  const sources = [];
+  for (const path of callerSourcePaths(files, cfg)) {
+    const file = join(job.worktree, path);
+    // A link stays unread: following it to a pipe could hang spec-done.
+    try { if (lstatSync(file).isFile()) sources.push({ path, text: readFileSync(file, 'utf8') }); } catch { /* deleted or unreadable */ }
+  }
+  return sources;
+}
+
 /** probes-<specRound>.md: one block per check that stops the spec (Boundary probes, I/O trace, Self-check, Tests that change, Never throws). Returns the file name. */
 function writeProbes(job, checks) {
   const round = job.specRound || 1;
   const file = `probes-${round}.md`;
   // Only the Boundary probes check fails with no anchor fired: a spec that has the section is always checked.
-  // A check without anchors (Self-check) says which specs it applies to instead.
-  const fired = ({ anchors, scope }) => (anchors ? `Anchors that fired: ${anchors.join(', ') || 'none (the spec has a Boundary probes section, so it is checked)'}.` : `Applies to: ${scope}.`);
+  // A check without anchors (Self-check) says which specs it applies to instead. An anchor the Plan reached through a helper says which.
+  const why = (via = []) => (a) => {
+    const v = via.find((x) => x.anchor === a);
+    return v ? `${a} (uses ${v.calls.join(', ')}, which the Plan names; ${v.path})` : a;
+  };
+  const fired = ({ anchors, scope, via }) => (anchors ? `Anchors that fired: ${anchors.map(why(via)).join(', ') || 'none (the spec has a Boundary probes section, so it is checked)'}.` : `Applies to: ${scope}.`);
   const block = ({ title, problems, ...check }) => `# ${title}, spec round ${round}: FAIL\n\n${fired(check)}\n\n## Problems\n\n${problems.map((p) => `- ${p.message}`).join('\n')}\n\nThe format is under "${title}" in \`.claude/agents/factory-spec.md\`.\n`;
   writeJobFile(job, file, checks.map(block).join('\n'));
   return file;
@@ -1019,7 +1040,7 @@ commands.grill = ({ _, flags }) => {
   // An item an earlier settled round closed, raised again: counted only, so the outcome below is what it would be without it.
   if (flags.result !== 'clear') recordSloppy(job, detectedSloppy('settled-items', { hits: settledFor(job, text, spec, earlierGaps.open) }));
   // Backstop: spec.md edited after spec-done no longer passes its Boundary probes.
-  const probes = missingBoundaryProbes(spec, cfg);
+  const probes = missingBoundaryProbes(spec, cfg, callerSources(job));
   // Committed paths, so a recommendation naming a protected file without its folder still holds.
   const files = job.worktree && existsSync(job.worktree) ? git(['ls-files', '-z'], job.worktree).split('\0').filter(Boolean) : null;
   const next = afterGrill(job, flags.result, cfg, grill, probes.problems, files, spec, earlierGaps.open);
