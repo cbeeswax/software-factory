@@ -309,7 +309,7 @@ test('reasked items: each planted case gives its one settled count, each clean c
 });
 
 test('cost measures show what agents read today', () => {
-  const { brief, round2Review, round2Grill, round2GrillScope, failureLine, failingTest, lessonRanking } = measureCosts();
+  const { brief, round2Review, round2Grill, round2GrillScope, round2GrillOpening, failureLine, failingTest, lessonRanking } = measureCosts();
   assert.deepEqual(Object.keys(brief), ['approver', 'builder', 'design', 'grill', 'intake', 'reviewers', 'spec']);
   for (const [role, size] of Object.entries(brief)) if (role !== 'approver') assert.ok(size.bytes < brief.approver.bytes, `${role} reads as much as the approver`);
   assert.equal(round2Review.toldToRead, round2Review.round2Delta);
@@ -317,6 +317,9 @@ test('cost measures show what agents read today', () => {
   assert.equal(round2Grill.round1Bytes, brief.grill.bytes);
   assert.ok(round2Grill.bytes > round2Grill.round1Bytes, 'the listed items make the round-2 brief longer');
   assert.deepEqual(round2GrillScope, { sections: 8, changed: 1, touched: 1, toldToRead: 2, listed: 2 }, 'the round-2 spec check reads the changed criterion and the probes naming it');
+  assert.equal(round2GrillOpening.round1Bytes, brief.grill.bytes);
+  assert.equal(round2GrillOpening.shared, round2GrillOpening.round1Bytes, 'the round-1 spec check brief is a byte prefix of the round-2 one');
+  assert.ok(round2GrillOpening.round2Bytes > round2GrillOpening.round1Bytes, 'the per-round sections make the round-2 brief longer');
   assert.deepEqual([failureLine.outputLines, failureLine.kept], [1000, true]);
   assert.deepEqual([failingTest.outputLines, failingTest.kept], [1000, true]);
   assert.deepEqual([lessonRanking.lessons, lessonRanking.cap, lessonRanking.kept], [15, 12, true], 'a lesson matching both surfaces survives the cut');
