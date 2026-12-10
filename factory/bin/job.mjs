@@ -63,6 +63,7 @@ import {
   decideReworkScope,
   decideSpecScope,
   decideTicketIntake,
+  decideTrackerChildIntake,
   defersLessonTickets,
   detectedSloppy,
   earlierGapAnswers,
@@ -642,17 +643,39 @@ commands.create = ({ _, flags }) => {
   let title = flags.title;
   let body = flags.body || '';
   let url = null;
+  let planned = null;
   if (_[0]) {
     issue = Number(String(_[0]).replace(/^#/, ''));
     if (!Number.isInteger(issue)) fail(CREATE_USAGE);
-    const existing = listJobs().find((j) => j.issue === issue && !TERMINAL.includes(j.stage));
+    const jobs = listJobs();
+    const existing = jobs.find((j) => j.issue === issue && !TERMINAL.includes(j.stage));
     if (existing) return report(existing, `Job already exists for issue #${issue}.`);
     const data = JSON.parse(gh(['issue', 'view', String(issue), '--json', 'number,title,body,url']));
     ({ title, body, url } = data);
+    planned = trackerChildPlan(issue, title, jobs);
   }
   if (!title || title === true) fail(CREATE_USAGE);
-  startJob({ issue, url, title, issueText: `# ${title}\n\n${url ? `${url}\n\n` : ''}${body || '(no description)'}`, setup: !flags['no-setup'] });
+  startJob({ issue, url, title, issueText: `# ${title}\n\n${url ? `${url}\n\n` : ''}${body || '(no description)'}`, setup: !flags['no-setup'], planned });
 };
+
+/**
+ * A tracker split's child is planned from the classification its parent job recorded (decideTrackerChildIntake); any other
+ * issue runs intake. Only the jobs are read for the decision, never the issue's text.
+ */
+function trackerChildPlan(issue, title, jobs) {
+  const decided = decideTrackerChildIntake(issue, jobs, cfg);
+  if (!decided.skip) {
+    if (decided.problems) say(`Issue #${issue} starts at intake: ${decided.problems.join(' ')}`);
+    return null;
+  }
+  const { key, parent } = decided;
+  return {
+    stage: decided.stage,
+    fields: decided.fields,
+    note: `intake skipped: ticket "${key}" was pre-scoped by job ${parent.id}`,
+    intakeText: renderPrescopedIntake({ title, key, parentId: parent.id, parentTitle: parent.title, parentIssue: parent.issue, issue, classification: decided.classification }),
+  };
+}
 
 /** create --parent <job> --ticket <key>: starts the local job for one ticket of a local split, once its dependencies merged. */
 function createTicketJob({ _, flags }) {
@@ -789,28 +812,35 @@ commands.split = ({ _ }) => {
   try { tickets = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { fail(`tickets.json is not valid JSON: ${e.message}`); }
   const { problems, order } = validateTickets(tickets);
   if (problems.length) fail(`tickets.json needs fixing:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
+  // validateTickets checked each classification; copy its four keys in their order, or none when it is absent.
+  const ratingOf = (c) => (c === undefined ? undefined : { type: c.type, risk: c.risk, pain: c.pain, surfaces: [...c.surfaces] });
   if (!job.issue || !GH_ENABLED) {
     // A tracker split that a gh failure interrupted already filed issues: finishing it locally would build them twice.
     const filed = Object.values(job.children || {});
     if (filed.length) fail(`Job ${job.id} already filed tickets on the tracker (${filed.map((n) => `#${n}`).join(', ')}); finish the split with GitHub on.`);
     job.tickets = order.map((key) => {
-      const { title, body, dependsOn, classification: c } = tickets.find((x) => x.key === key);
-      // validateTickets checked the classification; copy its four keys in their order, and write none when it is absent.
-      return { key, title, body, dependsOn, ...(c === undefined ? {} : { classification: { type: c.type, risk: c.risk, pain: c.pain, surfaces: [...c.surfaces] } }) };
+      const { title, body, dependsOn, classification } = tickets.find((x) => x.key === key);
+      const rated = ratingOf(classification);
+      return { key, title, body, dependsOn, ...(rated === undefined ? {} : { classification: rated }) };
     });
     transition(job, 'split', `split into ${order.length} local tickets`);
     cleanupWorktree(job);
     return report(job, `Split into ${order.length} local tickets. They start through queue.`);
   }
-  // Created in dependency order, and remembered as we go so a retry never files a ticket twice.
+  // Created in dependency order, and remembered as we go (each number with its classification, in one save) so a retry never files a ticket twice.
   job.children = job.children || {};
+  // A hand-edited value that is not an object is replaced, so the assignment below can neither throw nor be lost.
+  const kept = job.childClassifications;
+  job.childClassifications = kept !== null && typeof kept === 'object' && !Array.isArray(kept) ? kept : {};
   for (const key of order) {
     if (job.children[key]) continue;
     const t = tickets.find((x) => x.key === key);
+    const rated = ratingOf(t.classification);
     const deps = t.dependsOn.map((d) => `#${job.children[d]}`);
     const body = `${t.body.trim()}\n\n---\nPart of #${job.issue}.${deps.length ? `\nDepends on ${deps.join(', ')}` : ''}`;
     const url = gh(['issue', 'create', '--title', t.title, '--label', cfg.label, '--body-file', '-'], { input: body }).split(/\r?\n/).pop();
     job.children[key] = Number(url.split('/').pop());
+    if (rated !== undefined) job.childClassifications[key] = rated;
     saveJob(job);
   }
   comment(job, `too big for one job, so it was split into ${order.map((k) => `#${job.children[k]}`).join(', ')}. They are built in dependency order; this ticket stays open to track them.`);
