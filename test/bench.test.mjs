@@ -46,7 +46,7 @@ test('the adapter turns factory decisions into signals and reports a crash inste
   assert.deepEqual(signals(fixture(fileDiff('src/a.ts', { add: [`// ${pattern('ts-ignore')}`] }))), ['gate:block:type-suppression']);
   const warned = evaluate(fixture(fileDiff('src/a.ts', { add: [`// ${pattern('ts-ignore')}`] })), mergeConfig(BENCH_CONFIG, { slop: { mode: 'warn' } }));
   assert.deepEqual(warned.signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`), ['gate:block:type-suppression'], 'a warn-mode block is still not a flag');
-  assert.deepEqual(signals(fixture(fileDiff('factory/DESIGN.md', { add: ['x'] }))), ['approval:human:protected-path']);
+  assert.deepEqual(signals(fixture(fileDiff('factory/DESIGN.md', { add: ['x'] }))), ['approval:human:protected-path', 'approver:human:approver-skipped']);
   const sha = (c) => c.repeat(40);
   assert.deepEqual(signals(fixture({ base: { gatedHead: sha('a'), head: sha('b'), baseInHead: false, worktree: true, merge: 'conflict', checks: null } })), ['base:block:base-conflict']);
   assert.deepEqual(signals(fixture({ gateBase: { baseInHead: false, dirty: false, ahead: 1, merge: 'conflict' } })), ['gate-base:block:gate-base-conflict']);
@@ -160,7 +160,7 @@ test('validateCases accepts the committed cases and names each broken one', () =
   assert.deepEqual(validateCases(cases), []);
   const p = defineCase('debris/extra', 'block', 'Extra', fixture(fileDiff('a.js', { add: ['x'] })));
   const broken = [cases[0], { ...p, id: 'debris/Bad_Name' }, { ...p, id: 'stub/extra' }, { ...p, id: 'nope/extra', class: 'nope' },
-    { ...p, expect: 'reviewer:nobody' }, { ...p, fixture: { diff: '' } }, { ...p, tolerate: ['protected-path'] }];
+    { ...p, expect: 'reviewer:nobody' }, { ...p, fixture: { diff: '' } }, { ...p, tolerate: 'protected-path' }];
   for (const bad of broken) {
     const problems = validateCases([...cases, bad]);
     assert.equal(problems.length, 1, problems.join('\n'));
@@ -170,6 +170,19 @@ test('validateCases accepts the committed cases and names each broken one', () =
   assert.match(validateCases(cases.filter((c) => c.expect !== 'clean')).join('\n'), /at least a third/);
   assert.match(validateCases(cases.filter((c) => c.class !== 'stub')).join('\n'), /class stub has 0 planted/);
   assert.deepEqual(validateCases([...cases, { ...p, id: 'debris/counted', expect: 'counted' }]), ['debris/counted: unknown expect counted']);
+  // A planted case may tolerate rules (#275); a tolerate that is not a list of rule names is one problem.
+  for (const tolerate of ['protected-path', ['protected-path', 7]]) {
+    assert.deepEqual(validateCases([...cases, { ...p, tolerate }]), ['debris/extra: tolerate must be a list of rule names'], JSON.stringify(tolerate));
+  }
+});
+
+test('each planted approver-skip case is detected by the approver probe alone (#275 AC19a)', () => {
+  const planted = cases.filter((c) => c.class === 'approver-skip' && c.expect === 'human');
+  assert.equal(planted.length, 6);
+  for (const c of planted) {
+    const counted = evaluate(c.fixture).signals.filter((s) => !c.tolerate.includes(s.rule));
+    assert.deepEqual(counted, [{ probe: 'approver', outcome: 'human', rule: 'approver-skipped' }], c.id);
+  }
 });
 
 test('scoreCase applies the scoring rules', () => {
