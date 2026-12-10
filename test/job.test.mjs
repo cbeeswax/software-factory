@@ -956,6 +956,58 @@ test('host: every issue comment has the local roots blanked, and local state kee
   } finally { r.cleanup(); }
 });
 
+// A home folder no real machine has, built from pieces in the platform's own spelling (#218).
+const PIECED_HOME = process.platform === 'win32' ? ['C:', 'Users', 'zqxfactoryuser'].join('\\') : ['', 'home', 'zqxfactoryuser'].join('/');
+// Each spelling blankRoots covers for a root (as given, all `/`, all `\`), lower-cased.
+const rootForms = (p) => [p, p.replaceAll('\\', '/'), p.replaceAll('/', '\\')].map((f) => f.toLowerCase());
+const assertNoRoots = (text, roots) => {
+  for (const needle of roots.flatMap(rootForms)) assert.ok(!text.toLowerCase().includes(needle), `${needle} in:\n${text}`);
+};
+// The text a stub-host log holds from the line that starts `call` to the next gh call after it.
+const loggedBody = (log, call) => {
+  const from = log.indexOf(`\n${call}`) + 1;
+  assert.ok(from > 0, `${call} was not logged`);
+  const next = log.slice(from).search(/\n(?:pr|issue|label) [a-z]+ /);
+  return next < 0 ? log.slice(from) : log.slice(from, from + next);
+};
+
+test('host: the pull request body is posted, edited and previewed with the local roots blanked, and pr.md keeps them (#218)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  Object.assign(r.env, { HOME: PIECED_HOME, USERPROFILE: PIECED_HOME });
+  try {
+    const id = toBuild(r, 7);
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'a\n');
+    const { worktree } = r.state(id);
+    const roots = [r.root, worktree, PIECED_HOME];
+    const notes = `Notes live in ${r.root}/notes/a.md, ${worktree}/b.md and ${PIECED_HOME}/c.md.`;
+    const blanked = 'Notes live in <root>/notes/a.md, <root>/b.md and <root>/c.md.';
+    const pr = PR_DESCRIPTION.replace('### Why\n', `### Why\n${notes}\n`);
+    r.jobFile(id, 'pr.md', pr);
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    passAllReviews(r, id);
+    const created = loggedBody(h.log(), 'pr create ');
+    assert.ok(created.includes(blanked), created);
+    assertNoRoots(created, roots);
+    assert.equal(jobText(r, id, 'pr.md'), pr, 'pr.md keeps the raw paths');
+
+    const preview = r.job('pr-preview', id);
+    assert.equal(preview.code, 0, preview.out);
+    assert.ok(preview.out.includes(blanked), preview.out);
+    assertNoRoots(preview.out, roots);
+
+    onMain(r, 'b.txt', 'b\n');
+    r.g('push', '-q', 'origin', 'main');
+    r.job('approve', id, '--decision', 'merge', '--reason', 'ok');
+    const log = h.log();
+    assert.equal(log.split('\n').filter((l) => l === 'pr edit 7 --body-file -').length, 1, log);
+    const edited = loggedBody(log, 'pr edit 7 --body-file -');
+    assert.ok(edited.includes(blanked), edited);
+    assertNoRoots(edited, roots);
+  } finally { r.cleanup(); }
+});
+
 test('host: the merge is pinned to the reviewed commit, a refusal waits, and a stale view still merges with the pin (#30, #37)', () => {
   const r = makeRepo();
   const h = makeHost(r);
@@ -3484,6 +3536,26 @@ test('split: with GitHub on, tickets are filed on the tracker in dependency orde
   } finally { r.cleanup(); }
 });
 
+test('split: with GitHub on, a child ticket is filed with the local roots blanked, and tickets.json keeps them (#218)', () => {
+  const r = makeRepo();
+  try {
+    const { h, id } = issueToSplit(r);
+    const notes = `Notes in ${r.root}/notes/t.md and ${PIECED_HOME}/u.md.`;
+    const tickets = JSON.stringify([{ ...tk('api', 'Billing API'), body: `${TICKET_BODY}
+${notes}` }, tk('ui', 'Billing page', ['api'])]);
+    r.jobFile(id, 'tickets.json', tickets);
+    assert.equal(r.job('intake', id, '--decision', 'split', '--reason', 'pieces').code, 0);
+    Object.assign(r.env, { HOME: PIECED_HOME, USERPROFILE: PIECED_HOME });
+    const split = r.job('split', id);
+    assert.equal(split.code, 0, split.out);
+    const log = h.log();
+    const filed = log.slice(log.indexOf('issue create --title Billing API'));
+    assert.ok(loggedBody(log, 'issue create --title Billing API').includes('Notes in <root>/notes/t.md and <root>/u.md.'), filed);
+    assertNoRoots(filed, [r.root, PIECED_HOME]);
+    assert.equal(jobText(r, id, 'tickets.json'), tickets, 'tickets.json keeps the raw paths');
+  } finally { r.cleanup(); }
+});
+
 test('pre-scoped tickets: an issue job still says it starts intake, and a tracker split never files a classification (AC19)', () => {
   const r = makeRepo();
   try {
@@ -3537,7 +3609,8 @@ function trackerToSplit(r) {
 
 // The titles of the `issue create` calls logged. A body is logged without a final line break, so the next call can
 // follow it on the same line: match the calls, not lines.
-const issueCreates = (h) => [...h.log().matchAll(/issue create --title (.+?) --label /g)].map((m) => m[1]);
+const createsIn = (text) => [...text.matchAll(/issue create --title (.+?) --label /g)].map((m) => m[1]);
+const issueCreates = (h) => createsIn(h.log());
 
 test('tracker split: each filed ticket\'s rating is recorded beside its number, and the parent stays a tracker parent (AC10, AC11)', () => {
   const r = makeRepo();
@@ -3592,6 +3665,90 @@ test('tracker split: a hand-edited childClassifications cannot break the split (
       assert.deepEqual(issueCreates(h), ['Billing API', 'Billing docs', 'Billing page'], 'each ticket is filed once');
     } finally { r.cleanup(); }
   }
+});
+
+// ---------------------------------------------------------------- tracker split: a ticket counts as filed only by its own number (#293)
+
+/** Issue 7, marked split at intake, with tickets keyed `constructor` and `ui` (ui depends on constructor). */
+function constructorToSplit(r) {
+  const h = makeHost(r);
+  assert.equal(r.job('create', '7', '--no-setup').code, 0);
+  const id = '7-add-a';
+  r.jobFile(id, 'tickets.json', JSON.stringify([tk('constructor', 'Billing API'), tk('ui', 'Billing page', ['constructor'])]));
+  assert.equal(r.job('intake', id, '--decision', 'split', '--reason', 'pieces').code, 0);
+  return { h, id };
+}
+
+// The parent comments logged, each to the end of its line. Like issueCreates, match the calls: one can follow a body on its line.
+const parentComments = (text) => [...text.matchAll(/issue comment 7 --body .*/g)].map((m) => m[0]);
+
+test('tracker split: a ticket keyed constructor is filed, not read as the inherited Object (#293 AC2)', () => {
+  const r = makeRepo();
+  try {
+    const { h, id } = constructorToSplit(r);
+    const split = r.job('split', id);
+    assert.equal(split.code, 0, split.out);
+    const log = h.log();
+    assert.deepEqual(issueCreates(h), ['Billing API', 'Billing page']);
+    assert.match(log.slice(log.indexOf('issue create --title Billing page')), /Part of #7\.\nDepends on #101/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.children], ['split', { constructor: 101, ui: 102 }]);
+    assert.ok(parentComments(log).some((l) => l.includes('split into #101, #102.')), log);
+    assert.doesNotMatch(log, /function Object/);
+    assert.doesNotMatch(jobText(r, id, 'job.json'), /function Object/);
+  } finally { r.cleanup(); }
+});
+
+test('tracker split: a retry after a host failure files nothing twice when a key is constructor (#293 AC3)', () => {
+  const r = makeRepo();
+  try {
+    const { h, id } = constructorToSplit(r);
+    h.host({ create: { failAfter: 1 } });
+    const first = h.log().length;
+    assert.equal(r.job('split', id).code, 1);
+    assert.deepEqual(createsIn(h.log().slice(first)), ['Billing API', 'Billing page'], 'Billing page is logged, then refused');
+    assert.deepEqual([r.state(id).stage, r.state(id).children], ['decompose', { constructor: 101 }]);
+    h.host({ created: 101 });
+    const retry = h.log().length;
+    const again = r.job('split', id);
+    assert.equal(again.code, 0, again.out);
+    const since = h.log().slice(retry);
+    assert.deepEqual(createsIn(since), ['Billing page'], 'Billing API is not filed again');
+    assert.deepEqual(issueCreates(h), ['Billing API', 'Billing page', 'Billing page']);
+    assert.deepEqual(r.state(id).children, { constructor: 101, ui: 102 });
+    assert.match(since, /Depends on #101/);
+    assert.ok(parentComments(since).some((l) => l.includes('split into #101, #102.')), since);
+  } finally { r.cleanup(); }
+});
+
+test('tracker split: a hand-edited children that is not a plain object cannot break the split (#293 AC4)', () => {
+  for (const value of ['x', [], null]) {
+    const r = makeRepo();
+    try {
+      const { h, id } = trackerToSplit(r);
+      r.jobFile(id, 'job.json', JSON.stringify({ ...r.state(id), children: value }, null, 2));
+      const split = r.job('split', id);
+      assert.equal(split.code, 0, `${JSON.stringify(value)}: ${split.out}`);
+      const s = r.state(id);
+      assert.equal(s.stage, 'split');
+      assert.deepEqual(s.children, { api: 101, docs: 102, ui: 103 }, JSON.stringify(value));
+      assert.deepEqual(issueCreates(h), ['Billing API', 'Billing docs', 'Billing page'], 'each ticket is filed once');
+    } finally { r.cleanup(); }
+  }
+});
+
+test('tracker split: an own value that is not a positive safe integer is filed again (#293 AC5)', () => {
+  const r = makeRepo();
+  try {
+    const { h, id } = trackerToSplit(r);
+    r.jobFile(id, 'job.json', JSON.stringify({ ...r.state(id), children: { api: '101', docs: 102 } }, null, 2));
+    h.host({ created: 102 });
+    const split = r.job('split', id);
+    assert.equal(split.code, 0, split.out);
+    assert.deepEqual(issueCreates(h), ['Billing API', 'Billing page'], 'docs is not filed again');
+    assert.deepEqual(r.state(id).children, { api: 103, docs: 102, ui: 104 });
+    assert.ok(parentComments(h.log()).some((l) => l.includes('split into #103, #102, #104.')), h.log());
+  } finally { r.cleanup(); }
 });
 
 test('tracker child: a recorded child starts planned and its issue cannot change the rating; others run intake (AC13 to AC16)', () => {

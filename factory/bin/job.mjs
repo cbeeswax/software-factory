@@ -73,6 +73,7 @@ import {
   explainSpend,
   extendLessonSet,
   failureSignature,
+  filedChild,
   findMark,
   finishPrDescription,
   formatDuration,
@@ -277,11 +278,10 @@ function requireStage(job, ...stages) {
   if (refused) fail(refused);
 }
 
-/** Posts on the job's issue. Every factory comment goes through here, so the local roots are blanked here; it never throws. */
+/** Posts on the job's issue. Every factory comment goes through here, and its whole text through hostText; it never throws. */
 function comment(job, body) {
   if (!job.issue || !cfg.comments || !GH_ENABLED) return;
-  const text = blankRoots(String(body ?? ''), localRoots(job.worktree));
-  ghTry(['issue', 'comment', String(job.issue), '--body', `**Factory** (job \`${job.id}\`): ${text}`]);
+  ghTry(['issue', 'comment', String(job.issue), '--body', hostText(job, `**Factory** (job \`${job.id}\`): ${String(body ?? '')}`)]);
 }
 
 /** The folders that must not leave the machine: the checkout, any `more` (a job's worktree), the temp folder and the home folder. */
@@ -289,6 +289,11 @@ function localRoots(...more) {
   let home;
   try { home = homedir(); } catch { /* no home folder can be found: there is no home root to blank */ }
   return [ROOT, ...more, tmpdir(), home];
+}
+
+/** Text as it may leave the machine: the local roots (the checkout, the job's worktree when there is a job, the temp and home folders) blanked to `<root>`. Every body job.mjs posts to the host goes through here, and test/core.test.mjs fails on one that does not. */
+function hostText(job, text) {
+  return blankRoots(String(text ?? ''), localRoots(job?.worktree));
 }
 
 function hasOrigin() { return gitTry(['remote', 'get-url', 'origin']).ok; }
@@ -895,22 +900,24 @@ commands.split = ({ _ }) => {
     return report(job, `Split into ${order.length} local tickets. They start through queue.`);
   }
   // Created in dependency order, and remembered as we go (each number with its classification, in one save) so a retry never files a ticket twice.
-  job.children = job.children || {};
-  // A hand-edited value that is not an object is replaced, so the assignment below can neither throw nor be lost.
-  const kept = job.childClassifications;
-  job.childClassifications = kept !== null && typeof kept === 'object' && !Array.isArray(kept) ? kept : {};
+  // A hand-edited children or childClassifications that is not an object is replaced, so the assignments below can
+  // neither throw nor be lost. Ticket keys are read as own properties only: a key such as `constructor` is not inherited.
+  const plain = (v) => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  job.children = plain(job.children);
+  job.childClassifications = plain(job.childClassifications);
+  const issueOf = (k) => (Object.hasOwn(job.children, k) ? job.children[k] : undefined);
   for (const key of order) {
-    if (job.children[key]) continue;
+    if (filedChild(job.children, key) !== null) continue;
     const t = tickets.find((x) => x.key === key);
     const rated = ratingOf(t.classification);
-    const deps = t.dependsOn.map((d) => `#${job.children[d]}`);
+    const deps = t.dependsOn.map((d) => `#${issueOf(d)}`);
     const body = `${t.body.trim()}\n\n---\nPart of #${job.issue}.${deps.length ? `\nDepends on ${deps.join(', ')}` : ''}`;
-    const url = gh(['issue', 'create', '--title', t.title, '--label', cfg.label, '--body-file', '-'], { input: body }).split(/\r?\n/).pop();
+    const url = gh(['issue', 'create', '--title', t.title, '--label', cfg.label, '--body-file', '-'], { input: hostText(job, body) }).split(/\r?\n/).pop();
     job.children[key] = Number(url.split('/').pop());
     if (rated !== undefined) job.childClassifications[key] = rated;
     saveJob(job);
   }
-  comment(job, `too big for one job, so it was split into ${order.map((k) => `#${job.children[k]}`).join(', ')}. They are built in dependency order; this ticket stays open to track them.`);
+  comment(job, `too big for one job, so it was split into ${order.map((k) => `#${issueOf(k)}`).join(', ')}. They are built in dependency order; this ticket stays open to track them.`);
   ghTry(['issue', 'edit', String(job.issue), '--remove-label', cfg.label]);
   transition(job, 'split', `split into ${order.length} tickets`);
   cleanupWorktree(job);
@@ -1674,8 +1681,8 @@ function openPr(job) {
   // What was pushed, and when: a head pushed moments ago may have checks the host has not reported yet (decideHostMerge).
   const at = new Date().toISOString();
   const recordPush = () => { const head = gitTry(['rev-parse', '--verify', `${job.branch}^{commit}`]); job.pr.pushed = head.ok ? { head: head.out, at } : null; };
-  if (job.pr) { recordPush(); gh(['pr', 'edit', String(job.pr.number), '--body-file', '-'], { input: prBody(job) }); return; }
-  const url = gh(['pr', 'create', '--head', job.branch, '--base', job.base, '--title', `${job.title} (#${job.issue})`, '--body-file', '-'], { input: prBody(job) }).split(/\r?\n/).pop();
+  if (job.pr) { recordPush(); gh(['pr', 'edit', String(job.pr.number), '--body-file', '-'], { input: hostText(job, prBody(job)) }); return; }
+  const url = gh(['pr', 'create', '--head', job.branch, '--base', job.base, '--title', `${job.title} (#${job.issue})`, '--body-file', '-'], { input: hostText(job, prBody(job)) }).split(/\r?\n/).pop();
   job.pr = { url, number: Number(url.split('/').pop()) };
   recordPush();
 }
@@ -2409,7 +2416,7 @@ commands['pr-preview'] = ({ _ }) => {
   if (!existsSync(file)) fail(`pr.md is missing from ${jobDir(job.id)}.`);
   const problems = validatePrDescription(readFileSync(file, 'utf8'));
   if (problems.length) fail(`pr.md is not in the required format:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
-  say(prBody(job));
+  say(hostText(job, prBody(job)));
 };
 
 commands.brief = ({ _, flags }) => {
@@ -2480,9 +2487,9 @@ function promotionNote(lesson) {
   return `  waiting ${p.kind}${p.issue === null ? ', not filed' : ` #${p.issue}`}`;
 }
 
-/** A waiting lesson's ticket as it leaves the machine: local roots blanked in the text and draft before the title is cut, then in the whole. */
+/** A waiting lesson's ticket as it leaves the machine: local roots blanked through hostText in the text and draft before the title is cut, then in the whole. */
 function trackerTicket(lesson) {
-  const blank = (s) => blankRoots(s, localRoots());
+  const blank = (s) => hostText(null, s);
   const t = promotionTicket(lesson, cfg, blank);
   return { ...t, title: blank(t.title), body: blank(t.body) };
 }
@@ -2498,7 +2505,7 @@ function ticketIssue(ticket, labels) {
     return { issue: found[0].number, found: true };
   }
   for (const l of labels) ghTry(['label', 'create', l, '--color', 'BFD4F2']);
-  const made = ghTry(['issue', 'create', '--title', ticket.title, '--label', labels.join(','), '--body-file', '-'], { input: ticket.body });
+  const made = ghTry(['issue', 'create', '--title', ticket.title, '--label', labels.join(','), '--body-file', '-'], { input: hostText(null, ticket.body) });
   if (!made.ok) throw new Error(made.err || 'issue create failed');
   const last = made.out.split(/\r?\n/).pop().split('/').pop();
   const issue = /^\d+$/.test(last) ? Number(last) : NaN;
@@ -2533,7 +2540,7 @@ function updateLessonTicket(lesson) {
   const failed = (why) => say(`Could not update ticket #${issue} for lesson ${lesson.id}: ${firstLine(why)}.`);
   try {
     const t = trackerTicket(lesson);
-    const r = ghTry(['issue', 'edit', String(issue), '--title', t.title, '--body-file', '-'], { input: t.body });
+    const r = ghTry(['issue', 'edit', String(issue), '--title', t.title, '--body-file', '-'], { input: hostText(null, t.body) });
     if (!r.ok) failed(r.err);
   } catch (e) {
     failed(e);
