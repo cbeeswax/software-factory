@@ -37,7 +37,9 @@ import {
   STALL_FLOOR_MS,
   STALL_MIN_VISITS,
   STALL_STAGES,
+  SURFACES,
   TERMINAL,
+  acceptedPlan,
   addLesson,
   addedDependencies,
   afterGrill,
@@ -77,6 +79,7 @@ import {
   decideReviewRanges,
   decideReworkScope,
   decideSpecScope,
+  decideTicketIntake,
   defersLessonTickets,
   detectedSloppy,
   diffCeiling,
@@ -144,6 +147,7 @@ import {
   renderFindings,
   renderLessons,
   renderLoopStall,
+  renderPrescopedIntake,
   renderReroute,
   renderResolvedConflicts,
   renderStall,
@@ -4469,6 +4473,235 @@ test('a proposed split is validated and ordered by dependency', () => {
   assert.match(validateTickets({}).problems.join(' '), /must be a JSON array/);
 });
 
+// ---------------------------------------------------------------- pre-scoped tickets (a local split's child may skip intake)
+
+const CLS = { type: 'feature', risk: 'medium', pain: 'low', surfaces: ['logic', 'api'] };
+const TKT = { key: 'api', title: 'Billing API', body: 'Build this piece; it is done when its acceptance checks pass.', dependsOn: [], classification: CLS };
+const ALLOWED_SURFACES = 'ui, api, data, pii, auth, infra, deps, perf, docs, logic';
+const CLS_MSG = {
+  notObject: '"classification" must be an object with type, risk, pain and surfaces, or be left out.',
+  unknownKeys: (names) => `"classification" has unknown key(s): ${names}. It takes only type, risk, pain and surfaces.`,
+  missing: (key) => `"classification" is missing "${key}".`,
+  type: '"classification.type" must be one of: feature, bug, refactor, docs, chore, spike.',
+  risk: '"classification.risk" must be one of: low, medium, high.',
+  pain: '"classification.pain" must be one of: low, high.',
+  notList: `"classification.surfaces" must be a list (empty if none) drawn from: ${ALLOWED_SURFACES}.`,
+  unknownSurfaces: (names) => `"classification.surfaces" has unknown surface(s): ${names}. Allowed: ${ALLOWED_SURFACES}.`,
+  twice: (s) => `"classification.surfaces" lists "${s}" more than once.`,
+};
+const ALL_MISSING = ['type', 'risk', 'pain', 'surfaces'].map(CLS_MSG.missing);
+const LONG_K = `"${'k'.repeat(39)}...`;
+const PLAN_FAILED = { skip: false, rule: 'plan-failed', problems: ['No plan could be made from this classification with the current config.'] };
+const NO_CLASSIFICATION = { skip: false, rule: 'no-classification' };
+const invalid = (...problems) => ({ skip: false, rule: 'invalid-classification', problems });
+const clsProblems = (classification) => decideTicketIntake({ key: 'api', classification }).problems;
+
+/** What decideTicketIntake returns for a classification it accepts: acceptedPlan's fields, the plan without intake. */
+function prescoped(classification, stage, cfg = DEFAULT_CONFIG) {
+  const { fields } = acceptedPlan(classification, cfg);
+  return { skip: true, stage, fields: { ...fields, plan: { ...fields.plan, stages: fields.plan.stages.slice(1) }, classifiedBy: 'decompose' } };
+}
+
+test('a ticket may carry a classification, and validateTickets accepts one or none (AC1)', () => {
+  assert.equal(SURFACES.join(', '), ALLOWED_SURFACES);
+  assert.deepEqual(validateTickets([TKT, { ...TKT, key: 'ui', title: 'Billing page', classification: undefined }]), { problems: [], order: ['api', 'ui'] });
+  assert.deepEqual(validateTickets([TKT, { key: 'ui', title: 'Billing page', body: TKT.body, dependsOn: ['api'] }]), { problems: [], order: ['api', 'ui'] });
+});
+
+test('validateTickets names each invalid classification with the ticket number (AC2)', () => {
+  const tickets = [
+    { ...TKT, classification: { type: 'feature', risk: 'medium', surfaces: ['logic'] } },
+    { ...TKT, key: 'ui', classification: { type: 'Feature', risk: 'severe', pain: 'medium', surfaces: 'logic,api', surface: 'ui' } },
+  ];
+  assert.deepEqual(validateTickets(tickets), {
+    problems: [
+      'Ticket 1: "classification" is missing "pain".',
+      'Ticket 2: "classification" has unknown key(s): "surface". It takes only type, risk, pain and surfaces.',
+      'Ticket 2: "classification.type" must be one of: feature, bug, refactor, docs, chore, spike.',
+      'Ticket 2: "classification.risk" must be one of: low, medium, high.',
+      'Ticket 2: "classification.pain" must be one of: low, high.',
+      'Ticket 2: "classification.surfaces" must be a list (empty if none) drawn from: ui, api, data, pii, auth, infra, deps, perf, docs, logic.',
+    ],
+    order: [],
+  });
+});
+
+test('validateTickets: a classification that is not an object, lists unknown or repeated surfaces, or is long (AC3)', () => {
+  const problems = (classification) => validateTickets([{ ...TKT, classification }, { ...TKT, key: 'ui' }]).problems;
+  assert.deepEqual(problems(null), ['Ticket 1: "classification" must be an object with type, risk, pain and surfaces, or be left out.']);
+  assert.deepEqual(problems([CLS]), ['Ticket 1: "classification" must be an object with type, risk, pain and surfaces, or be left out.']);
+  assert.deepEqual(problems({ ...CLS, surfaces: ['Logic', 7, 'logic', 'logic', 'Logic'] }), [
+    'Ticket 1: "classification.surfaces" has unknown surface(s): "Logic", 7. Allowed: ui, api, data, pii, auth, infra, deps, perf, docs, logic.',
+    'Ticket 1: "classification.surfaces" lists "logic" more than once.',
+  ]);
+  assert.deepEqual(problems({ ...CLS, surfaces: ['x'.repeat(60)] }), [`Ticket 1: ${CLS_MSG.unknownSurfaces(`"${'x'.repeat(39)}...`)}`]);
+  assert.deepEqual(problems({ ...CLS, surfaces: [] }), []);
+});
+
+test('long and repeated written texts are cut to 40 characters and named once (AC26)', () => {
+  const cases = [
+    [{ ...CLS, ['k'.repeat(60)]: 1 }, [CLS_MSG.unknownKeys(LONG_K)]],
+    [{ ...CLS, ['k'.repeat(60)]: 1, ['k'.repeat(61)]: 2 }, [CLS_MSG.unknownKeys(LONG_K)]],
+    [{ ...CLS, surfaces: [{}, {}] }, ['"classification.surfaces" has unknown surface(s): {}. Allowed: ui, api, data, pii, auth, infra, deps, perf, docs, logic.']],
+    [{ ...CLS, surfaces: ['y'.repeat(60), 'y'.repeat(61)] }, [CLS_MSG.unknownSurfaces(`"${'y'.repeat(39)}...`)]],
+  ];
+  for (const [classification, expected] of cases) {
+    assert.deepEqual(clsProblems(classification), expected);
+    assert.deepEqual(validateTickets([{ ...TKT, classification }, { ...TKT, key: 'ui' }]).problems, expected.map((p) => `Ticket 1: ${p}`));
+  }
+});
+
+test('acceptedPlan gives the fields and first stage an accepted intake assigns (AC4)', () => {
+  const accepted = acceptedPlan(CLS, DEFAULT_CONFIG);
+  assert.deepEqual(accepted, {
+    stage: 'design',
+    fields: {
+      type: 'feature', risk: 'medium', pain: 'low', surfaces: ['logic', 'api'],
+      reviewers: [{ name: 'code', model: 'sonnet' }, { name: 'qa', model: 'sonnet' }, { name: 'security', model: 'sonnet' }],
+      planReview: false,
+      plan: {
+        design: true, specCheck: true, autoMerge: true,
+        approach: DEFAULT_CONFIG.playbooks.feature.approach, skills: DEFAULT_CONFIG.playbooks.feature.skills,
+        stages: ['intake', 'design', 'spec', 'spec check', 'build', 'gate', 'review (code, qa, security)', 'approve'],
+      },
+    },
+  });
+  assert.deepEqual(Object.keys(accepted.fields), ['type', 'risk', 'pain', 'surfaces', 'reviewers', 'planReview', 'plan']);
+  assert.deepEqual(Object.keys(accepted.fields.plan), ['design', 'specCheck', 'autoMerge', 'approach', 'skills', 'stages']);
+  assert.notEqual(accepted.fields.surfaces, CLS.surfaces);
+  assert.equal(acceptedPlan({ type: 'bug', risk: 'low', pain: 'low', surfaces: ['logic'] }).stage, 'spec');
+});
+
+test('decideTicketIntake plans a pre-scoped ticket without the intake stage (AC6)', () => {
+  const { fields } = acceptedPlan(CLS, DEFAULT_CONFIG);
+  const decided = decideTicketIntake(TKT, DEFAULT_CONFIG);
+  assert.deepEqual(decided, {
+    skip: true,
+    stage: 'design',
+    fields: { ...fields, plan: { ...fields.plan, stages: ['design', 'spec', 'spec check', 'build', 'gate', 'review (code, qa, security)', 'approve'] }, classifiedBy: 'decompose' },
+  });
+  assert.deepEqual(Object.keys(decided.fields), ['type', 'risk', 'pain', 'surfaces', 'reviewers', 'planReview', 'plan', 'classifiedBy']);
+  assert.equal(planJob(CLS).stages[0], 'intake');
+  assert.equal(decided.fields.plan.stages[0], 'design');
+});
+
+test('decideTicketIntake round-trips a classification through JSON with the caller\'s config (AC7)', () => {
+  const cfg = { ...DEFAULT_CONFIG, planReview: 'always' };
+  const classifications = [CLS, { type: 'bug', risk: 'low', pain: 'low', surfaces: ['logic'] }, { type: 'spike', risk: 'high', pain: 'high', surfaces: [] }, { type: 'docs', risk: 'low', pain: 'low', surfaces: [...SURFACES] }];
+  const stages = classifications.map((c) => {
+    const d = decideTicketIntake({ classification: JSON.parse(JSON.stringify(c)) }, cfg);
+    assert.equal(d.skip, true);
+    assert.deepEqual({ type: d.fields.type, risk: d.fields.risk, pain: d.fields.pain, surfaces: d.fields.surfaces }, c);
+    assert.equal(d.fields.planReview, true);
+    assert.ok(d.fields.plan.stages.includes('human plan review'));
+    assert.equal(d.stage, planJob(c, cfg).design ? 'design' : 'spec');
+    return d.stage;
+  });
+  assert.deepEqual(stages, ['design', 'spec', 'spec', 'spec']);
+  assert.equal(decideTicketIntake({ classification: classifications[1] }, DEFAULT_CONFIG).fields.planReview, false);
+});
+
+test('decideTicketIntake runs intake for a ticket without a classification (AC8)', () => {
+  for (const ticket of [{ ...TKT, classification: undefined }, { key: 'api' }, { key: 'api', type: 'bug', risk: 'low', pain: 'low', surfaces: [] }, Object.create({ classification: CLS }), null, [null], 'api', undefined]) {
+    assert.deepEqual(decideTicketIntake(ticket), NO_CLASSIFICATION, String(ticket));
+  }
+});
+
+test('decideTicketIntake runs intake for an invalid classification, with validateTickets\' messages (AC9)', () => {
+  assert.deepEqual(decideTicketIntake({ classification: null }), invalid(CLS_MSG.notObject));
+  assert.deepEqual(decideTicketIntake({ classification: [null] }), invalid(CLS_MSG.notObject));
+  assert.deepEqual(decideTicketIntake({ classification: { type: 'feature', risk: 'medium', surfaces: [] } }), invalid('"classification" is missing "pain".'));
+});
+
+test('decideTicketIntake runs intake when no plan can be made, and an invalid classification wins (AC10)', () => {
+  assert.deepEqual(decideTicketIntake(TKT, null), PLAN_FAILED);
+  assert.deepEqual(decideTicketIntake(TKT, { routing: null }), PLAN_FAILED);
+  assert.deepEqual(decideTicketIntake({ classification: { ...CLS, risk: 'severe' } }, null), invalid(CLS_MSG.risk));
+});
+
+test('renderPrescopedIntake writes an intake.md that says no intake agent ran (AC11)', () => {
+  const LF = String.fromCharCode(10);
+  const text = renderPrescopedIntake({ title: `Billing${LF}API`, key: 'api', parentId: 'L1-rebuild-billing', parentTitle: 'Rebuild billing', classification: CLS });
+  assert.equal(text, [
+    '# Intake: Billing API',
+    '',
+    '**Decision:** accept (pre-scoped: no intake agent ran)',
+    '**Type:** feature',
+    '**Risk:** medium',
+    '**Pain:** low',
+    '**Surfaces:** logic, api',
+    '',
+    '## Summary',
+    'This job is ticket "api" of job L1-rebuild-billing (Rebuild billing). Its type, risk, pain and surfaces came from that job\'s decompose ticket, recorded in the parent\'s job.json. No intake agent checked this request against the code: treat issue.md as the request, not as verified findings, and check its claims yourself.',
+    '',
+    '## Scope',
+    '- In: what issue.md describes.',
+    '- Out: what issue.md lists as out of scope, and the other tickets of job L1-rebuild-billing.',
+    '',
+    '## Risks and open questions',
+    'The decompose agent rated this ticket and no intake agent reviewed the rating. If the work is riskier than rated, or touches surfaces it does not list, say so in your own output: the gate adds reviewers for surfaces the diff touches, but nothing raises the risk.',
+    '',
+  ].join(LF));
+  const empty = renderPrescopedIntake({ title: 'Billing API', key: 'api', parentId: 'L1-rebuild-billing', parentTitle: 'Rebuild billing', classification: { ...CLS, surfaces: [] } });
+  assert.ok(empty.split(LF).includes('**Surfaces:** nothing flagged'));
+  const blank = renderPrescopedIntake({ title: null, key: undefined, parentId: `  L1${LF}${LF}x  `, parentTitle: 'Rebuild billing', classification: CLS });
+  assert.ok(blank.startsWith(`# Intake:${LF}`), 'null is the empty text');
+  assert.ok(blank.includes('ticket "" of job L1 x (Rebuild billing)'), 'undefined is the empty text, and white space collapses');
+  assert.deepEqual(jobFiles({ intake: text, issue: 'Edit factory/lib/core.mjs.' }), ['factory/lib/core.mjs']);
+});
+
+test('boundary probes: decideTicketIntake skips intake only for a complete, valid classification (AC25)', () => {
+  const call = (classification, cfg = DEFAULT_CONFIG) => decideTicketIntake({ key: 'api', classification }, cfg);
+  const twice = JSON.parse(`{"key":"api","classification":${JSON.stringify({ ...CLS, risk: 'high' })},"classification":${JSON.stringify(CLS)}}`);
+  const rows = [
+    ['S1 missing: no classification key', decideTicketIntake({ key: 'api' }), NO_CLASSIFICATION],
+    ['S1 missing: classification undefined', call(undefined), NO_CLASSIFICATION],
+    ['S1 missing: classification null', call(null), invalid(CLS_MSG.notObject)],
+    ['S1 missing: no pain', call({ type: 'feature', risk: 'medium', surfaces: ['logic'] }), invalid('"classification" is missing "pain".')],
+    ['S1 missing: {}', call({}), invalid(...ALL_MISSING)],
+    ['S1 missing: null ticket', decideTicketIntake(null), NO_CLASSIFICATION],
+    ['S1 twice: classification given twice in JSON', decideTicketIntake(twice), prescoped(CLS, 'design')],
+    ['S1 twice: a surface twice', call({ ...CLS, surfaces: ['logic', 'logic'] }), invalid('"classification.surfaces" lists "logic" more than once.')],
+    ['S1 stray: extra key', call({ ...CLS, surface: 'ui' }), invalid(CLS_MSG.unknownKeys('"surface"'))],
+    ['S1 stray: array', call([CLS]), invalid(CLS_MSG.notObject)],
+    ['S1 stray: string', call(JSON.stringify(CLS)), invalid(CLS_MSG.notObject)],
+    ['S1 stray: flat fields', decideTicketIntake({ key: 'api', type: 'bug', risk: 'low', pain: 'low', surfaces: [] }), NO_CLASSIFICATION],
+    ['S1 stray: inherited fields', call(Object.create(CLS)), invalid(...ALL_MISSING)],
+    ['S1 stray: null config', call(CLS, null), PLAN_FAILED],
+    ['S1 stray: [null] ticket', decideTicketIntake([null]), NO_CLASSIFICATION],
+    ['type any: bug', call({ ...CLS, type: 'bug' }), prescoped({ ...CLS, type: 'bug' }, 'spec')],
+    ['type any: refactor', call({ ...CLS, type: 'refactor' }), prescoped({ ...CLS, type: 'refactor' }, 'design')],
+    ['type Feature', call({ ...CLS, type: 'Feature' }), invalid(CLS_MSG.type)],
+    ['type padded', call({ ...CLS, type: 'feature ' }), invalid(CLS_MSG.type)],
+    ['type inherited name', call({ ...CLS, type: 'toString' }), invalid(CLS_MSG.type)],
+    ['type null', call({ ...CLS, type: null }), invalid(CLS_MSG.type)],
+    ['risk any: low', call({ ...CLS, risk: 'low' }), prescoped({ ...CLS, risk: 'low' }, 'spec')],
+    ['risk high', call({ ...CLS, risk: 'high' }), prescoped({ ...CLS, risk: 'high' }, 'design')],
+    ['risk HIGH', call({ ...CLS, risk: 'HIGH' }), invalid(CLS_MSG.risk)],
+    ['risk unknown', call({ ...CLS, risk: 'critical' }), invalid(CLS_MSG.risk)],
+    ['pain any: high', call({ ...CLS, pain: 'high' }), prescoped({ ...CLS, pain: 'high' }, 'design')],
+    ['pain medium', call({ ...CLS, pain: 'medium' }), invalid(CLS_MSG.pain)],
+    ['pain empty', call({ ...CLS, pain: '' }), invalid(CLS_MSG.pain)],
+    ['listed any: ui', call({ ...CLS, surfaces: ['ui'] }), prescoped({ ...CLS, surfaces: ['ui'] }, 'design')],
+    ['listed string', call({ ...CLS, surfaces: 'logic,api' }), invalid(CLS_MSG.notList)],
+    ['listed unknown', call({ ...CLS, surfaces: ['Logic'] }), invalid(CLS_MSG.unknownSurfaces('"Logic"'))],
+    ['listed inherited name', call({ ...CLS, surfaces: ['constructor'] }), invalid(CLS_MSG.unknownSurfaces('"constructor"'))],
+    ['listed=0', call({ ...CLS, surfaces: [] }), prescoped({ ...CLS, surfaces: [] }, 'design')],
+    ['listed=max', call({ ...CLS, surfaces: [...SURFACES] }), prescoped({ ...CLS, surfaces: [...SURFACES] }, 'design')],
+    ['listed null', call({ ...CLS, surfaces: [null] }), invalid('"classification.surfaces" has unknown surface(s): null. Allowed: ui, api, data, pii, auth, infra, deps, perf, docs, logic.')],
+    ['listed nested', call({ ...CLS, surfaces: [['logic']] }), invalid(CLS_MSG.unknownSurfaces('["logic"]'))],
+    ['listed twin objects', call({ ...CLS, surfaces: [{}, {}] }), invalid(CLS_MSG.unknownSurfaces('{}'))],
+    ['risk undefined', call({ ...CLS, risk: undefined }), invalid('"classification" is missing "risk".')],
+    ['pain HIGH', call({ ...CLS, pain: 'HIGH' }), invalid(CLS_MSG.pain)],
+    ['type flat ignored', decideTicketIntake({ key: 'api', type: 'spike', classification: CLS }), prescoped(CLS, 'design')],
+    ['S1 stray: a 60-character key', call({ ...CLS, ['k'.repeat(60)]: 1 }), invalid(CLS_MSG.unknownKeys(LONG_K))],
+    ['S1 stray: no playbooks', call(CLS, { ...DEFAULT_CONFIG, playbooks: {} }), PLAN_FAILED],
+    ['listed=max+1', call({ ...CLS, surfaces: [...SURFACES, 'logic'] }), invalid('"classification.surfaces" lists "logic" more than once.')],
+  ];
+  for (const [probe, actual, expected] of rows) assert.deepEqual(actual, expected, probe);
+  assert.equal(decideTicketIntake(twice).fields.risk, 'medium', 'JSON.parse keeps the last classification');
+});
+
 test('sampling is stable and close to the rate', () => {
   assert.equal(sampled('job-1', 0), false);
   assert.equal(sampled('job-1', 0.5), sampled('job-1', 0.5));
@@ -5059,6 +5292,9 @@ function listProblems(list, required) {
   return { missing, duplicates };
 }
 const REQUIRED_ANCHORS = [
+  'decideTicketIntake',
+  'acceptedPlan',
+  'classificationProblems',
   'decideReworkScope',
   'decideLoopStall',
   'specSubstance',
