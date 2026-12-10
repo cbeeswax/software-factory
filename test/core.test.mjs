@@ -2406,6 +2406,267 @@ test('every scan regex runs in linear time on hostile input (lesson L28)', () =>
   assertLinear('leftover path', (size) => { const nameStatus = `A\t${tails[size][2]}.ori`; return () => scanDiff('', nameStatus, cfg); });
 });
 
+// Lesson L30 as a lint over the regex literals of factory/lib/core.mjs and factory/bin/job.mjs. regexLiterals pulls
+// the literals out of a JavaScript text, riskyShapes names the backtracking shapes a literal's source has, and
+// regexLintProblems reports each flagged literal outside L30_ALLOWLIST and each allowlist entry that has stopped
+// earning its place.
+
+// The words after which a `/` starts a regex; after any other word it divides.
+const REGEX_AFTER_WORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'instanceof', 'new', 'delete', 'void', 'throw', 'yield', 'await']);
+
+/**
+ * Every regex literal in `text`, in source order, as { source, flags, line } with a 1-based line. One pass that skips
+ * a shebang line, comments, strings and template text, walks into `${...}`, and reads a `/` as a regex only where an
+ * expression may start: at the start, after a punctuator other than `)`, `]` and `}`, or after a REGEX_AFTER_WORDS
+ * word. Throws on an unterminated regex, string, comment or template.
+ */
+function regexLiterals(text) {
+  const literals = [];
+  const open = []; // '{' for a block or object, '${' for a template interpolation
+  let i = text.startsWith('#!') ? text.search(/\n|$/) : 0;
+  let line = 1;
+  let divides = false; // true once a token ends an operand, so a `/` divides
+  const unterminated = (what, at) => new Error(`unterminated ${what} on line ${at}`);
+  const isWord = (c) => c.charCodeAt(0) > 0x7f || /[\w$]/.test(c);
+  const step = () => { if (text[i] === '\n') line += 1; i += 1; };
+  const string = (quote) => {
+    const start = line;
+    i += 1;
+    while (text[i] !== quote) {
+      if (i >= text.length || text[i] === '\n') throw unterminated('string', start);
+      if (text[i] === '\\') step();
+      step();
+    }
+    i += 1;
+    divides = true;
+  };
+  // From inside a template, up to its closing backtick or past its next `${`.
+  const templateText = () => {
+    const start = line;
+    while (text[i] !== '`') {
+      if (i >= text.length) throw unterminated('template', start);
+      if (text[i] === '$' && text[i + 1] === '{') {
+        i += 2;
+        open.push('${');
+        divides = false;
+        return;
+      }
+      if (text[i] === '\\') step();
+      step();
+    }
+    i += 1;
+    divides = true;
+  };
+  const regex = () => {
+    let j = i + 1;
+    let inClass = false;
+    for (let c = text[j]; c !== '/' || inClass; c = text[++j]) {
+      if (c === '\\') c = text[++j];
+      else if (c === '[') inClass = true;
+      else if (c === ']') inClass = false;
+      if (c === undefined || c === '\n' || c === '\r') throw unterminated('regex literal', line);
+    }
+    let end = j + 1;
+    while (/[A-Za-z]/.test(text[end] ?? '')) end += 1;
+    literals.push({ source: text.slice(i + 1, j), flags: text.slice(j + 1, end), line });
+    i = end;
+    divides = true;
+  };
+  while (i < text.length) {
+    const c = text[i];
+    const next = text[i + 1];
+    if (/\s/.test(c)) step();
+    else if (c === '/' && next === '/') while (i < text.length && text[i] !== '\n') i += 1;
+    else if (c === '/' && next === '*') {
+      const start = line;
+      const end = text.indexOf('*/', i + 2);
+      if (end === -1) throw unterminated('comment', start);
+      while (i < end + 2) step();
+    } else if (c === '/' && divides) {
+      i += 1;
+      divides = false;
+    } else if (c === '/') regex();
+    else if (c === '"' || c === "'") string(c);
+    else if (c === '`') {
+      i += 1;
+      templateText();
+    } else if (c === '{') {
+      open.push('{');
+      i += 1;
+      divides = false;
+    } else if (c === '}') {
+      i += 1;
+      if (open.pop() === '${') templateText();
+      else divides = true;
+    } else if (isWord(c)) {
+      const start = i;
+      while (i < text.length && isWord(text[i])) i += 1;
+      divides = !REGEX_AFTER_WORDS.has(text.slice(start, i));
+    } else {
+      divides = c === ')' || c === ']';
+      i += 1;
+    }
+  }
+  return literals;
+}
+
+// The two shapes of lesson L30, copied from issue #219: an optional atom or group between two whitespace runs (job
+// 90's `function\s*\*?\s*`), and a quantified group whose body ends in a quantifier (`(a+)+`).
+const L30_SHAPES = [
+  ['spaced-optional', /\\s[*+](?:\(\?:[^()]*\)|\\?.)\?\\s[*+]/],
+  ['nested-quantifier', /[*+}]\)[*+{]/],
+];
+const riskyShapes = (source) => L30_SHAPES.filter(([, shape]) => shape.test(source)).map(([name]) => name);
+// A literal as written, with its flags in one order, so an allowlist entry matches it however the flags were typed.
+const literalKey = ({ source, flags }) => `/${source}/${[...flags].sort().join('')}`;
+
+/**
+ * The L30 problems in `files` ({ path, text }) against `allowlist` ({ re, reason, hostile }): a literal with a risky
+ * shape that no entry holds, then each entry without a reason and a hostile-input maker, matching no literal, or
+ * matching a literal with no risky shape. A file the scanner cannot read is one problem, and its literals are skipped.
+ */
+function regexLintProblems(files, allowlist) {
+  const problems = [];
+  const allowed = new Set(allowlist.map((entry) => literalKey(entry.re)));
+  const found = new Set();
+  for (const { path, text } of files) {
+    let literals;
+    try {
+      literals = regexLiterals(text);
+    } catch (e) {
+      problems.push(`${path}: ${e.message}`);
+      continue;
+    }
+    for (const literal of literals) {
+      const key = literalKey(literal);
+      found.add(key);
+      const shapes = riskyShapes(literal.source);
+      if (shapes.length > 0 && !allowed.has(key)) {
+        problems.push(`${path}:${literal.line}: ${key} has ${shapes.join(' and ')}; fix the regex or add an allowlist entry with a reason and a hostile input`);
+      }
+    }
+  }
+  for (const { re, reason, hostile } of allowlist) {
+    const key = literalKey(re);
+    if (typeof reason !== 'string' || reason.trim() === '' || typeof hostile !== 'function') problems.push(`allowlist entry needs a reason and a hostile input: ${key}`);
+    else if (!found.has(key)) problems.push(`stale allowlist entry: ${key}`);
+    else if (riskyShapes(re.source).length === 0) problems.push(`allowlist entry matches no shape: ${key}`);
+  }
+  return problems;
+}
+
+// The literals the shapes flag that are known to be linear: each says why, and each is timed on the input it names.
+const L30_ALLOWLIST = [
+  {
+    re: /^(\.\/)?([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*)(?::(\d{1,9})(?:-(\d{1,9}))?)?$/,
+    reason: 'CITATION: a path segment cannot hold a slash and each repeat of the segment group starts with one, so the two repeats never match the same text.',
+    hostile: (size) => `${'a/'.repeat(size / 2)}!`,
+  },
+  {
+    re: /(?<![\p{L}\p{N}_])[A-Z]{1,3}\d+(?:\.\d+)*[a-z]?(?![\p{L}\p{N}_])/gu,
+    reason: 'ID_SHAPE: each repeat of the group starts with a dot, which the digits before it cannot match.',
+    hostile: (size) => `A1${'.1'.repeat(size / 2)}_`,
+  },
+  {
+    re: /^(?:\|\s*:?-+:?\s*){3}\|?\s*$/,
+    reason: 'TABLE_SEPARATOR: the outer repeat is bounded at three, so backtracking into it is bounded too.',
+    hostile: (size) => `${'|-'.repeat(size / 2)}x`,
+  },
+  {
+    re: /^(?:(?:export|async)\s+)*(?:function\s+([A-Za-z_$][\w$]*)\s*\(|(?:[A-Za-z_$][\w$]*\.)*([A-Za-z_$][\w$]*)\()/,
+    reason: 'CALL_FORM: each name repeat ends with a dot, which a name cannot hold, and each keyword repeat needs white space between keywords.',
+    hostile: (size) => `${'a.'.repeat(size / 2)}!`,
+  },
+];
+
+test('regexLiterals finds regex literals and skips comments, strings and division', () => {
+  const backslash = String.fromCharCode(92);
+  const lines = (...l) => l.join('\n');
+  const one = (source, flags = '', line = 1) => [{ source, flags, line }];
+  const cases = [
+    ['const a = /x[/]y/g;', one('x[/]y', 'g')],
+    [`const a = /x${backslash}/y/;`, one(`x${backslash}/y`)],
+    ['const b = a / 2 / c;', []],
+    ['const c = f(x) / 2 / 3;', []],
+    [lines('// see /re/ here', '/* /re/ */'), []],
+    [`const s = '/re/' + "/re/";`, []],
+    ['`a/b/${/re/.source}/c`', one('re')],
+    ['`${`${/in/i}`}`', one('in', 'i')],
+    ['return /r/.test(x);', one('r')],
+    ['(l) => /x/.test(l)', one('x')],
+    [lines('#!/usr/bin/env node', 'const d = /s/;'), one('s', '', 2)],
+    ['const M = { ours: /^<{7}(?: |$)/ };', one('^<{7}(?: |$)')],
+    ["`${s.replace(/`/g, ' ')}`", one('`', 'g')],
+  ];
+  for (const [text, expected] of cases) assert.deepEqual(regexLiterals(text), expected, text);
+  assert.throws(() => regexLiterals(lines('const e = /abc', '')), (e) => e instanceof Error && e.message.includes('line 1'));
+});
+
+test('riskyShapes flags the two L30 shapes and nothing else listed', () => {
+  const cases = [
+    [/function\s*\*?\s*/, ['spaced-optional']],
+    [/\s*x?\s*/, ['spaced-optional']],
+    [/\s+(?:a)?\s+/, ['spaced-optional']],
+    [/\s*(?:,\s*x)?\s*/, ['spaced-optional']],
+    [/(a+)+/, ['nested-quantifier']],
+    [/(\s*)*x/, ['nested-quantifier']],
+    [/(?:a+){3}/, ['nested-quantifier']],
+    [/(a{2})+/, ['nested-quantifier']],
+    [/function\s*(?:\*\s*)?\w/, []],
+    [/^<{7}(?: |$)/, []],
+    [/(a|a)*$/, []],
+    [/(a+)?/, []],
+    [/\s+(?:a(b)c)?\s*/, []],
+  ];
+  for (const [re, expected] of cases) assert.deepEqual(riskyShapes(re.source), expected, re.source);
+});
+
+test('regexLintProblems reports flagged literals, and allowlist entries that are unexplained, stale or unflagged', () => {
+  const risky = /function\s*\*?\s*/;
+  const file = { path: 'x.mjs', text: `const r = /${risky.source}/;` };
+  const entry = { re: risky, reason: 'a reason', hostile: (size) => 'a'.repeat(size) };
+  const [flagged, ...rest] = regexLintProblems([file], []);
+  assert.deepEqual(rest, []);
+  for (const part of ['x.mjs:1:', `/${risky.source}/`, 'spaced-optional', 'fix the regex or add an allowlist entry with a reason and a hostile input']) {
+    assert.ok(flagged.includes(part), `${flagged} holds ${part}`);
+  }
+  assert.deepEqual(regexLintProblems([file], [entry]), []);
+  assert.deepEqual(regexLintProblems([{ path: 'x.mjs', text: '' }], [entry]), [`stale allowlist entry: /${risky.source}/`]);
+  assert.deepEqual(regexLintProblems([{ path: 'y.mjs', text: 'const s = /abc/;' }], []), []);
+  assert.deepEqual(regexLintProblems([{ path: 'y.mjs', text: 'const s = /abc/;' }], [{ ...entry, re: /abc/ }]), ['allowlist entry matches no shape: /abc/']);
+  for (const unexplained of [{ ...entry, reason: '  ' }, { ...entry, reason: undefined }, { ...entry, hostile: 'a' }]) {
+    assert.deepEqual(regexLintProblems([{ path: 'x.mjs', text: '' }], [unexplained]), [`allowlist entry needs a reason and a hostile input: /${risky.source}/`]);
+  }
+  const broken = { path: 'bad.mjs', text: 'const e = /abc\n' };
+  const stale = { ...entry, re: /(b+)+/ };
+  assert.deepEqual(regexLintProblems([broken, file], [stale]), ['bad.mjs: unterminated regex literal on line 1', flagged, 'stale allowlist entry: /(b+)+/']);
+});
+
+// Lesson L30: no regex literal in the two files may have either shape of L30_SHAPES unless L30_ALLOWLIST holds it,
+// and every allowlisted literal is timed on its hostile input. This is a lint, not a proof. Known gaps: regexes built
+// with `new RegExp(...)` (14 in core.mjs), a `?` as the outer quantifier (`(a+)?`), alternation such as `(a|a)*`,
+// brackets inside the first shape's optional group, and every file other than these two.
+test('regex literals in core.mjs and job.mjs avoid two backtracking shapes (lesson L30)', () => {
+  const coverage = {
+    'factory/lib/core.mjs': { floor: 350, mustFind: [/^<{7}(?: |$)/, /^(?:(?:export|async)\s+)*(?:function\s+([A-Za-z_$][\w$]*)\s*\(|(?:[A-Za-z_$][\w$]*\.)*([A-Za-z_$][\w$]*)\()/, /^[A-Za-z0-9]{1,10}$/] },
+    'factory/bin/job.mjs': { floor: 15, mustFind: [/^\d{6} [0-9a-f]{40,64} 0\t(.+)$/s, /^[A-Za-z0-9._-]+$/] },
+  };
+  const files = Object.keys(coverage).map((path) => ({ path, text: readFileSync(new URL(`../${path}`, import.meta.url), 'utf8') }));
+  for (const { path, text } of files) {
+    const literals = regexLiterals(text);
+    for (const l of literals) assert.doesNotThrow(() => new RegExp(l.source, l.flags), `${path}:${l.line}: /${l.source}/${l.flags}`);
+    const { floor, mustFind } = coverage[path];
+    assert.ok(literals.length >= floor, `${path}: found ${literals.length} regex literals, expected at least ${floor}`);
+    const keys = new Set(literals.map(literalKey));
+    for (const re of mustFind) assert.ok(keys.has(literalKey(re)), `${path}: did not find ${literalKey(re)}`);
+  }
+  assert.deepEqual(regexLintProblems(files, L30_ALLOWLIST), []);
+  for (const { re, hostile } of L30_ALLOWLIST) {
+    const timed = new RegExp(re.source, re.flags.replace(/[gy]/g, ''));
+    assertLinear(`L30 allowlist ${literalKey(re)}`, (size) => { const input = hostile(size); return () => timed.test(input); });
+  }
+});
+
 // The block of lines that starts with the line beginning `start` and runs up to the next blank line or heading.
 function blockStartingWith(text, start) {
   const lines = text.split(/\r?\n/);
