@@ -5462,19 +5462,19 @@ export function missingNullSafety(spec, cfg = DEFAULT_CONFIG) {
   let criteria = 'before';
   let block = null;
   let piece = 0;
-  lines.forEach((l, index) => {
+  for (const l of lines) {
     const spans = l.inFence ? [] : spanRanges(l.line);
     if (!l.inFence) {
       let covered = comment;
       for (const m of blankSpans(l.line, spans).matchAll(/<!--|-->/g)) if (m[0] === '<!--') comment = covered = true; else comment = false;
-      if (covered) return;
+      if (covered) continue;
       if (/^#{1,2} /.test(l.line)) {
         exempt = !lines.unclosed && NULL_EXEMPT.test(l.line);
         criteria = criteria === 'before' && CRITERIA_HEADING.test(l.line) ? 'in' : criteria === 'in' ? 'after' : criteria;
       }
     }
     if (block && (!l.inFence || l.opens)) { if (block.claim) candidates.push(...block.names); block = null; }
-    if (exempt) return;
+    if (exempt) continue;
     const codes = l.inFence ? [l.line] : spans.map((s) => s.body);
     for (const code of codes) {
       piece++;
@@ -5489,20 +5489,20 @@ export function missingNullSafety(spec, cfg = DEFAULT_CONFIG) {
       block ??= { claim: false, names: [] };
       block.claim ||= holdsClaim(l.line, phrases);
       for (const m of l.line.matchAll(FUNCTION_DECLARATION)) block.names.push({ name: m[1], bare: false });
-      return;
+      continue;
     }
     const stretches = [];
     let at = 0;
     for (const s of spans) { stretches.push(l.line.slice(at, s.at)); at = s.end; }
     stretches.push(l.line.slice(at));
-    if (!stretches.some((s) => holdsClaim(s, phrases))) return;
+    if (!stretches.some((s) => holdsClaim(s, phrases))) continue;
     for (const s of spans) {
       const body = s.body.trim();
       const call = body.match(CALL_FORM);
       if (call) candidates.push({ name: call[1] ?? call[2], bare: false });
       else if (BARE_NAME.test(body)) candidates.push({ name: body, bare: true });
     }
-  });
+  }
   if (block?.claim) candidates.push(...block.names);
   const anchors = [...new Set(candidates.filter((c) => !c.bare || calledAs.has(c.name)).map((c) => c.name))];
   const problems = [];
