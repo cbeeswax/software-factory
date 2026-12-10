@@ -5756,15 +5756,15 @@ function blankCode(line) {
   let kept = 0;
   let terminator = -1;
   for (let i = 0; i < runs.length;) {
-    const closer = runs[partner[i]];
-    if (closer && terminator < runs[i].end) {
-      LINE_TERMINATOR.lastIndex = runs[i].end;
+    const [open, c] = [runs[i], partner[i]];
+    if (c !== undefined && terminator < open.end) {
+      LINE_TERMINATOR.lastIndex = open.end;
       terminator = LINE_TERMINATOR.test(line) ? LINE_TERMINATOR.lastIndex - 1 : Infinity;
     }
-    if (!closer || closer.at > terminator + 1) { i++; continue; }
-    out += line.slice(kept, runs[i].at) + ' '.repeat(closer.end - runs[i].at);
-    kept = closer.end;
-    i = partner[i] + 1;
+    if (c === undefined || runs[c].at > terminator + 1) { i++; continue; }
+    out += line.slice(kept, open.at) + ' '.repeat(runs[c].end - open.at);
+    kept = runs[c].end;
+    i = c + 1;
   }
   return out + line.slice(kept);
 }
