@@ -5386,7 +5386,7 @@ function listOpener(code, i) {
   while (isSpace(code[end - 1])) end--;
   let start = end;
   while (isIdent(code[start - 1])) start--;
-  if (start === end || /[0-9]/.test(code[start])) return null;
+  if (start === end) return null;
   let before = start;
   while (isSpace(code[before - 1])) before--;
   const fn = before < start && before >= 8 && code.slice(before - 8, before) === 'function' && !isIdent(code[before - 9]);
@@ -5438,9 +5438,10 @@ function nullCalls(code, nulls, arrays) {
     if (!(r < ranges.length && ranges[r][0] <= m.index)) lastPlain = m.index;
   }
   const lastArray = ranges.length ? ranges.at(-1)[0] : -1;
-  // Whole runs of name characters, so a long run is matched once rather than from each of its positions.
+  // Whole runs of name characters, so a long run is matched once rather than from each of its positions. A run that
+  // starts with a digit is no tied name, since tied names start as a name does.
   for (const m of code.matchAll(/[\w$]+/g)) {
-    if (/[0-9]/.test(m[0][0]) || code[m.index + m[0].length] !== '(') continue;
+    if (code[m.index + m[0].length] !== '(') continue;
     if (lastPlain > m.index) nulls.add(m[0]);
     if (lastArray > m.index) arrays.add(m[0]);
   }

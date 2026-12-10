@@ -5750,6 +5750,7 @@ test('Never throws: sections, fences and HTML comments (AC4)', () => {
   exempt.push(nAppended('## Boundary probes', 'Rows that call `parseRow(line)` must not throw.'));
   for (const spec of exempt) assert.deepEqual(missingNullSafety(spec), { anchors: [], problems: [] }, spec);
   assert.deepEqual(rules(missingNullSafety(nWith((l) => { l[NL8] = [l[NL8], TICKS]; }))), NS_SIG, 'an unclosed fence: no section is exempt');
+  assert.deepEqual(rules(missingNullSafety(nWith((l) => { l.push('', TICKS); }))), NS_SIG, 'an unclosed fence after Out of scope');
 });
 
 test('Never throws: what a claim ties, in first-seen order (AC5)', () => {
@@ -5770,6 +5771,7 @@ test('Never throws: the signature each tied name is written with (AC6)', () => {
   assert.equal(sigOf('async function parseRow({ line })'), 'function parseRow({ line })');
   assert.equal(sigOf(`function parseRow${NS_NBSP}({ line })`), `function parseRow${NS_NBSP}({ line })`);
   assert.equal(sigOf('parseRow(line, { sep } = {})'), 'parseRow(line, { sep } = {})');
+  assert.equal(sigOf('parseRow(line, { sep ] } = {})'), 'parseRow(line, { sep ] } = {})', 'a closer that does not match is skipped');
   assert.equal(nsSig(missingNullSafety(nWith((l) => { l[NL8] = [l[NL8], ...NS_FENCE_CLAIM]; }))), 'function parseRow({ line })');
   assert.equal(nsSig(missingNullSafety(nWith((l) => { l[NL8] = '1. Add `parseRow([a] = [])` then `parseRow({ b } = {})`.'; }))), 'parseRow([a] = [])', 'the first signature in the spec');
   assert.equal(sigOf('function parseRow(x = parseRow({ a } = {}), { b })'), 'function parseRow(x = parseRow({ a } = {}), { b })', 'the outer list starts first');
