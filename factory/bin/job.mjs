@@ -866,7 +866,8 @@ commands.intake = ({ _, flags }) => {
   // The plan is set now, so the lessons the job reads are fixed now; any earlier set is replaced.
   const unwritten = writeLessonSet(job, freezeLessons({ type, surfaces }));
   if (unwritten) fail(unwritten);
-  const { stage, fields } = acceptedPlan({ type, risk, pain, surfaces }, cfg);
+  const files = filesJobNames({ intake: jobText(job, 'intake.md'), issue: jobText(job, 'issue.md') });
+  const { stage, fields } = acceptedPlan({ type, risk, pain, surfaces }, cfg, files);
   Object.assign(job, fields);
   // Re-planned by intake now, so no longer the decompose agent's rating.
   delete job.classifiedBy;

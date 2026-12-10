@@ -2813,6 +2813,52 @@ test('spec check: the factory accepts the recommendations itself when no item ne
   } finally { r.cleanup(); }
 });
 
+// An intake for a docs job that rewrites the front page (#224).
+const INTAKE_FP = '# Intake: Refresh the front page\n\n**Decision:** accept\n**Type:** docs\n**Risk:** low\n**Pain:** low\n**Surfaces:** docs\n\n'
+  + '## Summary\nRewrite the opening of the front page.\n\n## Where it lands\n- `README.md`\n';
+const FP_STAGES = ['intake', 'spec', 'spec check', 'build', 'gate', 'review (code)', 'approve'];
+
+test('front page: intake accept reads the intake, else the issue, for the expected files (#224, AC7)', () => {
+  const r = makeRepo();
+  try {
+    const accept = (title, intake, type = 'docs') => {
+      assert.equal(r.job('create', '--title', title, '--no-setup').code, 0);
+      const id = JSON.parse(r.job('list', '--json').out).at(-1).id;
+      if (intake === null) mkdirSync(join(r.root, 'factory', 'jobs', id, 'intake.md'));
+      else r.jobFile(id, 'intake.md', intake);
+      const out = r.job('intake', id, '--decision', 'accept', '--type', type, '--risk', 'low', '--surfaces', 'docs', '--reason', 'fine');
+      assert.equal(out.code, 0, out.out);
+      return r.state(id);
+    };
+    const a = accept('Refresh the front page', INTAKE_FP);
+    assert.deepEqual([a.stage, a.plan.specCheck, a.plan.frontPage, a.plan.stages, a.reviewers], ['spec', true, ['README.md'], FP_STAGES, [{ name: 'code', model: 'sonnet' }]]);
+    const b = accept('Refresh README.md', INTAKE_FP.replace('- `README.md`', '- `docs/guide.md`'));
+    assert.deepEqual([b.plan.specCheck, Object.hasOwn(b.plan, 'frontPage')], [false, false], 'the intake section wins over the issue');
+    const c = accept('Refresh README.md', '# Intake\n');
+    assert.deepEqual([c.plan.specCheck, c.plan.frontPage], [true, ['README.md']], 'no section: the issue names the file');
+    const d = accept('Refresh README.md', null);
+    assert.deepEqual(d.plan.frontPage, ['README.md'], 'an unreadable intake falls back to the issue');
+    const e = accept('Refresh the front page', INTAKE_FP, 'chore');
+    assert.deepEqual([e.plan.specCheck, Object.hasOwn(e.plan, 'frontPage')], [false, false]);
+  } finally { r.cleanup(); }
+});
+
+test('front page: a fast-lane docs job naming README.md gets the spec check, and its questions wait for a human (#224, AC8)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Refresh README.md', ['--risk', 'low', '--surfaces', 'docs'], 'docs');
+    assert.equal(r.job('spec-done', id).code, 0);
+    assert.equal(r.state(id).stage, 'grill');
+    const out = grillWith(r, id, markedGrill());
+    assert.match(out, /Spec check found questions for a human\.\nThe factory did not answer them itself because:\n- this docs job changes the front page \(README\.md\), so a human answers its spec check/);
+    assert.deepEqual([r.state(id).stage, r.state(id).waitingFor], ['needs-human', 'answers']);
+
+    const twin = toBuild(r, 'Refresh the guide', ['--risk', 'low', '--surfaces', 'docs'], 'docs');
+    assert.equal(r.job('spec-done', twin).code, 0);
+    assert.equal(r.state(twin).stage, 'build');
+  } finally { r.cleanup(); }
+});
+
 test('spec check: an item that needs a human, or names a protected path, still stops the job and says why', () => {
   const r = makeRepo();
   try {
