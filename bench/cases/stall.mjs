@@ -1,4 +1,4 @@
-import { defineCase as c, fixture as f } from '../fixture.mjs';
+import { SECTIONS_CHECKED, defineCase as c, fixture as f } from '../fixture.mjs';
 
 // Two consecutive gate failures of one job (see failureSignature and decideGateFailure). A planted case fails the same
 // way twice with only run-to-run noise between the runs; a clean case makes progress between them.
@@ -39,7 +39,7 @@ const gap = (text) => `- **Gap:** ${text}\n  **Answer:** decide it in the spec.\
 // `earlier`: the rows of the "## Earlier gaps" table (#253), written after the Verdict; none writes no table.
 const earlierGaps = (rows) => (rows.length ? `## Earlier gaps\n| Gap | Closed | Where |\n|---|---|---|\n${rows.map((r) => `${r}\n`).join('')}\n` : '');
 const grillFile = ({ result = 'REVISE', questions = 'None.\n', gaps = 'None.\n', earlier = [] }) =>
-  `# Spec check, round 1: ${result}\n\n## Verdict\nv.\n\n${earlierGaps(earlier)}## Questions for a human\n${questions}\n## Gaps the spec writer should close\n${gaps}\n## Claims checked\nc.\n`;
+  `# Spec check, round 1: ${result}\n\n## Verdict\nv.\n\n${SECTIONS_CHECKED}${earlierGaps(earlier)}## Questions for a human\n${questions}\n## Gaps the spec writer should close\n${gaps}\n## Claims checked\nc.\n`;
 const revise = (spec, earlier = [], text = 'what an empty list returns.') => ({ spec, result: 'revise', grill: grillFile({ gaps: gap(text), earlier }) });
 const QUESTION = '1. **Which row comes first?**\n   - Recommended: the oldest.\n   - Needs a human: no\n';
 const asked = (spec, earlier = []) => ({ spec, result: 'ask', grill: grillFile({ result: 'ASK', questions: QUESTION, earlier }) });

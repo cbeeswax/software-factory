@@ -156,8 +156,10 @@ function toBuild(r, title, intake = ['--risk', 'low', '--surfaces', 'logic'], ty
   return id;
 }
 
+// The "## Sections checked" table every spec check file needs (E9.12), followed by one empty line.
+const SECTIONS_CHECKED = '## Sections checked\n| Section | Checked | Raised |\n|---|---|---|\n| ## Acceptance criteria | AC1 | none |\n\n';
 // A spec check file in the template's format, with a Probes beyond table and the closing line.
-const READABLE_GRILL = '# Spec check, round 1: REVISE\n\n## Verdict\nOne gap, settled by the code.\n\n## Questions for a human\nNone.\n\n'
+const READABLE_GRILL = `# Spec check, round 1: REVISE\n\n## Verdict\nOne gap, settled by the code.\n\n${SECTIONS_CHECKED}## Questions for a human\nNone.\n\n`
   + '## Gaps the spec writer should close\n- **Gap:** what an empty list returns.\n  **Answer:** return null.\n  **Repeats:** no\n  **Needs a human:** no\n\n'
   + '## Claims checked\nThe claim about `src/app.js` holds.\n\n## Probes beyond the spec\n\n| Probe | Input | Expected |\n|---|---|---|\n'
   + '| list empty | `first([])` | pass |\n\nRESULT: result=revise summary="one gap"\n';
@@ -2293,14 +2295,14 @@ test('Boundary probes: spec-done refuses until the probes pass, grill needs a ne
     r.jobFile(id, 'spec.md', PROBED_SPEC);
     assert.equal(r.job('spec-done', id).code, 0);
     for (const result of ['clear', 'revise', 'ask']) {
-      r.jobFile(id, 'grill-1.md', '# Spec check\n\nchecked\n');
+      r.jobFile(id, 'grill-1.md', `# Spec check\n\nchecked\n\n${SECTIONS_CHECKED}`);
       const g = r.job('grill', id, '--result', result);
       assert.deepEqual([g.code, r.state(id).stage], [1, 'grill'], result);
       assert.match(g.out, /grill-1\.md needs a "## Probes beyond the spec"/);
     }
     const four = [['spec-checks-refused', 'L10'], ['grill-refused', 'probes beyond'], ['grill-refused', 'probes beyond, format'], ['grill-refused', 'probes beyond, format']];
     assert.deepEqual(refusals(dir), four);
-    r.jobFile(id, 'grill-1.md', `# Spec check\n\n${PROBES_BEYOND}`);
+    r.jobFile(id, 'grill-1.md', `# Spec check\n\n${SECTIONS_CHECKED}${PROBES_BEYOND}`);
     rmSync(join(dir, 'spec.md'));
     assert.match(r.job('grill', id, '--result', 'clear').out, /spec\.md is missing/);
     assert.deepEqual(refusals(dir), four, 'grill finding no spec.md records nothing');
@@ -2312,7 +2314,7 @@ test('Boundary probes: spec-done refuses until the probes pass, grill needs a ne
     r.jobFile(id, 'spec.md', PROBED_SPEC);
     assert.equal(r.job('spec-done', id).code, 0);
     r.jobFile(id, 'spec.md', PROBED_SPEC.replace('| n=max | 9999 rows | pass |\n', ''));
-    r.jobFile(id, 'grill-2.md', PROBES_BEYOND);
+    r.jobFile(id, 'grill-2.md', `${SECTIONS_CHECKED}${PROBES_BEYOND}`);
     assert.match(r.job('grill', id, '--result', 'clear').out, /Boundary probes still fail\. See probes-2\.md/);
     assert.deepEqual([r.state(id).stage, r.state(id).waitingFor], ['needs-human', 'answers']);
     assert.match(r.state(id).blockedReason, /probes-2\.md/);
@@ -2656,7 +2658,7 @@ test('Boundary probes: a diff that edits a skip rule fails the gate until the bu
 });
 
 // A spec check file in the marked format: one gap with this answer and this marker.
-const markedGrill = (answer = 'Use the default.', marker = 'no') => `# Spec check, round 2: REVISE\n\n## Questions for a human\nNone.\n\n## Gaps the spec writer should close\n- **Gap:** something.\n  **Answer:** ${answer}\n  **Repeats:** no\n  **Needs a human:** ${marker}\n`;
+const markedGrill = (answer = 'Use the default.', marker = 'no') => `# Spec check, round 2: REVISE\n\n${SECTIONS_CHECKED}## Questions for a human\nNone.\n\n## Gaps the spec writer should close\n- **Gap:** something.\n  **Answer:** ${answer}\n  **Repeats:** no\n  **Needs a human:** ${marker}\n`;
 
 // Takes a job through the spec check with this grill file and result, revising first when the rounds must be used up.
 function grillWith(r, id, text, result = 'revise') {
@@ -4646,7 +4648,7 @@ test('spec scope: a large rewrite, a design change or human feedback reads the w
   } finally { r.cleanup(); }
 });
 
-const ASK2 = '# Spec check, round 2: ASK\n\n## Verdict\nOne question for a person.\n\n## Earlier gaps\n| Gap | Closed | Where |\n|---|---|---|\n| G1.1 | yes | Revision line |\n\n'
+const ASK2 = `# Spec check, round 2: ASK\n\n## Verdict\nOne question for a person.\n\n${SECTIONS_CHECKED}## Earlier gaps\n| Gap | Closed | Where |\n|---|---|---|\n| G1.1 | yes | Revision line |\n\n`
   + '## Questions for a human\n1. **Which one?**\n   - Recommended: A\n   - Needs a human: yes, scope\n\n## Gaps the spec writer should close\nNone.\n\n## Claims checked\nThe spec names one file.\n';
 
 test('spec scope: a human accepting the answers still narrows the next round (#254 AC15 e)', () => {
@@ -4674,7 +4676,7 @@ test('loop brake: a repeated question that needs a human gives the stall reason,
   try {
     const id = toBuild(r, 'Repeated question', undefined, 'feature');
     specRound1(r, id);
-    const asked = '# Spec check, round 2: ASK\n\n## Earlier gaps\n| Gap | Closed | Where |\n|---|---|---|\n| G1.1 | no | |\n\n## Questions for a human\n1. **Which one?**\n   - Recommended: A\n   - Needs a human: yes, scope\n\n## Gaps the spec writer should close\nNone.\n';
+    const asked = `# Spec check, round 2: ASK\n\n${SECTIONS_CHECKED}## Earlier gaps\n| Gap | Closed | Where |\n|---|---|---|\n| G1.1 | no | |\n\n## Questions for a human\n1. **Which one?**\n   - Recommended: A\n   - Needs a human: yes, scope\n\n## Gaps the spec writer should close\nNone.\n`;
     const out = specRound2(r, id, asked, 'ask');
     const s = r.state(id);
     assert.deepEqual([s.stage, s.waitingFor], ['needs-human', 'answers']);
@@ -4736,13 +4738,13 @@ test('loop brake: the same broken Boundary probes on an unchanged spec go to a h
     r.jobFile(id, 'spec.md', PROBED_SPEC);
     assert.equal(r.job('spec-done', id).code, 0);
     r.jobFile(id, 'spec.md', broken);
-    r.jobFile(id, 'grill-1.md', `# Spec check\n\n${PROBES_BEYOND}`);
+    r.jobFile(id, 'grill-1.md', `# Spec check\n\n${SECTIONS_CHECKED}${PROBES_BEYOND}`);
     assert.match(r.job('grill', id, '--result', 'clear').out, /must address probes-1\.md/);
     assert.deepEqual(r.state(id).sloppyWork, [], 'a spec check that does not stall records nothing');
     r.jobFile(id, 'spec.md', PROBED_SPEC);
     assert.equal(r.job('spec-done', id).code, 0);
     r.jobFile(id, 'spec.md', broken);
-    r.jobFile(id, 'grill-2.md', PROBES_BEYOND);
+    r.jobFile(id, 'grill-2.md', `${SECTIONS_CHECKED}${PROBES_BEYOND}`);
     const out = r.job('grill', id, '--result', 'clear');
     assert.match(out.out, /Spec check found the same problems again: not converging\. See probes-2\.md\./);
     const s = r.state(id);
@@ -6045,10 +6047,10 @@ const RS_Q = 'Should an empty list return null or throw an error?';
 const RS_CLAIMS = ['## Claims checked', 'The claim about `src/app.js` holds.', '', 'RESULT: result=ask summary="one question, one gap"', ''];
 const RS_Q_LINES = ['   - Why it matters: callers handle the two differently.', '   - Options: A return null / B throw an error', '   - Recommended: A, because callers already check for null.'];
 const RS_GAP = ['- **Gap:** The spec does not say what an empty list returns.', '  **Answer:** say that it returns null.', '  **Needs a human:** no'];
-const RS_GRILL_1 = ['# Spec check, round 1: ASK', '', '## Verdict', 'One question for a human and one gap.', '', '## Questions for a human',
+const RS_GRILL_1 = ['# Spec check, round 1: ASK', '', '## Verdict', 'One question for a human and one gap.', '', SECTIONS_CHECKED, '## Questions for a human',
   `1. **${RS_Q}**`, ...RS_Q_LINES, '   - Needs a human: yes, scope', '', '## Gaps the spec writer should close', ...RS_GAP, '', ...RS_CLAIMS].join('\n');
 const RS_Q_ITEM_2 = [`1. **${RS_Q}**`, ...RS_Q_LINES, '   - Repeats: no', '   - Needs a human: yes, scope'].join('\n');
-const RS_GRILL_2 = ['# Spec check, round 2: ASK', '', '## Verdict', 'Checked again.', '', '## Questions for a human', RS_Q_ITEM_2, '',
+const RS_GRILL_2 = ['# Spec check, round 2: ASK', '', '## Verdict', 'Checked again.', '', SECTIONS_CHECKED, '## Questions for a human', RS_Q_ITEM_2, '',
   '## Gaps the spec writer should close', ...RS_GAP, '', ...RS_CLAIMS].join('\n');
 const settledOf = (r, id) => r.state(id).settledSpecRounds.map(({ round, how, at }) => [round, how, typeof at]);
 
@@ -6075,7 +6077,94 @@ test('a new job has an empty settledSpecRounds between specSignatures and review
   try {
     const id = toBuild(r, 'Settled rounds', undefined, 'feature');
     const keys = Object.keys(r.state(id));
-    assert.deepEqual([r.state(id).settledSpecRounds, keys.indexOf('settledSpecRounds') - keys.indexOf('specSignatures'), keys.indexOf('reviewSignatures') - keys.indexOf('settledSpecRounds')], [[], 1, 1]);
+    assert.deepEqual([r.state(id).settledSpecRounds, keys.indexOf('settledSpecRounds') - keys.indexOf('specSignatures'), keys.indexOf('reviewSignatures') - keys.indexOf('settledSpecRounds')], [[], 1, 2]);
+    assert.deepEqual([r.state(id).specCheckRounds, keys.indexOf('specCheckRounds') - keys.indexOf('settledSpecRounds')], [[], 1], 'specCheckRounds sits directly after settledSpecRounds (E9.12 AC8)');
+  } finally { r.cleanup(); }
+});
+
+// ---------------------------------------------------------------- Sections checked and gaps per spec round (E9.12)
+
+// READABLE_GRILL as it was before E9.12: no "## Sections checked" table.
+const NO_TABLE = READABLE_GRILL.replace(SECTIONS_CHECKED, '');
+const checkRounds = (r, id) => r.state(id).specCheckRounds.map((c) => [c.round, c.result, c.questions, c.gaps, c.reopened]);
+
+test('grill refuses a spec check file without a Sections checked table, for every result (E9.12 AC6, job A)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Sections checked', undefined, 'feature');
+    assert.equal(r.job('spec-done', id).code, 0);
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const before = unrecorded(dir);
+    r.jobFile(id, 'grill-1.md', NO_TABLE);
+    for (const result of ['clear', 'revise', 'ask']) {
+      const out = r.job('grill', id, '--result', result);
+      assert.deepEqual([out.code, r.state(id).stage], [1, 'grill'], result);
+      assert.ok(out.out.includes('grill-1.md has no "## Sections checked" table outside a code block or HTML comment.'), out.out);
+    }
+    assert.deepEqual(refusals(dir), Array.from({ length: 3 }, () => ['grill-refused', 'sections checked']));
+    assert.deepEqual(unrecorded(dir), before);
+    assert.equal(existsSync(join(dir, 'spec-1.md')), false);
+    assert.deepEqual(r.state(id).specCheckRounds, []);
+    editJob(r, id, (s) => { delete s.specCheckRounds; });
+    r.jobFile(id, 'grill-1.md', READABLE_GRILL);
+    assert.equal(r.job('grill', id, '--result', 'revise').code, 0);
+    assert.deepEqual(checkRounds(r, id), [[1, 'revise', 0, 1, 0]]);
+  } finally { r.cleanup(); }
+});
+
+test('grill lists the probes beyond and the Sections checked problems in one refusal, each its own check (E9.12 AC6, job B)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Both checks', undefined, 'feature');
+    r.jobFile(id, 'spec.md', PROBED_SPEC);
+    assert.equal(r.job('spec-done', id).code, 0);
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const bare = NO_TABLE.replace(/## Probes beyond the spec[\s\S]*?(?=RESULT: )/, '');
+    assert.ok(bare.endsWith('The claim about `src/app.js` holds.\n\nRESULT: result=revise summary="one gap"\n'), bare);
+    r.jobFile(id, 'grill-1.md', bare);
+    const both = r.job('grill', id, '--result', 'revise');
+    assert.equal(both.code, 1);
+    const lines = both.out.split(/\r?\n/);
+    const beyondAt = lines.findIndex((l) => l.includes('grill-1.md needs a "## Probes beyond the spec"'));
+    const sectionsAt = lines.findIndex((l) => l.includes('grill-1.md has no "## Sections checked" table'));
+    assert.ok(beyondAt >= 0 && sectionsAt > beyondAt, both.out);
+    r.jobFile(id, 'grill-1.md', bare.replace('settled by the code.\n\n', `settled by the code.\n\n${SECTIONS_CHECKED}`));
+    const one = r.job('grill', id, '--result', 'revise');
+    assert.equal(one.code, 1);
+    assert.ok(!one.out.includes('"## Sections checked"'), one.out);
+    assert.deepEqual(refusals(dir), [['grill-refused', 'probes beyond, sections checked'], ['grill-refused', 'probes beyond']]);
+  } finally { r.cleanup(); }
+});
+
+test('grill records every accepted spec check in specCheckRounds, which nothing clears, and stats counts them (E9.12 AC8, AC11)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Gaps per round', undefined, 'feature');
+    assert.equal(r.job('spec-done', id).code, 0);
+    r.jobFile(id, 'grill-1.md', markedGrill().replace(SECTIONS_CHECKED, ''));
+    assert.equal(r.job('grill', id, '--result', 'revise').code, 1);
+    assert.deepEqual(r.state(id).specCheckRounds, [], 'a refused call records nothing');
+    editJob(r, id, (s) => { s.specCheckRounds = null; });
+    r.jobFile(id, 'grill-1.md', markedGrill());
+    assert.equal(r.job('grill', id, '--result', 'revise').code, 0);
+    assert.deepEqual([r.state(id).stage, r.state(id).specRound], ['spec', 2]);
+    assert.deepEqual(checkRounds(r, id), [[1, 'revise', 0, 1, 0]], 'the null field is replaced');
+    assert.equal(typeof r.state(id).specCheckRounds[0].at, 'string');
+    specRound2(r, id, `${markedGrill()}${earlierTable('| G1.1 | no | |')}`);
+    assert.deepEqual([r.state(id).stage, r.state(id).waitingFor], ['needs-human', 'answers'], 'the open G1.1 stalls the job');
+    assert.deepEqual(checkRounds(r, id), [[1, 'revise', 0, 1, 0], [2, 'revise', 0, 1, 1]], 'a stall still records its round');
+    r.job('approve-human', id);
+    assert.deepEqual([r.state(id).stage, r.state(id).specRound, r.state(id).specSignatures, r.state(id).specCheckRounds.length], ['spec', 3, [], 2]);
+    assert.equal(r.job('spec-done', id).code, 0);
+    r.jobFile(id, 'grill-3.md', `# Spec check, round 3: CLEAR\n\n## Verdict\nNothing left to settle.\n\n${SECTIONS_CHECKED}`);
+    assert.equal(r.job('grill', id, '--result', 'clear').code, 0);
+    assert.deepEqual(checkRounds(r, id), [[1, 'revise', 0, 1, 0], [2, 'revise', 0, 1, 1], [3, 'clear', 0, 0, 0]]);
+    assert.deepEqual(r.state(id).specSignatures, []);
+    assert.deepEqual(JSON.parse(r.job('stats').out).gapsPerSpecRound, { jobs: 1, rounds: 3, byRound: [
+      { round: 1, rounds: 1, found: 1, newFound: 1, meanFound: 1, meanNewFound: 1 },
+      { round: 2, rounds: 1, found: 1, newFound: 0, meanFound: 1, meanNewFound: 0 },
+      { round: 3, rounds: 1, found: 0, newFound: 0, meanFound: 0, meanNewFound: 0 },
+    ] });
   } finally { r.cleanup(); }
 });
 
