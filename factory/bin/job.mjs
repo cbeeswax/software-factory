@@ -69,6 +69,7 @@ import {
   earlierGapAnswers,
   earlierGrillItems,
   editLesson,
+  explainSpend,
   extendLessonSet,
   failureSignature,
   findMark,
@@ -2255,13 +2256,80 @@ function usageLines(job) {
   return out.length ? out : ['usage: none recorded'];
 }
 
+// A job id that names one directory under factory/jobs, and nothing above or beside it.
+const JOB_DIR_NAME = /^[A-Za-z0-9._-]+$/;
+
+// The size in bytes of each job's brief.md, null when it is missing or not a regular file; by job id, as own keys.
+function briefBytes(jobs) {
+  const size = (id) => {
+    try {
+      const st = lstatSync(join(jobDir(id), 'brief.md'));
+      return st.isFile() ? st.size : null;
+    } catch {
+      return null;
+    }
+  };
+  const ids = jobs.map((j) => j?.id).filter((id) => typeof id === 'string' && JOB_DIR_NAME.test(id) && id !== '.' && id !== '..');
+  return Object.fromEntries(ids.map((id) => [id, size(id)]));
+}
+
+// The one overspend report status and stats both read.
+const spendReport = (jobs) => explainSpend(jobs, cfg.pricing, { briefBytes: briefBytes(jobs) });
+
+const usd = (n) => `~$${n.toFixed(2)}`;
+const tokens = (n) => fmtTokens(Math.round(n));
+const share = (n) => (n === null ? 'none' : `${Math.round(n * 100)}%`);
+const NOT_JUDGED_TEXT = { 'no-usage': 'no usage recorded', legacy: 'usage holds legacy records', unpriced: 'usage not fully priced' };
+
+// What a spend group is, after "<N> merged <type> jobs".
+function groupText({ band, fallback }) {
+  const sized = band !== 'unsized';
+  if (!fallback) return sized ? ` of ${band} size` : ' with no recorded size';
+  return sized ? ` (any size: too few ${band} ones)` : ' (any size: this job has no recorded size)';
+}
+
+// One cause of an overspent job, after its number.
+function causeText(c) {
+  switch (c.kind) {
+    case 'stage': return `${c.stage} stage ${usd(c.cost)} against ${usd(c.norm)} (+$${c.excess.toFixed(2)}): ${c.visits} visits, passes ${c.passes.first} first, ${c.passes.fresh} fresh, ${c.passes.continued} continued`;
+    case 'spec-rounds': return `spec rounds: ${c.rounds} against ${c.norm} (+${c.extra})`;
+    case 'rework-rounds': {
+      const fails = Object.entries(c.reviewerFails).map(([name, n]) => `${name} ${n}`).join(', ');
+      return `rework rounds: ${c.rounds} against ${c.norm} (+${c.extra})${fails ? `; reviewer fails: ${fails}` : ''}${c.baseRounds > 0 ? `; base rounds ${c.baseRounds}` : ''}${c.reopenedRule === null ? '' : `; reopened by ${c.reopenedRule}`}`;
+    }
+    case 'gate-failures': return `gate failures: ${c.failures} against ${c.norm} (+${c.extra})`;
+    case 'fresh-passes': return `fresh passes: ${c.fresh} against ${c.norm} (${usd(c.freshCost)}), ${c.continued} continued`;
+    case 'sloppy-work': return `sloppy work: ${c.total} against ${c.norm}: ${c.byKind.map((row) => `${row.kind} (${row.stage}) x${row.count}`).join(', ')}`;
+    case 'brief-size': return `brief: ${Math.round(c.bytes)} bytes against ${Math.round(c.norm)}`;
+    default: return `input: ${tokens(c.inputTokens)} tokens against ${tokens(c.norm)}, cache-read share ${share(c.cacheReadShare)} against ${share(c.normShare)}${c.maxContext === null ? '' : `, largest context ${tokens(c.maxContext)} tokens`}`;
+  }
+}
+
+// One job's overspend verdict, as `status` prints it under its usage; `rules` are those of the report it came from.
+function spendLines(verdict, rules) {
+  if (!verdict) return [];
+  const { status, why, group, cost, median } = verdict;
+  if (status === 'not-judged') return [`spend:  not judged, ${NOT_JUDGED_TEXT[why]}`];
+  if (why === 'no-type') return ['spend:  no norm, the job has no type'];
+  if (why === 'too-few') return [`spend:  no norm, only ${group.jobs} merged ${group.type} jobs to compare with (fewer than ${rules.minGroup})`];
+  const of = `${usd(median)} of ${group.jobs} merged ${group.type} jobs${groupText(group)}`;
+  if (status === 'within') return [`spend:  within the norm, ${usd(cost)} against a median ${of}`];
+  const ratio = median > 0 ? `is ${(cost / median).toFixed(1)}x the median` : 'is above the median';
+  return [
+    `spend:  overspent, ${usd(cost)} ${ratio} ${of}, ${usd(verdict.excess)} over${verdict.finished ? '' : ' so far'}`,
+    ...verdict.causes.map((c, i) => `  ${i + 1}. ${causeText(c)}`),
+  ];
+}
+
 commands.next = ({ _ }) => { const job = loadJob(_[0]); say(`[${job.id}] stage=${job.stage} round=${job.round}\n${nextHint(job)}`); };
 
 commands.status = ({ _, flags }) => {
   if (_[0]) {
-    const job = loadJob(_[0]);
+    const jobs = listJobs();
+    const job = loadJob(_[0], jobs);
     if (flags.json) return say(JSON.stringify(job, null, 2));
     const d = stageDurations(job);
+    const report = spendReport(jobs);
     say([
       `${job.id}: ${job.title}`,
       `stage=${job.stage} round=${job.round} risk=${job.risk || '?'} surfaces=${job.surfaces.join(',') || '-'} gateFailures=${job.gateFailures}`,
@@ -2269,6 +2337,7 @@ commands.status = ({ _, flags }) => {
       job.pr ? `pr:    ${job.pr.url}` : null,
       `time:  ${Object.entries(d).map(([s, ms]) => `${s} ${formatDuration(ms)}`).join(', ')}`,
       ...usageLines(job),
+      ...spendLines(Object.hasOwn(report.byJob, job.id) ? report.byJob[job.id] : null, report.rules),
       `files: ${jobFiles(job.id).join(', ')}`,
       nextHint(job),
     ].filter(Boolean).join('\n'));
@@ -2300,7 +2369,9 @@ commands.stats = ({ flags }) => {
   });
   const lessonsLanded = lessons.filter((l) => promotionOf(l, cfg)?.state === 'landed').length;
   const jobs = listJobs();
-  say(JSON.stringify({ ...computeStats(jobs, cfg.pricing), lessons: lessons.length, lessonsToPromote: promoted, lessonsLanded, inputTokens: inputTokenStats(jobs, split) }, null, 2));
+  // byJob is left out: it would repeat every job, and status <job> prints one job's verdict.
+  const { byJob, ...overspend } = spendReport(jobs);
+  say(JSON.stringify({ ...computeStats(jobs, cfg.pricing), lessons: lessons.length, lessonsToPromote: promoted, lessonsLanded, overspend, inputTokens: inputTokenStats(jobs, split) }, null, 2));
 };
 
 // Prints the pull request description exactly as it will be posted, for a human or an agent to check.
@@ -2580,7 +2651,8 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   learned <job> [<job> ...] | --pending   The retro over finished jobs is done; files lesson tickets once
   pr-preview <job>                        Check pr.md and print the pull request description as it will be posted
   brief <job> [--role <role>]             Print the job's brief, or one stage's (intake, design, spec, grill, builder, reviewers)
-  stats [--split <date>]                  Totals across jobs as JSON; --split adds input tokens and cache-read share for jobs finished before <date> (YYYY-MM-DD or a UTC time) and on or after it
+  stats [--split <date>]                  Totals across jobs as JSON, with overspent jobs and their causes ranked under overspend (a cause's excess is its jobs' whole excess, so it does not add up across causes); --split adds input tokens and cache-read share for jobs finished before <date> (YYYY-MM-DD or a UTC time) and on or after it
+  status <job>                            One job's state, time and spend, and whether it cost over 1.5x the median of merged jobs like it, with the causes
   next <job> | status [job] | list`);
 
 const [cmd = 'help', ...rest] = process.argv.slice(2);
