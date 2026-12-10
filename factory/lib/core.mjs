@@ -148,6 +148,7 @@ export const DEFAULT_CONFIG = {
       'planReviewAhead',
       'planReview',
       'decideApproval',
+      'decideApprover',
       'escalatePaths',
       'escalateRisk',
       'autoMerge',
@@ -1027,8 +1028,28 @@ function newSkipReason(skipped, job) {
  */
 export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAULT_CONFIG) {
   const a = cfg.approval;
+  const reasons = [...(recommendation !== 'merge' ? ['Approver agent escalated'] : []), ...ruleReasons(job, files, cfg)];
+  if (!reasons.length && a.auditRate > 0 && hashFraction(job.id) < a.auditRate) {
+    reasons.push(`Spot-check audit (${Math.round(a.auditRate * 100)}% of auto-mergeable jobs get a human look)`);
+  }
+  return { merge: reasons.length === 0, reasons };
+}
+
+/**
+ * Does the approver agent need to run? Not when a rule already sends the job to a human whatever it recommends:
+ * then `reasons` lists those rules, in decideApproval's order and wording. The spot-check audit is not such a
+ * reason: it samples jobs the rules would merge so a human can check the approver's judgement, so an audited job
+ * still runs the approver, and decideApproval escalates it afterwards.
+ */
+export function decideApprover({ job, files = [] }, cfg = DEFAULT_CONFIG) {
+  const reasons = ruleReasons(job, files, cfg);
+  return { run: reasons.length === 0, reasons };
+}
+
+/** Every deterministic reason a job needs a human, whatever the approver recommends: the shared core of decideApproval and decideApprover. */
+function ruleReasons(job, files, cfg) {
+  const a = cfg.approval;
   const reasons = [];
-  if (recommendation !== 'merge') reasons.push('Approver agent escalated');
   if (!a.autoMerge) reasons.push('Auto-merge is turned off');
   if (job.plan && job.plan.autoMerge === false) reasons.push(`A ${job.type} is never merged without a human`);
   if (a.escalateRisk.includes(job.risk)) reasons.push(`Risk is ${job.risk}`);
@@ -1044,10 +1065,7 @@ export function decideApproval({ job, recommendation, files = [] }, cfg = DEFAUL
   if (!job.lastGate || job.lastGate.none) reasons.push('The gate ran no checks, so nothing verified this build');
   reasons.push(...skipReasons(job.lastGate));
   if (job.hostCheck?.next === 'wait') reasons.push(`The host will refuse the merge: ${job.hostCheck.reason}`);
-  if (!reasons.length && a.auditRate > 0 && hashFraction(job.id) < a.auditRate) {
-    reasons.push(`Spot-check audit (${Math.round(a.auditRate * 100)}% of auto-mergeable jobs get a human look)`);
-  }
-  return { merge: reasons.length === 0, reasons };
+  return reasons;
 }
 
 export const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
