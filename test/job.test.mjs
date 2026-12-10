@@ -2434,7 +2434,8 @@ test('Plan callers: spec-done reads the tracked sources, skipping test paths, li
     assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L10']]);
     assert.ok(refused.out.includes('- Lesson L10: the spec\'s Plan names skipHelper, which afterGrill uses in src/rules.mjs; these decide whether a job skips a human, a review or a stage. Add a "## Boundary probes" section'), refused.out);
     assert.equal(readFileSync(join(dir, 'probes-1.md'), 'utf8').split('\n').filter(Boolean)[1], CALLER_FIRED);
-    if (linked) assert.ok(execFileSync('git', ['ls-files'], { cwd: wt, encoding: 'utf8' }).indexOf('src/link.mjs') < execFileSync('git', ['ls-files'], { cwd: wt, encoding: 'utf8' }).indexOf('src/rules.mjs'), 'the link is listed first');
+    const listed = execFileSync('git', ['ls-files'], { cwd: wt, encoding: 'utf8' });
+    if (linked) assert.ok(listed.indexOf('src/link.mjs') < listed.indexOf('src/rules.mjs'), 'the link is listed first');
     rmSync(wt, { recursive: true, force: true, maxRetries: 5 });
     const passed = r.job('spec-done', id);
     assert.deepEqual([passed.code, r.state(id).stage], [0, 'grill'], passed.out);
