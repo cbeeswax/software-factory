@@ -284,8 +284,8 @@ async function probe(parse, label, text) {
     const type = isObject(result) ? result.diagramType : undefined;
     return { outcome: 'parses', lines: [typeof type === 'string' && type ? `${label}: parses (${type})` : `${label}: parses`] };
   } catch (err) {
-    const quoted = `${label}: error: mermaid threw ${thrownName(err)}: ${firstLine(err)}. This is not a parse result.`;
-    if (classify(err) === 'error') return { outcome: 'error', lines: [quoted] };
+    const errorLine = `${label}: error: mermaid threw ${thrownName(err)}: ${firstLine(err)}. This is not a parse result.`;
+    if (classify(err) === 'error') return { outcome: 'error', lines: [errorLine] };
     const message = err.message;
     const lines = typeof message === 'string' ? message.split(LINE_BREAK).map((l) => l.trimEnd()).filter(Boolean).slice(0, 10) : [];
     return { outcome: 'fails', lines: [`${label}: fails`, ...(lines.length ? lines : ['(mermaid gave no message)']).map((l) => `    ${l}`)] };
