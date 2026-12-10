@@ -2472,7 +2472,7 @@ test('Plan callers: the grill backstop reads the worktree too, and sends a clear
     r.jobFile(id, 'spec.md', JOB_SPEC);
     assert.deepEqual([r.job('spec-done', id).code, r.state(id).stage], [0, 'grill']);
     stage(r, id, { 'src/rules.mjs': JOB_SRC });
-    r.jobFile(id, 'grill-1.md', '# Spec check\n');
+    r.jobFile(id, 'grill-1.md', `# Spec check\n\n${SECTIONS_CHECKED}`);
     assert.match(r.job('grill', id, '--result', 'clear').out, /must address probes-1\.md/);
     assert.deepEqual([r.state(id).stage, r.state(id).specRound], ['spec', 2]);
     assert.ok(readFileSync(join(r.root, 'factory', 'jobs', id, 'probes-1.md'), 'utf8').includes(CALLER_FIRED));
