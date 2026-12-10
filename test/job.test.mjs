@@ -1852,6 +1852,27 @@ test('re-route: the gate adds the surfaces and reviewers the diff touches, and e
   } finally { r.cleanup(); }
 });
 
+test('fast lane: a docs-only chore skips the spec check, and the gate brings qa back when it touches CLAUDE.md (#276)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Fix a typo', ['--risk', 'low', '--surfaces', 'docs']);
+    specDone(r, id);
+    let s = r.state(id);
+    assert.equal(s.stage, 'build', 'no spec check ran');
+    assert.deepEqual([s.reviewers.map((x) => x.name), s.plan.stages], [['code'], ['intake', 'spec', 'build', 'gate', 'review (code)', 'approve']]);
+
+    r.commit(id, 'CLAUDE.md', 'Always run the tests.\n');
+    const gate = r.job('gate', id).out;
+    assert.ok(gate.includes('Gate PASSED. Re-routed: added qa.'), gate);
+    const text = jobText(r, id, 'gate-1.md');
+    const section = ['Surface added: logic (CLAUDE.md).', 'The job leaves the fast lane: CLAUDE.md are not trivial docs.', 'Reviewer added: qa, because of logic.'];
+    assert.ok(text.includes(`\n## Re-route\n\n${section.join('\n')}\n\n## Review panel\n`), text);
+    s = r.state(id);
+    assert.deepEqual([s.surfaces, s.reviewers.map((x) => x.name)], [['docs', 'logic'], ['code', 'qa']]);
+    assert.ok(s.plan.stages.includes('review (code, qa)'), s.plan.stages.join(' | '));
+  } finally { r.cleanup(); }
+});
+
 test('a failed review sends the job back for another round', () => {
   const r = makeRepo();
   try {

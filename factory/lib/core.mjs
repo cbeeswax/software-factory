@@ -70,6 +70,14 @@ export const DEFAULT_CONFIG = {
       '**/*.svelte', '**/components/**', '**/templates/**'],
     docs: ['**/*.md', '**/*.mdx', '**/*.rst', '**/*.adoc', '**/docs/**'],
   },
+  // The fast lane (decideFastLane): a job of one of these types, risk and pain low, docs only, gets no design stage, no spec
+  // check and one reviewer. At the gate each changed path must match `paths` and none of `exclude` (behaviour-bearing prose).
+  fastLane: {
+    types: ['docs', 'chore'],
+    paths: ['**/*.md', '**/*.mdx', '**/*.rst', '**/*.adoc'],
+    exclude: ['.github/**', '**/.*/**', '**/agents/**', '**/commands/**', '**/skills/**', '**/prompts/**', '**/AGENTS.md', '**/AGENTS.override.md',
+      '**/CLAUDE.md', '**/GEMINI.md', '**/SKILL.md', '**/*.agent.md', '**/*prompt.md', '**/*.instructions.md'],
+  },
   // What kind of job it is decides how it is built. `design: 'auto'` runs the design stage when
   // the job is not low risk or is expensive to reverse.
   playbooks: {
@@ -286,6 +294,8 @@ export const DEFAULT_CONFIG = {
       'sectionTable',
       'missingTestImpact',
       'missingNullSafety',
+      'decideFastLane',
+      'fastLane',
     ],
     // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
     traceAnchors: [
@@ -526,8 +536,52 @@ export function jobOnlyFindings(main, own) {
   return own.filter((f) => !reported.has(JSON.stringify(f)));
 }
 
-/** Which reviewers a job gets, and on which model. Decided once, at intake (or when a pre-scoped ticket's child is created), from risk and surfaces. */
+/**
+ * Is this job in the fast lane: no design stage, no spec check, one reviewer (code)? Decided from type, risk, pain and
+ * surfaces, and at the gate also from the changed paths (`files`): each must be trivial, that is under fastLane.paths,
+ * outside fastLane.exclude, approval.escalatePaths and the charter, and of no surface but docs. Never throws; anything
+ * it cannot read keeps the job out of the lane.
+ */
+export function decideFastLane(input, cfg = DEFAULT_CONFIG) {
+  try {
+    const lane = isPlain(cfg) ? cfg.fastLane : undefined;
+    const escalate = isPlain(cfg) && isPlain(cfg.approval) ? cfg.approval.escalatePaths : undefined;
+    const lists = isPlain(lane) && [lane.types, lane.paths, lane.exclude, escalate].every(Array.isArray);
+    if (!lists || !lane.types.length) return { lane: false, rule: 'off' };
+    if (!isPlain(input)) return { lane: false, rule: 'invalid' };
+    const { type = 'feature', risk, pain = 'low', surfaces = [], files } = input;
+    const badSurfaces = !Array.isArray(surfaces) || surfaces.some((x) => typeof x !== 'string');
+    if (badSurfaces || (files !== undefined && !Array.isArray(files))) return { lane: false, rule: 'invalid' };
+    const strings = (list) => list.filter((g) => typeof g === 'string');
+    if (!strings(lane.types).includes(type)) return { lane: false, rule: 'type' };
+    if (risk !== 'low') return { lane: false, rule: 'risk' };
+    if (pain !== 'low') return { lane: false, rule: 'pain' };
+    if (surfaces.some((x) => x !== 'docs')) return { lane: false, rule: 'surface' };
+    if (files === undefined) return { lane: true, rule: 'fast-lane' };
+    const prose = strings(lane.paths);
+    const excluded = [...strings(lane.exclude), ...strings(escalate), ...charterGlobs(cfg)];
+    const trivial = (p) => matchesAny(p, prose, { ignoreCase: true }) && !matchesAny(p, excluded, { ignoreCase: true })
+      && surfacesFromPaths([p], cfg).every((d) => d.surface === 'docs');
+    const seen = new Set();
+    const paths = [];
+    for (const p of files) {
+      if (typeof p !== 'string' || !p || seen.has(p)) continue;
+      seen.add(p);
+      if (!trivial(p)) paths.push(p);
+    }
+    return paths.length ? { lane: false, rule: 'path', paths } : { lane: true, rule: 'fast-lane' };
+  } catch {
+    return { lane: false, rule: 'invalid' };
+  }
+}
+
+/**
+ * Which reviewers a job gets, and on which model. Decided once, at intake (or when a pre-scoped ticket's child is
+ * created), from type, risk, pain and surfaces; a fast-lane job (decideFastLane) gets only code.
+ */
 export function route({ risk, surfaces = [], type = 'feature', pain = 'low' }, cfg = DEFAULT_CONFIG) {
+  const model = cfg.models.reviewer[risk] || cfg.models.reviewer.medium;
+  if (decideFastLane({ type, risk, pain, surfaces }, cfg).lane) return [{ name: 'code', model }];
   const r = cfg.routing;
   const playbook = (cfg.playbooks && cfg.playbooks[type]) || {};
   const names = [...(playbook.always || r.always)];
@@ -539,7 +593,6 @@ export function route({ risk, surfaces = [], type = 'feature', pain = 'low' }, c
   const a = r.architecture;
   if (RISKS.indexOf(risk) >= RISKS.indexOf(a.minRisk) || pain === a.pain || a.types.includes(type)) names.push('architecture');
   if (surfaces.some((s) => r.performance.surfaces.includes(s))) names.push('performance');
-  const model = cfg.models.reviewer[risk] || cfg.models.reviewer.medium;
   return [...new Set(names)].map((name) => ({ name, model }));
 }
 
@@ -580,12 +633,19 @@ export function surfacesFromPaths(files, cfg = DEFAULT_CONFIG) {
  * What the diff adds to a job's routing, decided at each gate pass. Add-only: never removes, reorders or re-models a
  * surface or reviewer. A reviewer is added only when the added surfaces bring it: route() of the job's own surfaces
  * does not name it and the job does not have it, so a config change since the job was planned never adds one.
+ * A fast-lane job whose diff has a path that is not trivial gains the logic surface for those paths and leaves the lane
+ * (added.leftLane), so route() brings back the reviewers the lane dropped.
  */
 export function decideReroute({ job, files } = {}, cfg = DEFAULT_CONFIG) {
   const surfaces = Array.isArray(job?.surfaces) ? [...job.surfaces] : [];
   const reviewers = Array.isArray(job?.reviewers) ? [...job.reviewers] : [];
-  const addedSurfaces = surfacesFromPaths(files, cfg).filter((d) => !surfaces.includes(d.surface)).map(({ surface, paths }) => ({ name: surface, paths }));
-  const routeWith = (extra) => route({ type: job?.type, risk: job?.risk, pain: job?.pain, surfaces: [...surfaces, ...extra] }, cfg);
+  const cls = { type: job?.type, risk: job?.risk, pain: job?.pain };
+  const inLane = decideFastLane({ ...cls, surfaces }, cfg).lane;
+  const found = surfacesFromPaths(files, cfg);
+  const atGate = inLane && Array.isArray(files) ? decideFastLane({ ...cls, surfaces, files }, cfg) : null;
+  const touched = atGate?.rule === 'path' ? [...found.filter((d) => d.surface !== 'logic'), { surface: 'logic', paths: atGate.paths }] : found;
+  const addedSurfaces = touched.filter((d) => !surfaces.includes(d.surface)).map(({ surface, paths }) => ({ name: surface, paths }));
+  const routeWith = (extra) => route({ ...cls, surfaces: [...surfaces, ...extra] }, cfg);
   const has = new Set([...routeWith([]), ...reviewers].map((r) => r?.name).filter((n) => typeof n === 'string'));
   const addedReviewers = !addedSurfaces.length ? [] : routeWith(addedSurfaces.map((s) => s.name)).filter((r) => !has.has(r.name)).map(({ name, model }) => {
     const because = addedSurfaces.filter((s) => routeWith([s.name]).some((r) => r.name === name)).map((s) => s.name);
@@ -596,19 +656,23 @@ export function decideReroute({ job, files } = {}, cfg = DEFAULT_CONFIG) {
   const at = addedReviewers.length && Array.isArray(stored) ? stored.findIndex((s) => typeof s === 'string' && s.startsWith('review (')) : -1;
   const names = all.map((r) => r?.name).filter((n) => typeof n === 'string');
   const stages = at < 0 ? null : stored.map((s, i) => (i === at ? `review (${names.join(', ')})` : s));
-  return { surfaces: [...surfaces, ...addedSurfaces.map((s) => s.name)], reviewers: all, stages, added: { surfaces: addedSurfaces, reviewers: addedReviewers } };
+  const after = [...surfaces, ...addedSurfaces.map((s) => s.name)];
+  const leftLane = inLane && !decideFastLane({ ...cls, surfaces: after }, cfg).lane;
+  return { surfaces: after, reviewers: all, stages, added: { surfaces: addedSurfaces, reviewers: addedReviewers, leftLane } };
 }
 
-/** The body of a gate file's "## Re-route" section: what decideReroute added and why. */
+/** The body of a gate file's "## Re-route" section: what decideReroute added and why, and whether the job left the fast lane. */
 export function renderReroute(added) {
   const surfaces = added?.surfaces || [];
   const reviewers = added?.reviewers || [];
   if (!surfaces.length) return 'Nothing added: the diff touches no surface this job lacks.';
   const paths = (p) => (p.length > 5 ? `${p.slice(0, 5).join(', ')}, and ${p.length - 5} more` : p.join(', '));
+  const logic = added.leftLane === true ? surfaces.find((s) => s.name === 'logic') : undefined;
+  const lane = logic ? [`The job leaves the fast lane: ${paths(logic.paths)} are not trivial docs.`] : [];
   const why = reviewers.length
     ? reviewers.map((r) => `Reviewer added: ${r.name}, because of ${r.because.join(', ')}.`)
     : [`No reviewer added: no reviewer is routed from ${surfaces.map((s) => s.name).join(', ')}.`];
-  return [...surfaces.map((s) => `Surface added: ${s.name} (${paths(s.paths)}).`), ...why].join('\n');
+  return [...surfaces.map((s) => `Surface added: ${s.name} (${paths(s.paths)}).`), ...lane, ...why].join('\n');
 }
 
 /** Does this job stop for a human to approve the plan before any code is written? */
@@ -3368,16 +3432,18 @@ export function retroReason(job) {
 
 /**
  * Turns a classification (intake's, or a pre-scoped ticket's) into the job's whole plan: which stages run, who reviews,
- * how the work should be approached, and which skills fit. Decided once, in code.
+ * how the work should be approached, and which skills fit. Decided once, in code. A fast-lane job (decideFastLane) has
+ * no design stage and no spec check, whatever its playbook says; `lane` says so and is not stored.
  */
 export function planJob({ type, risk, pain, surfaces = [] }, cfg = DEFAULT_CONFIG) {
   const pb = cfg.playbooks[type] || cfg.playbooks.feature;
-  const design = pb.design === 'auto' ? pain === 'high' || risk !== 'low' : Boolean(pb.design);
-  const specCheck = Boolean(cfg.specReview) && pb.specCheck !== false;
+  const lane = decideFastLane({ type, risk, pain, surfaces }, cfg).lane;
+  const design = !lane && (pb.design === 'auto' ? pain === 'high' || risk !== 'low' : Boolean(pb.design));
+  const specCheck = !lane && Boolean(cfg.specReview) && pb.specCheck !== false;
   const reviewers = route({ type, risk, pain, surfaces }, cfg);
   const planReview = needsPlanReview({ risk, pain }, cfg);
   const stages = ['intake', ...(design ? ['design'] : []), 'spec', ...(specCheck ? ['spec check'] : []), ...(planReview ? ['human plan review'] : []), 'build', 'gate', `review (${reviewers.map((r) => r.name).join(', ')})`, 'approve'];
-  return { design, specCheck, planReview, reviewers, autoMerge: pb.autoMerge !== false, approach: pb.approach, skills: pb.skills || {}, stages };
+  return { design, specCheck, lane, planReview, reviewers, autoMerge: pb.autoMerge !== false, approach: pb.approach, skills: pb.skills || {}, stages };
 }
 
 /**
