@@ -34,6 +34,14 @@ This works the same in Claude Code and GitHub Copilot. The stage agents are defi
 - **Models:** the names in `NEXT:` (`fable`, `opus`, `sonnet`) come from `models` in `factory/factory.config.json`. If your harness lets you choose a model per agent, use them, or your harness's nearest equivalent. If it does not, ignore them.
 - **If your harness cannot run custom agents as subagents at all:** tell the user, then do each stage yourself in sequence by reading the agent's file and following it exactly, one stage at a time, never reviewing work in the same breath as writing it.
 
+"Continue agent run R of X", which `NEXT:` says only for the spec writer and the builder, means: send the earlier run R the prompt below, with the new round numbers, instead of starting a fresh agent. It saves reading; a fresh agent is always a correct way to act on it.
+
+- **Claude Code:** SendMessage to R, in the background.
+- **GitHub Copilot, or any harness that cannot address an earlier subagent run:** delegate to agent X with a fresh context, as the same `NEXT:` line says.
+- **If continuing fails** (the run is unknown or gone, or an error comes before the agent starts): delegate to agent X fresh at once. That is not a failed agent under rule 3, and it does not count toward `block`.
+- **After an agent failed or was refused,** delegate fresh, whatever an earlier `NEXT:` said.
+- Record its usage as for any run: pass the same transcript file; `usage` counts only the messages added since the last record.
+
 The prompt you give an agent is always this and nothing more:
 
 `Job <id>. Job dir: <absolute path>. Worktree: <absolute path>. Round: <n>. Spec round: <n>. Follow your agent instructions.`
@@ -100,6 +108,7 @@ A job reference is a job id or its issue number.
 2. Resume every `running` job from its `next` step. Run each `startNow` command to create new jobs, one at a time, each finishing before the next. Never run more jobs at once than the script allows.
 3. For each job, follow `NEXT:` and delegate as described above. Jobs are independent: keep all of them moving, and do not wait for one job to finish before advancing another.
 4. When an agent finishes, read its final `RESULT:` line and run the follow-up command from `NEXT:` with those values. Then follow the new `NEXT:`.
+   - When the new `NEXT:` says `continue agent run`, continue that run as "Delegating in your harness" says, or delegate fresh where your harness cannot.
    - `RESULT: blocked reason="..."` from any agent: run `job.mjs block <job> --reason "<reason>"`.
    - No `RESULT:` line: the agent failed. Delegate again once, then block.
    - `verdict` refused because the review file disagrees with the verdict, says nothing it checked, or, for a fail, has no finding under `## Findings` or a finding without a readable `Repeats:` line: the reviewer failed. Delegate to it again under rule 3 (if it fails twice, run `block`). Never edit its file. When you delegate the reviewer again after a `verdict` refusal, pass it the problems the refusal listed. The factory records the refusal, and a missing review file, as sloppy work itself; do nothing more for it.
@@ -132,7 +141,7 @@ After their reply, keep the job moving.
 
 ## Reporting
 
-When the factory goes quiet, give the user a short report: what merged (with links), what is waiting on them and the exact question for each, what was rejected and why, anything that went wrong, and what the factory learned (new lessons, any lesson that recurred, any lesson now waiting for a check with its ticket, or under `lessonsWithoutTicket` in `queue`, and how many finished jobs wait for the next retro batch, `learnBatch.pending` of `size`). If lessons changed, remind them to commit `factory/memory` and `factory/LESSONS.md` so the next run and their teammates have them. Lead with what needs them. If they ask about cost, use `job.mjs status <job>` for one job's times, cost, tokens by kind and cost per stage, model and changed line, and `job.mjs stats` for the same totals by stage, model and job across jobs. Costs are at standard rates from the published price list; older records hold one unsplit number and are shown apart as legacy.
+When the factory goes quiet, give the user a short report: what merged (with links), what is waiting on them and the exact question for each, what was rejected and why, anything that went wrong, and what the factory learned (new lessons, any lesson that recurred, any lesson now waiting for a check with its ticket, or under `lessonsWithoutTicket` in `queue`, and how many finished jobs wait for the next retro batch, `learnBatch.pending` of `size`). If lessons changed, remind them to commit `factory/memory` and `factory/LESSONS.md` so the next run and their teammates have them. Lead with what needs them. If they ask about cost, use `job.mjs status <job>` for one job's times, cost, tokens by kind and cost per stage, model and changed line, and per pass of the spec and build stages, and `job.mjs stats` for the same totals by stage, model and job across jobs, with first, fresh and continued passes pooled in `passCost`. Costs are at standard rates from the published price list; older records hold one unsplit number and are shown apart as legacy.
 
 ## Files
 

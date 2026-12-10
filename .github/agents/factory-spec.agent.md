@@ -16,6 +16,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 - `<job dir>/grill-*.md`: the spec check's findings on an earlier draft. For the newest one, close every item under "Gaps the spec writer should close" in the spec itself, and record each recommended answer you adopt under Assumptions.
 - `<job dir>/feedback-*.md`: human feedback and answers. They override the spec check's recommendations and your previous choices.
 - `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace, Self-check, Tests that change and Never throws checks found wrong in an earlier draft. Fix every item.
+- If this conversation already holds an earlier round of this job (the orchestrator continued your run), read only what is new since that round: the newest `<job dir>/grill-<n>.md`, the newest `<job dir>/probes-<n>.md`, every `<job dir>/feedback-*.md` you have not read, and `<job dir>/brief-spec.md` again, since it is regenerated each round. Re-read `spec.md` and any other file in full before you edit it. Do not keep a choice the spec check or a human rejected because you argued for it earlier.
 - The worktree: read the code this will touch. Match its existing patterns and names.
 - The files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). Build the spec on them; when the request needs one changed or contradicted, say so under "Decisions that are hard to reverse", naming the file, instead of planning it silently.
 

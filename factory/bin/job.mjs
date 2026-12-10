@@ -19,6 +19,8 @@ import {
   LESSON_AGENTS,
   LINE_BREAKERS,
   PR_SECTIONS,
+  RESUME_REASON_TEXT,
+  RESUME_STAGES,
   RISKS,
   SHA,
   SURFACES,
@@ -113,6 +115,7 @@ import {
   renderResolvedConflicts,
   renderStall,
   restatedSettledItems,
+  resumeDecision,
   retroBatch,
   retroReason,
   reviewFindings,
@@ -129,6 +132,7 @@ import {
   summarizeTestOutput,
   summarizeUsage,
   unbackedRunClaims,
+  usagePasses,
   usageRecords,
   validatePrDescription,
   validateTickets,
@@ -351,6 +355,19 @@ function retroHint(job, batch = currentBatch(job)) {
   return `${done}\n      ${batch.size === 1 ? retroHandoff([job.id], [job]) : retroHandoff(batch.ids, [])}`;
 }
 
+/**
+ * The NEXT: line for a stage whose earlier run may be continued (RESUME_STAGES): the run to continue when
+ * resumeDecision allows it, with the fresh delegation in the same line for a harness that cannot; else the fresh
+ * delegation, with the reason when there is one to give.
+ */
+function delegateOrContinue(job, agent, model, ctx) {
+  const fresh = `delegate to agent "${agent}" (model ${model}). ${ctx}`;
+  const d = resumeDecision(job, job.stage, { now: Date.now(), config: cfg.resume });
+  if (d.resume) return `NEXT: continue agent run ${d.agent} of "${agent}" if your harness can, else ${fresh} (last run ${Math.floor(d.idleMs / 60_000)} min ago, context ${fmtTokens(d.contextTokens)} tokens)`;
+  const why = RESUME_REASON_TEXT[d.reason];
+  return `NEXT: ${fresh}${why ? ` (fresh: ${why})` : ''}`;
+}
+
 /** What the orchestrator should do next for this job. This is what makes the factory resumable. `batch` is retroBatch's, if known. */
 function nextHint(job, batch) {
   const ctx = jobContext(job);
@@ -362,11 +379,11 @@ function nextHint(job, batch) {
     case 'design':
       return `NEXT: delegate to agent "factory-design" (model ${cfg.models.design}). ${ctx}\n      then: ${SELF} design-done ${job.id}`;
     case 'spec':
-      return `NEXT: delegate to agent "factory-spec" (model ${cfg.models.spec}). ${ctx} | Spec round: ${job.specRound}\n      then: ${SELF} spec-done ${job.id}`;
+      return `${delegateOrContinue(job, 'factory-spec', cfg.models.spec, `${ctx} | Spec round: ${job.specRound}`)}\n      then: ${SELF} spec-done ${job.id}`;
     case 'grill':
       return `NEXT: delegate to agent "factory-grill" (model ${cfg.models.grill}). ${ctx} | Spec round: ${job.specRound}\n      then: ${SELF} grill ${job.id} --result <clear|revise|ask> --summary "<one line>"`;
     case 'build':
-      return `NEXT: delegate to agent "factory-builder" (model ${cfg.models.builder}). ${ctx}\n      then: ${SELF} gate ${job.id}`;
+      return `${delegateOrContinue(job, 'factory-builder', cfg.models.builder, ctx)}\n      then: ${SELF} gate ${job.id}`;
     case 'gate':
       if (job.reopened?.round === job.round && job.reopened.rule === 'head-moved') return `NEXT: ${SELF} gate ${job.id}   (the branch moved after review, so the new head is gated again)`;
       return `NEXT: ${SELF} gate ${job.id}   (a previous gate run was interrupted)`;
@@ -2022,6 +2039,16 @@ commands.usage = ({ _, flags }) => {
   say(`Recorded ${messages.length} messages for ${flags.stage}: ${parts.join('; ')}`);
 };
 
+// The cost of each pass of the spec and build stages, numbered within its stage, e.g. `  passes: build 1 ~$0.40,
+// 2 continued ~$0.20`; null unless some stage has two passes or more.
+function passesLine(job) {
+  const passes = usagePasses(job.usage, cfg.pricing);
+  const byStage = RESUME_STAGES.map((stage) => [stage, passes.filter((p) => p.stage === stage)]).filter(([, list]) => list.length);
+  if (!byStage.some(([, list]) => list.length > 1)) return null;
+  const pass = (p, i) => `${i + 1}${p.kind === 'first' ? '' : ` ${p.kind}`} ${fmtCost(p)}`;
+  return `  passes: ${byStage.map(([stage, list]) => `${stage} ${list.map(pass).join(', ')}`).join('; ')}`;
+}
+
 // One job's spend, as `status` prints it: lines with nothing to show are left out.
 function usageLines(job) {
   const { total, byStage, byModel } = summarizeUsage(job.usage, cfg.pricing);
@@ -2041,6 +2068,8 @@ function usageLines(job) {
   const unpriced = Object.entries(total.unpriced);
   if (unpriced.length) out.push(`  unpriced: ${unpriced.map(([model, n]) => `${model} ${fmtTokens(n)} tokens`).join(', ')}`);
   if (total.legacyTokens) out.push(`  legacy, unsplit: ${fmtTokens(total.legacyTokens)} tokens${total.legacyCost === null ? '' : ` (~$${total.legacyCost.toFixed(2)} at the old flat rate)`}`);
+  const passes = passesLine(job);
+  if (passes) out.push(passes);
   return out.length ? out : ['usage: none recorded'];
 }
 

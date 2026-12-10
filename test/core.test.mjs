@@ -23,6 +23,9 @@ import {
   MECHANICAL_KINDS,
   MERGE_LOCK_MAX_MS,
   PR_SECTIONS,
+  RESUME_FALLBACKS,
+  RESUME_REASON_TEXT,
+  RESUME_STAGES,
   REVIEW_SLOPPY_RULES,
   RUNNER_WORDS,
   RUN_EVIDENCE,
@@ -147,6 +150,7 @@ import {
   resolveHeadline,
   resolveImportList,
   restatedSettledItems,
+  resumeDecision,
   retroBatch,
   retroReason,
   reviewFindings,
@@ -178,6 +182,7 @@ import {
   surfacesFromPaths,
   touchedSections,
   unbackedRunClaims,
+  usagePasses,
   usageRecords,
   validatePrDescription,
   validateTickets,
@@ -3036,7 +3041,7 @@ test('no transcript text reaches the parser output or the records, and records h
   assert.doesNotMatch(JSON.stringify(parsed), new RegExp(sentinel));
   assert.doesNotMatch(JSON.stringify(records), new RegExp(sentinel));
   assert.deepEqual(records.map((r) => Object.keys(r)), [RECORD_KEYS, RECORD_KEYS_PREMIUM]);
-  assert.deepEqual(Object.keys(records[0].slice), ['session', 'agent', 'firstMessageId', 'lastMessageId', 'lastAt']);
+  assert.deepEqual(Object.keys(records[0].slice), ['session', 'agent', 'firstMessageId', 'lastMessageId', 'lastAt', 'lastContext']);
 });
 
 test('usageRecords writes one record per model in first-seen order, sharing run and slice, with ms on the first only', () => {
@@ -3045,7 +3050,7 @@ test('usageRecords writes one record per model in first-seen order, sharing run 
     usageLine('b', { model: 'm-y', at: '2026-12-01T00:00:02Z', input: 10, extra: { speed: 'fast' } }),
     usageLine('c', { model: 'm-x', at: '2026-12-01T00:00:03Z', input: 1, output: 1, cacheRead: 1, cacheWrite: 1, extra: { inference_geo: 'us' } }),
   ]);
-  const slice = { session: 'S', agent: 'A', firstMessageId: 'a', lastMessageId: 'c', lastAt: '2026-12-01T00:00:03Z' };
+  const slice = { session: 'S', agent: 'A', firstMessageId: 'a', lastMessageId: 'c', lastAt: '2026-12-01T00:00:03Z', lastContext: 4 };
   assert.deepEqual(usageRecords(messages, { stage: 'build', session: 'S', agent: 'A', ms: 42, now: 'NOW' }), [
     { stage: 'build', model: 'm-x', source: 'transcript', input: 2, output: 2, cacheRead: 2, cacheWrite: 4, cacheWrite1h: 2, premium: { fast: 0, usGeo: 1 }, messages: 2, run: 'S:A:c', slice, ms: 42, recordedAt: 'NOW' },
     { stage: 'build', model: 'm-y', source: 'transcript', input: 10, output: 2, cacheRead: 3, cacheWrite: 4, cacheWrite1h: 0, premium: { fast: 1, usGeo: 0 }, messages: 1, run: 'S:A:c', slice, ms: null, recordedAt: 'NOW' },
@@ -3170,6 +3175,221 @@ test('computeStats with no usage, no pricing, or a pricing.models that is not an
     assert.deepEqual(s.usage.total.unpriced, { 'claude-opus-5-5': 5 });
     assert.deepEqual(s.pricingErrors, ['models']);
   }
+});
+
+// ---------------------------------------------------------------- resuming a run, and the cost of each pass
+
+const T = (min) => new Date(Date.UTC(2026, 11, 1, 10, 0) + min * 60000).toISOString(); // T(0) = '2026-12-01T10:00:00.000Z'
+const CFG = { enabled: true, maxIdleMinutes: 4, maxContextTokens: 120000 };
+const runRec = (stage, lastAt, slice = {}) => ({
+  stage, model: 'claude-opus-5-5', source: 'transcript', input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0,
+  messages: 1, run: `S:A1:${stage}-${lastAt}`,
+  slice: { session: 'S', agent: 'A1', firstMessageId: 'f', lastMessageId: 'l', lastAt, lastContext: 50000, ...slice },
+  ms: null, recordedAt: lastAt,
+});
+const BUILD_JOB = {
+  id: 'j', stage: 'build', round: 1,
+  history: [{ stage: 'build', at: T(0) }, { stage: 'gate', at: T(10) }, { stage: 'build', at: T(11) }],
+  usage: [runRec('build', T(9))],
+};
+const SPEC_JOB = {
+  id: 'j', stage: 'spec', round: 1, specRound: 2,
+  history: [{ stage: 'spec', at: T(0) }, { stage: 'grill', at: T(10) }, { stage: 'spec', at: T(11) }],
+  usage: [runRec('spec', T(9))],
+};
+const NOW_T12 = Date.parse(T(12));
+const OPTS = { now: NOW_T12, config: CFG };
+const RESUMED = { resume: true, agent: 'A1', session: 'S', contextTokens: 50000, idleMs: 180000 };
+const fallback = (reason) => ({ resume: false, reason });
+// BUILD_JOB with its one record's slice changed.
+const sliced = (slice, job = BUILD_JOB) => ({ ...job, usage: [runRec(job.stage, T(9), slice)] });
+
+test('resumeDecision continues the newest run of a spec or build revision', () => {
+  assert.deepEqual(resumeDecision(BUILD_JOB, 'build', OPTS), RESUMED);
+  assert.deepEqual(resumeDecision(SPEC_JOB, 'spec', OPTS), RESUMED);
+  assert.deepEqual(RESUME_STAGES, ['spec', 'build']);
+  assert.deepEqual(RESUME_FALLBACKS, ['off', 'stage', 'no-run', 'retry', 'base-moved', 'idle', 'size-unknown', 'too-large']);
+});
+
+test('resumeDecision tells a retry inside the stage visit from a revision by time, not by round', () => {
+  // Both runs of BUILD_JOB are in round 1, so a rule comparing rounds would call the T(9) run a retry.
+  assert.deepEqual(resumeDecision(BUILD_JOB, 'build', OPTS), RESUMED);
+  for (const at of [T(11), T(11.5)]) assert.deepEqual(resumeDecision({ ...BUILD_JOB, usage: [runRec('build', at)] }, 'build', OPTS), fallback('retry'), at);
+  const histories = [[], [{ stage: 'gate', at: T(10) }], [{ stage: 'build', at: T(0) }, { stage: 'gate', at: T(10) }, { stage: 'build', at: 'x' }]];
+  for (const history of histories) assert.deepEqual(resumeDecision({ ...BUILD_JOB, history }, 'build', OPTS), fallback('retry'), JSON.stringify(history));
+  const future = { ...BUILD_JOB, history: [...BUILD_JOB.history, { stage: 'build', at: T(20) }], usage: [runRec('build', T(15))] };
+  assert.deepEqual(resumeDecision(future, 'build', OPTS), fallback('retry'), 'a lastAt after now counts as a retry');
+});
+
+test('resumeDecision applies its rules in order, and the first that matches decides', () => {
+  const noUsage = Object.fromEntries(Object.entries(BUILD_JOB).filter(([key]) => key !== 'usage'));
+  const noContext = runRec('build', T(9));
+  delete noContext.slice.lastContext;
+  const base = { round: 1, rule: 'base-conflict' };
+  const at20 = { now: Date.parse(T(20)), config: CFG };
+  const rows = [
+    ...[{ ...CFG, enabled: false }, { ...CFG, enabled: 'true' }, { ...CFG, maxIdleMinutes: -1 }, { ...CFG, maxIdleMinutes: NaN }, { ...CFG, maxIdleMinutes: '4' }, { ...CFG, maxContextTokens: Infinity }, null, 5]
+      .map((config) => [1, BUILD_JOB, 'build', { now: NOW_T12, config }, fallback('off')]),
+    ...[null, { now: 'yesterday', config: CFG }, { config: CFG }].map((opts) => [2, BUILD_JOB, 'build', opts, fallback('off')]),
+    [3, BUILD_JOB, 'build', { now: T(12), config: CFG }, RESUMED],
+    [4, BUILD_JOB, 'build', { now: NOW_T12 }, RESUMED],
+    ...['review', 'grill', 'intake', null].map((stage) => [5, BUILD_JOB, stage, OPTS, fallback('stage')]),
+    ...[{ ...BUILD_JOB, usage: [] }, noUsage, { ...BUILD_JOB, usage: 'x' }, { ...BUILD_JOB, usage: [null] }, { ...BUILD_JOB, usage: [{ stage: 'build', tokens: 5, source: 'legacy' }] }, { ...BUILD_JOB, usage: [runRec('spec', T(9))] }]
+      .map((job) => [6, job, 'build', OPTS, fallback('no-run')]),
+    ...[sliced({ agent: null }), sliced({ agent: 'bad id!' }), sliced({ session: '' }), { ...BUILD_JOB, usage: [{ ...runRec('build', T(9)), slice: null }] }]
+      .map((job) => [7, job, 'build', OPTS, fallback('no-run')]),
+    [8, sliced({ lastAt: 'garbage' }), 'build', OPTS, fallback('no-run')],
+    ...['base-conflict', 'base-checks'].map((rule) => [9, { ...BUILD_JOB, reopened: { round: 1, rule } }, 'build', OPTS, fallback('base-moved')]),
+    ...[{ round: 1, rule: 'head-moved' }, { round: 0, rule: 'base-conflict' }, null].map((reopened) => [10, { ...BUILD_JOB, reopened }, 'build', OPTS, RESUMED]),
+    [11, { ...SPEC_JOB, reopened: base }, 'spec', OPTS, RESUMED],
+    [12, BUILD_JOB, 'build', { now: Date.parse(T(13)), config: CFG }, { ...RESUMED, idleMs: 240000 }],
+    [13, BUILD_JOB, 'build', { now: Date.parse(T(13)) + 1, config: CFG }, fallback('idle')],
+    ...[{ ...BUILD_JOB, usage: [noContext] }, ...[undefined, null, '5', -1, NaN].map((lastContext) => sliced({ lastContext }))]
+      .map((job) => [14, job, 'build', OPTS, fallback('size-unknown')]),
+    [15, sliced({ lastContext: 120000 }), 'build', OPTS, { ...RESUMED, contextTokens: 120000 }],
+    [16, sliced({ lastContext: 120001 }), 'build', OPTS, fallback('too-large')],
+    [17, { ...BUILD_JOB, usage: [runRec('build', T(11))], reopened: base }, 'build', OPTS, fallback('retry')],
+    [18, { ...BUILD_JOB, reopened: base }, 'build', at20, fallback('base-moved')],
+    [19, sliced({ lastContext: 999999 }), 'build', at20, fallback('idle')],
+    [20, sliced({ lastContext: null }), 'build', at20, fallback('idle')],
+    [21, BUILD_JOB, 'review', { now: NOW_T12, config: { ...CFG, enabled: false } }, fallback('off')],
+  ];
+  for (const [row, job, stage, opts, expected] of rows) {
+    assert.deepEqual(resumeDecision(job, stage, opts), expected, `row ${row}: ${String(stage)} ${JSON.stringify(opts)}`);
+  }
+});
+
+test('resumeDecision reads the context at the run\'s last message, which the average would undercount', () => {
+  const { messages } = parseTranscriptUsage([
+    usageLine('m1', { at: T(8), input: 0, output: 0, cacheRead: 10000, cacheWrite: 0 }),
+    usageLine('m2', { at: T(9), input: 0, output: 0, cacheRead: 130000, cacheWrite: 0 }),
+  ]);
+  const usage = usageRecords(messages, { stage: 'build', session: 'S', agent: 'A1', now: T(9) });
+  assert.equal(usage.length, 1);
+  assert.equal(usage[0].slice.lastContext, 130000);
+  assert.equal((usage[0].cacheRead + usage[0].cacheWrite) / usage[0].messages, 70000, 'the rejected average would pass the limit');
+  assert.deepEqual(resumeDecision({ ...BUILD_JOB, usage }, 'build', OPTS), fallback('too-large'));
+});
+
+test('resumeDecision picks the newest run of the stage, a tie going to the later record', () => {
+  assert.equal(resumeDecision({ ...BUILD_JOB, usage: [runRec('build', T(9)), runRec('build', T(5), { agent: 'A0' })] }, 'build', OPTS).agent, 'A1');
+  assert.equal(resumeDecision({ ...BUILD_JOB, usage: [runRec('build', T(9), { agent: 'A0' }), runRec('build', T(9))] }, 'build', OPTS).agent, 'A1');
+  assert.deepEqual(resumeDecision({ ...BUILD_JOB, usage: [runRec('build', T(9)), runRec('spec', T(9.5), { agent: 'A2' })] }, 'build', OPTS), RESUMED);
+});
+
+test('resumeDecision continues a run usageRecords wrote, under a non-default config', () => {
+  const { messages } = parseTranscriptUsage([
+    usageLine('a', { at: T(8) }),
+    usageLine('b', { at: T(9), input: 10, output: 20, cacheRead: 300, cacheWrite: 4000 }),
+  ]);
+  const usage = usageRecords(messages, { stage: 'build', session: 'S', agent: 'A1', now: T(9) });
+  const d = resumeDecision({ ...BUILD_JOB, usage }, 'build', { now: NOW_T12, config: { enabled: true, maxIdleMinutes: 10, maxContextTokens: 200000 } });
+  assert.equal(usage[0].slice.lastContext, 4330);
+  assert.deepEqual(d, { resume: true, agent: 'A1', session: 'S', contextTokens: usage[0].slice.lastContext, idleMs: 180000 });
+});
+
+test('resumeDecision and usagePasses never throw', () => {
+  const throwing = (key, base) => Object.defineProperty({ ...base }, key, { get() { throw new Error('boom'); }, enumerable: true });
+  const jobs = [undefined, null, 0, 'x', [], [null], {}, Object.create(null), BUILD_JOB, throwing('usage', BUILD_JOB), throwing('history', BUILD_JOB)];
+  const optsList = [undefined, null, 5, [], {}, OPTS, { now: NOW_T12 }, throwing('now', OPTS), throwing('config', OPTS), { now: NOW_T12, config: throwing('enabled', CFG) }];
+  for (const job of jobs) {
+    for (const stage of [undefined, null, 'build', 'spec', 'constructor', {}]) {
+      for (const opts of optsList) assert.doesNotThrow(() => resumeDecision(job, stage, opts));
+    }
+  }
+  assert.deepEqual(resumeDecision(null, 'build', OPTS), fallback('no-run'));
+  assert.deepEqual(resumeDecision([null], 'build', OPTS), fallback('no-run'));
+  assert.deepEqual(resumeDecision(BUILD_JOB, 'build', null), fallback('off'));
+  assert.deepEqual(resumeDecision(throwing('usage', BUILD_JOB), 'build', OPTS), fallback('no-run'));
+  const records = [undefined, null, 'x', [null], [throwing('stage', runRec('build', T(9)))], [{ ...runRec('build', T(9)), slice: throwing('agent', runRec('build', T(9)).slice) }]];
+  for (const r of records) for (const pricing of [undefined, null, 'x', DEFAULT_CONFIG.pricing, throwing('models', DEFAULT_CONFIG.pricing)]) assert.doesNotThrow(() => usagePasses(r, pricing));
+});
+
+test('usageRecords stores the last message\'s context size on every record of the call', () => {
+  const at = (s) => `2026-12-01T00:00:0${s}Z`;
+  const records = usageRecords([
+    { id: 'a', at: at(1), model: 'm-x', input: 9, output: 9, cacheRead: 9, cacheWrite: 9, cacheWrite1h: 0 },
+    { id: 'b', at: at(2), model: 'm-y', input: -5, output: 2, cacheRead: 3, cacheWrite: undefined, cacheWrite1h: 0 },
+  ], { stage: 'build', session: 'S', agent: 'A', now: 'NOW_T12' });
+  assert.deepEqual(records.map((r) => r.slice.lastContext), [5, 5], 'a missing or negative field counts 0, and all records share it');
+  const one = usageRecords(parseTranscriptUsage([usageLine('m')]).messages, { stage: 'build', session: 'S', agent: 'A', now: 'NOW_T12' });
+  assert.equal(one[0].slice.lastContext, 10);
+  assert.deepEqual(Object.keys(one[0].slice), ['session', 'agent', 'firstMessageId', 'lastMessageId', 'lastAt', 'lastContext']);
+  assert.deepEqual(Object.keys(one[0]), RECORD_KEYS);
+});
+
+const passRec = (stage, run, session, agent, model, input) => split({ stage, run, model, input, slice: { session, agent, firstMessageId: 'f', lastMessageId: 'l', lastAt: T(1) }, recordedAt: `${run}-at` });
+const PASSES = [
+  passRec('spec', 'S:A1:a', 'S', 'A1', 'claude-opus-5-5', 1000000),
+  passRec('build', 'S:B1:b', 'S', 'B1', 'claude-opus-5-5', 1000000),
+  passRec('build', 'S:B1:b', 'S', 'B1', 'm-x', 10),
+  passRec('spec', 'S:A1:c', 'S', 'A1', 'claude-opus-5-5', 250000),
+  passRec('spec', 'S:A2:d', 'S', 'A2', 'claude-opus-5-5', 500000),
+  passRec('spec', 'T:main:e', 'T', null, 'm-x', 7),
+  { stage: 'spec', tokens: 5, source: 'legacy' },
+  null,
+];
+const passRow = (p) => [p.stage, p.kind, p.run, p.agent, p.messages, p.cost];
+
+test('usagePasses groups transcript records by run into first, continued and fresh passes', () => {
+  const passes = usagePasses(PASSES, DEFAULT_CONFIG.pricing);
+  assert.deepEqual(passes.map(passRow), [
+    ['spec', 'first', 'S:A1:a', 'A1', 1, 4],
+    ['build', 'first', 'S:B1:b', 'B1', 2, 4],
+    ['spec', 'continued', 'S:A1:c', 'A1', 1, 1],
+    ['spec', 'fresh', 'S:A2:d', 'A2', 1, 2],
+    ['spec', 'fresh', 'T:main:e', null, 1, null],
+  ]);
+  const build = passes[1];
+  assert.deepEqual(build.unpriced, { 'm-x': 10 });
+  assert.equal(build.input, 1000010);
+  assert.deepEqual([build.session, build.recordedAt], ['S', 'S:B1:b-at']);
+  for (const p of passes) for (const k of Object.keys(emptyBucket())) assert.ok(Object.hasOwn(p, k), `${p.run} has ${k}`);
+  const late = usagePasses([...PASSES.slice(0, 6), passRec('spec', 'S:A1:a', 'S', 'A1', 'claude-opus-5-5', 1)], DEFAULT_CONFIG.pricing);
+  assert.deepEqual(late.map((p) => p.run), passes.map((p) => p.run));
+  assert.deepEqual([late[0].kind, late[0].messages], ['first', 2]);
+});
+
+test('usagePasses gives no passes for anything but transcript records, and unpriced passes without pricing', () => {
+  for (const none of [[], null, [null], 'x', PASSES.slice(6)]) assert.deepEqual(usagePasses(none), [], JSON.stringify(none));
+  const unpriced = usagePasses(PASSES, null);
+  assert.deepEqual(unpriced.map((p) => [p.stage, p.kind, p.run]), usagePasses(PASSES, DEFAULT_CONFIG.pricing).map((p) => [p.stage, p.kind, p.run]));
+  assert.ok(unpriced.every((p) => p.cost === null));
+  const thrower = Object.defineProperty({ ...PASSES[0] }, 'stage', { get() { throw new Error('boom'); }, enumerable: true });
+  assert.deepEqual(usagePasses([thrower], DEFAULT_CONFIG.pricing), []);
+});
+
+test('computeStats pools first, fresh and continued passes of spec and build as passCost', () => {
+  const empty = { passes: 0, cost: null, avgCost: null, unpricedPasses: 0 };
+  const s = computeStats([{ id: 'a', stage: 'merged', usage: PASSES.slice(0, 6) }, { id: 'b', stage: 'build' }], DEFAULT_CONFIG.pricing);
+  assert.deepEqual(s.passCost, {
+    spec: {
+      first: { passes: 1, cost: 4, avgCost: 4, unpricedPasses: 0 },
+      fresh: { passes: 2, cost: 2, avgCost: 2, unpricedPasses: 1 },
+      continued: { passes: 1, cost: 1, avgCost: 1, unpricedPasses: 0 },
+    },
+    build: {
+      first: { passes: 1, cost: null, avgCost: null, unpricedPasses: 1 },
+      fresh: empty,
+      continued: empty,
+    },
+  });
+  assert.equal(s.merged, 1, 'the other keys are kept');
+  assert.deepEqual(computeStats([]).passCost, { spec: { first: empty, fresh: empty, continued: empty }, build: { first: empty, fresh: empty, continued: empty } });
+});
+
+test('RESUME_REASON_TEXT gives the text shown for each fallback, or null for none', () => {
+  assert.deepEqual(Object.keys(RESUME_REASON_TEXT), RESUME_FALLBACKS);
+  assert.deepEqual(RESUME_REASON_TEXT, {
+    off: null,
+    stage: null,
+    'no-run': null,
+    retry: 'the last run of this stage was in this visit, so this is a retry',
+    'base-moved': 'the base branch moved since the last run',
+    idle: 'the last run ended more than resume.maxIdleMinutes ago, so its cache has likely expired',
+    'size-unknown': 'the last run\'s context size was not recorded',
+    'too-large': 'the last run\'s context is larger than resume.maxContextTokens',
+  });
 });
 
 const PR_OK = "## Summary\n\n### What\nPeople can now switch the app to a dark colour scheme from the settings page.\n\n### Why\nSeveral users asked for it because the bright screen is tiring to read at night.\n\n### How\nThe settings page saves the choice through a new preferences service, and the page reads it on load.\n\n## Component diagram\n\n```mermaid\nflowchart LR\n  ui[Settings page]:::changed --> api[Preferences service]:::added\n  api --> store[(User store)]:::unchanged\n```\n\n## Sequence diagram\n\n```mermaid\nsequenceDiagram\n  actor User\n  User->>Settings page: turns on dark mode\n  Settings page-->>User: page switches to dark\n```\n\n## Tests\n- Saving and reading the preference: automated tests.\n- Switching themes in the browser: checked by hand.\n";
