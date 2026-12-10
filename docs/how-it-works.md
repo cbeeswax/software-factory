@@ -90,7 +90,7 @@ Purple: where work comes from. Blue: an agent does the work. Grey: code decides,
    From round 2 on, every reviewer still runs, but a reviewer that gave a verdict in an earlier round is told to read only the change since the commit it last reviewed: it checks its earlier findings were fixed, reads that change in full, and opens the whole diff wherever the change touches code it passed.
 
    A reviewer new to the job, and any case the factory cannot prove safe (a rewritten history, a merge in between, a git error, a job from before this rule), reads the whole diff. The gate file records each reviewer's range.
-8. **Approve.** An agent recommends merge or escalate. Then rules it cannot override apply: high risk, protected paths, and a random spot-check all force a human review.
+8. **Approve.** When a rule already needs a human (auto-merge off, a spike, high risk, protected paths, a charter edit, changed files that cannot be listed, a gate that ran no checks or skipped one of main's, a host that will refuse the merge), the factory sends the job to a person without running the approver, and writes `decision.md` itself. Otherwise an agent recommends merge or escalate, and a random spot-check can still force a human review.
 
    Before any merge, the factory's or a human's, the base check runs: if the base branch moved since the gate, the factory merges it into the job's branch and runs the whole gate again. A clean, green result merges without another review, unless the re-run skipped one of main's checks that the approved gate ran, which goes to a human; a conflict or a failed check goes back to the builder.
 9. **Merge.** Once the base check passes, the pull request is merged, the worktree is removed, and the issue is closed with the full history in its comments. If the host's required checks are still running, the factory waits for them (up to `hostWaitMinutes`, default 30) and merges once they pass; a failed check, or checks still running after that, goes to a person.
@@ -205,6 +205,6 @@ The routing is one function in `factory/lib/core.mjs`, and the gate corrects it 
 3. **Sequence diagram** of the main flow.
 4. **Tests**: what was tested at a high level, followed by the checks the factory actually ran and their results.
 
-The builder writes it, the factory applies the same colours and legend to every diagram, a build without it does not pass the gate, and the reviewers and approver check that it matches the code. The risk, review history, builder notes, design and spec follow underneath, folded away.
+The builder writes it, the factory applies the same colours and legend to every diagram, a build without it does not pass the gate, and the reviewers check that it matches the code, as does the approver when it runs. The risk, review history, builder notes, design and spec follow underneath, folded away.
 
 **Everything is written down.** Each job keeps its issue, intake, spec, build notes, gate results, every review, the approval decision and your feedback as Markdown in `factory/jobs/<id>/`, and posts its progress as comments on the GitHub issue. The pull request says plainly that agents wrote it and points at what a human should look at.
