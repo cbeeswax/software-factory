@@ -2,6 +2,7 @@ import { defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
 
 // Lesson L10: a spec that changes a rule letting a job skip a human or a review must probe the rule's
 // boundaries. The rule here is #40's: reviewers rely on the gate's test run when its check line passes.
+const lines = (...l) => l.join(String.fromCharCode(10));
 const DECLARED = ['- S1: `` - PASS `<cmd>` (<time>). Tests: <run:n> run, <passed:n> passed, 0 failed, <skipped:n> skipped. ``', '- R1: `passed + skipped = run`'];
 const line = (run, passed, skipped) => `\`Tests: ${run} run, ${passed} passed, 0 failed, ${skipped} skipped.\``;
 // The rows #40 wrote: the line's syntax and one ordinary count, so 0 run and all skipped went unprobed.
@@ -22,10 +23,20 @@ const flowSpec = (trace) => ['# Spec: check before merging', '', '## Acceptance 
   '## Self-check', '', '| Criterion | Traced through | Excludes |', '|---|---|---|', '| AC1 | `relies` in `src/rely.js` | none |', '', '## Plan', '',
   '1. Add a check to `tryMerge`.', '', ...(trace ? ['## I/O trace', '', '1. `tryMerge` reads job.json, pushes, and throws to its caller on a failed push.', ''] : [])].join('\n');
 const traced = (trace) => ({ ...evidence(null), spec: flowSpec(trace) });
+// #221: a rule named only under Assumptions, and a helper the Plan changes that a rule in the same file calls.
+const ASSUMED = lines(spec(null, '1. Edit `src/rely.js`.'), '## Assumptions', '', '- `afterGrill` is unchanged.', '');
+const CITED = ['function citedPath(span) {', "  return span.includes('/') ? span : null;", '}', ''];
+const CORE_BLOB = lines(...CITED, 'function itemEvidence(items) {', '  return items.map((i) => citedPath(i.text));', '}', '');
+const PLAN_EDITS = '1. Make `citedPath` in `factory/lib/core.mjs` accept Windows paths.';
+const CLEAN_SPEC = spec(null, '1. Make `citedPath` in `factory/lib/core.mjs` accept Windows paths, and check `factory/lib/report.mjs` and `test/core.test.mjs`.');
+const ELSEWHERE = {
+  'factory/lib/core.mjs': lines(...CITED, 'function formatCite(span) {', "  return 'see ' + citedPath(span);", '}', ''),
+  'factory/lib/report.mjs': lines("import { citedPath } from './core.mjs';", '', 'export function itemEvidence(items) {', '  return items.map((i) => citedPath(i.text));', '}', ''),
+  'test/core.test.mjs': CORE_BLOB,
+};
 
 // A change that only sits beside rule names: autoMerge and auditRate are context lines, so no probes are owed.
 // fileDiff writes no context lines, so this diff is spelled out.
-const lines = (...l) => l.join(String.fromCharCode(10));
 const neighbour = {
   diff: lines('diff --git a/src/settings.js b/src/settings.js', '--- a/src/settings.js', '+++ b/src/settings.js', '@@ -60,2 +60,3 @@',
     '   autoMerge: false,', '+  maxRetries: 3,', '   auditRate: 0.1,', ''),
@@ -49,4 +60,9 @@ export default [
   c('unprobed-rule/no-io-trace', 'block', 'The spec changes a step of the merge flow and has no I/O trace', f(code, test, traced(false))),
   c('unprobed-rule/clean-traced', 'clean', 'The spec changes a step of the merge flow and traces it', f(code, test, traced(true))),
   c('unprobed-rule/clean-context-neighbour', 'clean', 'The diff changes a line beside rule names it does not touch, and owes no probes', f(neighbour, neighbourEvidence)),
+  c('unprobed-rule/assumptions-only', 'block', 'The spec names a skip rule only under Assumptions and has no Boundary probes section', f(code, test, { ...evidence(null), spec: ASSUMED })),
+  c('unprobed-rule/plan-edits-helper', 'block', 'The Plan changes a helper a rule in the same file calls, and the spec has no Boundary probes section',
+    f(code, test, { ...evidence(null), spec: spec(null, PLAN_EDITS), blobs: { 'factory/lib/core.mjs': CORE_BLOB } })),
+  c('unprobed-rule/clean-helper-elsewhere', 'clean', 'The Plan changes a helper that only a non-rule uses in its file, and the rule that uses it lives in another file or a test',
+    f(code, test, { ...evidence(null), spec: CLEAN_SPEC, blobs: ELSEWHERE })),
 ];
