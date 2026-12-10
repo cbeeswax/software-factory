@@ -2359,6 +2359,52 @@ test('Tests that change: spec-done names all four failed checks in one sentence 
   } finally { r.cleanup(); }
 });
 
+// The two messages missingNullSafety gives a spec that says parseRow never throws and calls it nowhere in its criteria.
+const NULL_CALL_MISSING = 'Lesson L78: the spec says each of parseRow never throws. No code span or code block line of the acceptance criteria holds `parseRow(` with null after it. Add `parseRow(null)`, or null inside the argument it takes whole, to a criterion with the result it gives. See "Never throws" in .claude/agents/factory-spec.md.';
+const NULL_ARRAY_CALL_MISSING = 'No code span or code block line of the acceptance criteria holds `parseRow(` with [null] after it. Add `parseRow([null])`, or [null] inside the argument it takes whole, to a criterion with the result it gives. See "Never throws" in .claude/agents/factory-spec.md.';
+const NEVER_THROWS_PLAN = ['# Spec', '', '## Plan', '1. Add `parseRow(line)`; it never throws.'];
+
+test('Never throws: spec-done refuses a claim with no null and [null] calls, writes probes-1.md, and a spec with both moves on (#239 AC12)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Null-unsafe claim', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const before = readFileSync(join(dir, 'job.json'), 'utf8');
+    r.jobFile(id, 'spec.md', `${NEVER_THROWS_PLAN.join('\n')}${CRITERIA}`);
+    const refused = r.job('spec-done', id);
+    assert.deepEqual([refused.code, unrecorded(dir)], [1, unrecorded(before)], 'refused, no state change but the record');
+    assert.equal(r.state(id).stage, 'spec');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L78']]);
+    assert.ok(refused.out.includes(`spec.md does not pass the Never throws check (lesson L78). Fix these, listed in probes-1.md:\n- ${NULL_CALL_MISSING}\n- ${NULL_ARRAY_CALL_MISSING}`), refused.out);
+    assert.equal(readFileSync(join(dir, 'probes-1.md'), 'utf8'), [
+      '# Never throws, spec round 1: FAIL', '', 'Anchors that fired: parseRow.', '', '## Problems', '',
+      `- ${NULL_CALL_MISSING}`, `- ${NULL_ARRAY_CALL_MISSING}`, '', 'The format is under "Never throws" in `.claude/agents/factory-spec.md`.', '',
+    ].join('\n'));
+    const fixed = [...NEVER_THROWS_PLAN, '', '## Acceptance criteria', '- [ ] AC1: `parseRow(null)` and `parseRow([null])` give [].', '',
+      '## Self-check', '', '| Criterion | Traced through | Excludes |', '|---|---|---|', '| AC1 | `a.txt` | none |'];
+    r.jobFile(id, 'spec.md', fixed.join('\n'));
+    assert.equal(r.job('spec-done', id).code, 0);
+    assert.equal(r.state(id).stage, 'grill', 'moves on as today');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L78']], 'a passing spec-done records nothing');
+  } finally { r.cleanup(); }
+});
+
+test('Never throws: spec-done names the Self-check and Never throws checks in one sentence and one probes file (#239 AC13)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Two failed checks', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    r.jobFile(id, 'spec.md', `${NEVER_THROWS_PLAN.join('\n')}${BARE_CRITERIA}`);
+    const two = r.job('spec-done', id);
+    assert.equal(two.code, 1);
+    assert.ok(two.out.includes('spec.md does not pass the Self-check check (lesson L39) and the Never throws check (lesson L78). Fix these, listed in probes-1.md:'), two.out);
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L39, L78']]);
+    const blocks = readFileSync(join(dir, 'probes-1.md'), 'utf8').split(/\n(?=# )/);
+    assert.deepEqual(blocks.map((b) => b.split('\n')[0]), ['# Self-check, spec round 1: FAIL', '# Never throws, spec round 1: FAIL']);
+    assert.equal(blocks[1].split('\n').filter(Boolean)[1], 'Anchors that fired: parseRow.');
+  } finally { r.cleanup(); }
+});
+
 test('spec-done still refuses when its sloppy-work record cannot be saved, and leaves job.json as it was', () => {
   const r = makeRepo();
   try {
