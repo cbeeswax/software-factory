@@ -70,6 +70,7 @@ import {
   decideApproval,
   decideApprover,
   decideBaseCheck,
+  decideFastLane,
   decideGateBase,
   decideGateFailure,
   decideHeadPin,
@@ -5459,6 +5460,8 @@ const REQUIRED_ANCHORS = [
   'sectionTable',
   'missingTestImpact',
   'missingNullSafety',
+  'decideFastLane',
+  'fastLane',
 ];
 const REQUIRED_TRACE_ANCHORS = [
   'tryMerge',
@@ -6439,9 +6442,11 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
 
 test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', () => {
   const READERS = ['specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription', 'missingIoTrace', 'missingSelfCheck', 'sectionTable', 'missingTestImpact', 'missingNullSafety'];
+  // Rule anchors added after the readers (#276) follow them.
+  const LATER = ['decideFastLane', 'fastLane'];
   const anchors = DEFAULT_CONFIG.probes.anchors;
-  const OLD = anchors.filter((a) => !READERS.includes(a));
-  assert.deepEqual(anchors, [...OLD, ...READERS]);
+  const OLD = anchors.filter((a) => !READERS.includes(a) && !LATER.includes(a));
+  assert.deepEqual(anchors, [...OLD, ...READERS, ...LATER]);
   assert.equal(new Set(anchors).size, anchors.length);
   assert.equal(anchors.filter((a) => a === 'parseBoundaryProbes').length, 1);
   const plan = (line) => `# Spec\n\n## Plan\n\n${line}\n`;
@@ -7523,7 +7528,7 @@ test('decideReroute: a manifest intake did not flag adds deps and the security r
     surfaces: ['logic', 'deps'],
     reviewers: [...job.reviewers, { name: 'security', model: route(job).at(0).model }],
     stages: ['intake', 'design', 'spec', 'spec check', 'build', 'gate', 'review (code, qa, security)', 'approve'],
-    added: { surfaces: [{ name: 'deps', paths: ['package.json'] }], reviewers: [security(['deps'])] },
+    added: { surfaces: [{ name: 'deps', paths: ['package.json'] }], reviewers: [security(['deps'])], leftLane: false },
   });
   assert.deepEqual(job, before, 'the input job is not mutated');
 });
@@ -7531,7 +7536,7 @@ test('decideReroute: a manifest intake did not flag adds deps and the security r
 test('decideReroute: nothing is added when intake already flagged the surface or the job has the reviewer', () => {
   const three = [{ name: 'code', model: 'sonnet' }, { name: 'qa', model: 'sonnet' }, { name: 'security', model: 'sonnet' }];
   const flagged = reroute(['package.json'], { surfaces: ['logic', 'deps'], reviewers: three });
-  assert.deepEqual([flagged.added, flagged.stages, flagged.surfaces], [{ surfaces: [], reviewers: [] }, null, ['logic', 'deps']]);
+  assert.deepEqual([flagged.added, flagged.stages, flagged.surfaces], [{ surfaces: [], reviewers: [], leftLane: false }, null, ['logic', 'deps']]);
   const medium = reroute(['package.json'], { risk: 'medium', reviewers: three });
   assert.deepEqual([medium.added.surfaces.map((s) => s.name), medium.added.reviewers, medium.stages], [['deps'], [], null]);
   const docs = reroute(['README.md']);
@@ -7553,7 +7558,7 @@ test('decideReroute: a reviewer that only a config change since intake brings is
   assert.deepEqual([docs.added.surfaces.map((s) => s.name), docs.added.reviewers, docs.stages], [['docs'], [], null]);
   assert.deepEqual(addedNames(reroute(['package.json'], {}, drift)), ['security']);
   const none = reroute(['src/core.js'], {}, drift);
-  assert.deepEqual([none.added, none.stages], [{ surfaces: [], reviewers: [] }, null]);
+  assert.deepEqual([none.added, none.stages], [{ surfaces: [], reviewers: [], leftLane: false }, null]);
 });
 
 test('decideReroute: the stored review stage is rewritten only when a reviewer is added and the stage exists', () => {
@@ -7578,7 +7583,7 @@ test('decideReroute: never removes, never throws on bad job input', () => {
     assert.deepEqual(d.reviewers.slice(0, reviewers.length), reviewers, JSON.stringify(over));
     assert.deepEqual(addedNames(d), ['security', 'ux', 'ui'], JSON.stringify(over));
   }
-  assert.deepEqual(decideReroute({}).added, { surfaces: [], reviewers: [] });
+  assert.deepEqual(decideReroute({}).added, { surfaces: [], reviewers: [], leftLane: false });
   assert.deepEqual(decideReroute().reviewers, []);
 });
 
@@ -7614,6 +7619,254 @@ test('renderReroute: the exact lines of the gate file section', () => {
   ].join('\n'));
   assert.equal(renderReroute(reroute(['src/auth/s.js', 'package.json']).added).split('\n').at(-1), 'Reviewer added: security, because of auth, deps.');
   assert.equal(renderReroute(reroute(['README.md', 'x.rst']).added), 'Surface added: docs (README.md, x.rst).\nNo reviewer added: no reviewer is routed from docs.');
+});
+
+// ---------------------------------------------------------------- the fast lane (#276)
+
+const LANE = { type: 'chore', risk: 'low', pain: 'low', surfaces: ['docs'] };
+const LANE_JOB = {
+  type: 'chore', risk: 'low', pain: 'low', surfaces: ['docs'],
+  reviewers: [{ name: 'code', model: 'sonnet' }],
+  plan: { stages: ['intake', 'spec', 'build', 'gate', 'review (code)', 'approve'] },
+};
+const IN_LANE = { lane: true, rule: 'fast-lane' };
+const out = (rule) => ({ lane: false, rule });
+const broken = (...paths) => ({ lane: false, rule: 'path', paths });
+const withLane = (fastLane) => ({ ...DEFAULT_CONFIG, fastLane });
+
+test('decideFastLane: the rules apply in order and the first failing one names the result (AC1)', () => {
+  assert.deepEqual(decideFastLane(LANE), IN_LANE);
+  for (const input of [{ ...LANE, type: 'docs' }, { ...LANE, surfaces: [] }, { ...LANE, surfaces: ['docs', 'docs'] }, { type: 'chore', risk: 'low' }]) {
+    assert.deepEqual(decideFastLane(input), IN_LANE, JSON.stringify(input));
+  }
+  const cases = [
+    [{ ...LANE, type: 'feature' }, 'type'], [{ ...LANE, type: 'DOCS' }, 'type'],
+    [{ ...LANE, risk: 'medium' }, 'risk'], [{ ...LANE, risk: 'LOW' }, 'risk'],
+    [{ ...LANE, pain: 'high' }, 'pain'], [{ ...LANE, pain: null }, 'pain'],
+    [{ ...LANE, surfaces: ['docs', 'deps'] }, 'surface'], [{ ...LANE, surfaces: ['DOCS'] }, 'surface'],
+    [{ type: 'chore', pain: 'low', surfaces: ['docs'] }, 'risk'],
+    [{ type: 'feature', risk: 'high', pain: 'high', surfaces: ['ui'] }, 'type'],
+    [{ risk: 'low' }, 'type'],
+  ];
+  for (const [input, rule] of cases) assert.deepEqual(decideFastLane(input), out(rule), JSON.stringify(input));
+});
+
+test('decideFastLane: never throws, and reads anything it cannot read as out of the lane (AC2)', () => {
+  const bad = [null, [null], 'chore', undefined, { ...LANE, surfaces: 'docs' }, { ...LANE, surfaces: [null] }, { ...LANE, surfaces: null },
+    { ...LANE, files: null }, { ...LANE, files: 'README.md' }];
+  for (const input of bad) assert.deepEqual(decideFastLane(input), out('invalid'), JSON.stringify(input));
+  const throwingSurfaces = { ...DEFAULT_CONFIG, get surfacePaths() { throw new Error('boom'); } };
+  assert.deepEqual(decideFastLane({ ...LANE, files: ['README.md'] }, throwingSurfaces), out('invalid'));
+  assert.deepEqual(decideFastLane(LANE, null), out('off'));
+  assert.deepEqual(decideFastLane(LANE, [null]), out('off'));
+  const throwingLane = { ...DEFAULT_CONFIG, get fastLane() { throw new Error('boom'); } };
+  assert.deepEqual(decideFastLane(LANE, throwingLane), out('invalid'));
+});
+
+test('decideFastLane: reads its config, and turns the lane off when it cannot (AC3)', () => {
+  assert.deepEqual(DEFAULT_CONFIG.fastLane, {
+    types: ['docs', 'chore'],
+    paths: ['**/*.md', '**/*.mdx', '**/*.rst', '**/*.adoc'],
+    exclude: ['.github/**', '**/.*/**', '**/agents/**', '**/commands/**', '**/skills/**', '**/prompts/**', '**/AGENTS.md', '**/AGENTS.override.md',
+      '**/CLAUDE.md', '**/GEMINI.md', '**/SKILL.md', '**/*.agent.md', '**/*prompt.md', '**/*.instructions.md'],
+  });
+  const lane = DEFAULT_CONFIG.fastLane;
+  const offs = [
+    withLane(undefined), withLane(false), withLane([]),
+    withLane({ ...lane, types: [] }), withLane({ ...lane, types: 'chore' }), withLane({ ...lane, paths: '**/*.md' }), withLane({ ...lane, exclude: null }),
+    { ...DEFAULT_CONFIG, approval: { ...DEFAULT_CONFIG.approval, escalatePaths: 'factory/**' } },
+  ];
+  for (const c of offs) assert.deepEqual(decideFastLane(LANE, c), out('off'), JSON.stringify(c.fastLane));
+  assert.deepEqual(decideFastLane(LANE, mergeConfig(DEFAULT_CONFIG, { fastLane: undefined })), IN_LANE);
+  const noPaths = withLane({ ...lane, paths: [] });
+  assert.deepEqual(decideFastLane(LANE, noPaths), IN_LANE);
+  assert.deepEqual(decideFastLane({ ...LANE, files: ['README.md'] }, noPaths), broken('README.md'));
+  const docsOnly = mergeConfig(DEFAULT_CONFIG, { fastLane: { types: ['docs'] } });
+  assert.deepEqual([decideFastLane(LANE, docsOnly), decideFastLane({ ...LANE, type: 'docs' }, docsOnly)], [out('type'), IN_LANE]);
+  assert.deepEqual([docsOnly.fastLane.paths, docsOnly.fastLane.exclude], [lane.paths, lane.exclude]);
+  assert.deepEqual(decideFastLane(LANE, withLane({ ...lane, types: [42, 'chore'] })), IN_LANE);
+  assert.deepEqual(decideFastLane({ ...LANE, files: ['README.md'] }, withLane({ ...lane, paths: [null, '**/*.md'] })), IN_LANE);
+});
+
+test('decideFastLane: the path rule, row by row (AC4)', () => {
+  const at = (files, c) => decideFastLane({ ...LANE, files }, c);
+  assert.deepEqual(at(['src/b.js', 'README.md', 'src/a.js', 'src/b.js', 42, '']), broken('src/b.js', 'src/a.js'));
+  assert.deepEqual(at([]), IN_LANE);
+  assert.deepEqual(at(['README.md', 'README.md']), IN_LANE);
+  for (const p of ['README.md', 'README.MD', 'docs/guide.md', 'a.mdx']) assert.deepEqual(at([p]), IN_LANE, p);
+  const bs = String.fromCharCode(92);
+  const notTrivial = [
+    'notes.txt', 'docs/build.js', 'README.md ',
+    'CLAUDE.md', 'CLAUDE.MD', 'x/prompts/a.md', 'x.agent.md', 'skill.md', '.github/x.md', '.CLAUDE/agents/x.md', 'skills/foo/references/x.md',
+    'agents/reviewer.md', 'commands/ship.md', 'AGENTS.override.md', '.windsurf/rules/a.md', '.clinerules/a.md', 'system-prompt.md',
+    'packages/web/.cursor/rules/a.md', 'apps/api/.claude/rules/x.md', '.junie/guidelines.md', '.changeset/x.md', 'docs/.vitepress/x.md',
+    'docs/writing-a-prompt.md', ['.claude', 'agents', 'x.md'].join(bs),
+    'factory/DESIGN.md', 'FACTORY/notes.md', 'src/auth/README.md',
+    'DESIGN.md', 'Docs/ADR/1.md',
+    'templates/a.md', 'components/README.md',
+  ];
+  for (const p of notTrivial) assert.deepEqual(at([p]), broken(p), p);
+  assert.deepEqual(at(['README.md', 'CLAUDE.md', 'README.md']), broken('CLAUDE.md'));
+  assert.deepEqual(at(['src/x.js', 'docs/x.md']), broken('src/x.js'));
+  assert.deepEqual(at(['CLAUDE.md'], { ...DEFAULT_CONFIG, charter: [] }), broken('CLAUDE.md'));
+  const noExclude = mergeConfig(DEFAULT_CONFIG, { fastLane: { exclude: [] } });
+  assert.deepEqual(at(['CLAUDE.md'], noExclude), IN_LANE);
+  assert.deepEqual(at(['.claude/agents/x.md'], noExclude), broken('.claude/agents/x.md'));
+  assert.deepEqual(at(['factory/x.md'], noExclude), broken('factory/x.md'));
+  assert.deepEqual(decideFastLane({ ...LANE, risk: 'medium', files: ['src/a.js'] }), out('risk'));
+});
+
+test('decideFastLane: grows linearly with a deep path (AC5)', () => {
+  const shapes = [['a/', 'x.js'], ['a/', 'x.md'], ['a/', 'prompts/x'], ['.a/', 'x.md']];
+  for (const [segment, tail] of shapes) {
+    assertLinear(`decideFastLane on ${segment}...${tail}`, (n) => { const files = [segment.repeat(n) + tail]; return () => decideFastLane({ ...LANE, files }); });
+  }
+});
+
+test('decideFastLane: boundary probes', () => {
+  const pass = [
+    [{ ...LANE, surfaces: ['docs', 'docs'] }], [LANE], [{ ...LANE, type: 'docs' }], [{ type: 'chore', risk: 'low', surfaces: ['docs'] }], [{ ...LANE, surfaces: [] }],
+    [{ ...LANE, files: [] }], [{ ...LANE, files: ['README.md', 'README.md'] }], [{ ...LANE, files: ['README.md'] }], [{ ...LANE, files: ['README.MD'] }],
+    [{ ...LANE, files: ['docs/guide.md'] }], [{ ...LANE, files: [null, ''] }], [{ ...LANE, files: ['CHANGELOG.md', 'docs/session-notes.md'] }],
+    [{ ...LANE, files: ['README.md'] }, withLane({ ...DEFAULT_CONFIG.fastLane, exclude: [42] })],
+  ];
+  for (const [input, c] of pass) assert.deepEqual(decideFastLane(input, c), IN_LANE, JSON.stringify(input));
+  const hold = [
+    [null, out('invalid')], [{ ...LANE, surfaces: ['docs', 'logic'] }, out('surface')], [{ ...LANE, type: 'feature' }, out('type')],
+    [{ ...LANE, type: 'DOCS' }, out('type')], [{ ...LANE, risk: 'medium' }, out('risk')], [{ ...LANE, risk: 'LOW' }, out('risk')],
+    [{ ...LANE, pain: 'high' }, out('pain')], [{ ...LANE, surfaces: ['deps'] }, out('surface')], [{ ...LANE, surfaces: 'docs' }, out('invalid')],
+    [{ ...LANE, surfaces: ['DOCS'] }, out('surface')], [{ type: 'chore', pain: 'low', surfaces: ['docs'] }, out('risk')],
+    [{ ...LANE, surfaces: ['docs', null] }, out('invalid')],
+    [{ ...LANE, files: ['README.md', 'src/index.js'] }, broken('src/index.js')],
+    [{ ...LANE, files: ['README.md', 'CLAUDE.md', 'README.md'] }, broken('CLAUDE.md')],
+  ];
+  for (const [input, expected] of hold) assert.deepEqual(decideFastLane(input), expected, JSON.stringify(input));
+  const onePath = ['docs/build.js', 'CLAUDE.md', '.claude/agents/x.md', 'factory/DESIGN.md', 'DESIGN.md', 'templates/a.md', 'factory/factory.config.json',
+    'skills/foo/references/x.md', 'agents/reviewer.md', 'AGENTS.override.md', 'system-prompt.md', '.CLAUDE/agents/x.md', 'FACTORY/notes.md', 'README.md ',
+    'packages/web/.cursor/rules/a.md', 'apps/api/.claude/rules/x.md', '.junie/guidelines.md', 'docs/writing-a-prompt.md', 'docs/AUTH.md', '.github'];
+  for (const p of onePath) assert.deepEqual(decideFastLane({ ...LANE, files: [p] }), broken(p), p);
+  assert.deepEqual(decideFastLane({ ...LANE, files: ['README.md'] }, withLane({ ...DEFAULT_CONFIG.fastLane, paths: [] })), broken('README.md'));
+  assert.deepEqual(decideFastLane({ ...LANE, files: ['CLAUDE.md'] }, { ...DEFAULT_CONFIG, charter: [] }), broken('CLAUDE.md'));
+});
+
+test('decideFastLane: probes beyond the spec', () => {
+  // A path that only looks like prose, names inherited from Object, a path that climbs out of docs, a ./ prefix, a repeated type.
+  assert.deepEqual(decideFastLane({ ...LANE, files: ['README.md/evil.js'] }), broken('README.md/evil.js'));
+  assert.deepEqual(decideFastLane({ ...LANE, type: 'constructor' }), out('type'));
+  assert.deepEqual(decideFastLane({ ...LANE, surfaces: ['toString'] }), out('surface'));
+  assert.deepEqual(decideFastLane({ ...LANE, files: ['docs/../src/a.js'] }), broken('docs/../src/a.js'));
+  assert.deepEqual(decideFastLane({ ...LANE, files: ['./README.md'] }), broken('./README.md'));
+  assert.deepEqual(decideFastLane(LANE, withLane({ ...DEFAULT_CONFIG.fastLane, types: ['chore', 'chore'] })), IN_LANE);
+});
+
+test('route: a fast-lane job gets only code, on the low-risk model (AC6)', () => {
+  const code = [{ name: 'code', model: 'sonnet' }];
+  assert.deepEqual(route(LANE, cfg), code);
+  assert.deepEqual(route({ ...LANE, type: 'docs' }, cfg), code);
+  assert.deepEqual(route(LANE, mergeConfig(cfg, { models: { reviewer: { low: 'haiku' } } })), [{ name: 'code', model: 'haiku' }]);
+  assert.deepEqual(route(LANE, mergeConfig(cfg, { fastLane: { types: [] } })).map((r) => r.name), ['code', 'qa']);
+  assert.deepEqual(route({ ...LANE, risk: 'medium' }, cfg).map((r) => r.name), ['code', 'qa', 'security']);
+});
+
+test('planJob: a fast-lane job has no design stage, no spec check and one reviewer (AC7)', () => {
+  const p = planJob(LANE, cfg);
+  assert.deepEqual([p.lane, p.design, p.specCheck, p.reviewers.map((r) => r.name)], [true, false, false, ['code']]);
+  assert.deepEqual(p.stages, ['intake', 'spec', 'build', 'gate', 'review (code)', 'approve']);
+  assert.deepEqual(planJob(LANE, mergeConfig(cfg, { planReview: 'always' })).stages, ['intake', 'spec', 'human plan review', 'build', 'gate', 'review (code)', 'approve']);
+  const forced = planJob(LANE, mergeConfig(cfg, { playbooks: { chore: { design: true, specCheck: true } } }));
+  assert.deepEqual([forced.design, forced.specCheck], [false, false]);
+  const medium = planJob({ ...LANE, risk: 'medium' }, cfg);
+  assert.deepEqual([medium.lane, medium.reviewers.map((r) => r.name)], [false, ['code', 'qa', 'security']]);
+  const accepted = acceptedPlan(LANE, cfg);
+  assert.equal(accepted.stage, 'spec');
+  assert.deepEqual(accepted.fields.reviewers, [{ name: 'code', model: 'sonnet' }]);
+  assert.deepEqual(Object.keys(accepted.fields.plan), ['design', 'specCheck', 'autoMerge', 'approach', 'skills', 'stages']);
+  const ticket = decideTicketIntake({ classification: LANE }, cfg);
+  assert.deepEqual([ticket.skip, ticket.stage, ticket.fields.plan.stages], [true, 'spec', ['spec', 'build', 'gate', 'review (code)', 'approve']]);
+});
+
+const laneReroute = (files, over = {}, c = cfg) => decideReroute({ job: { ...LANE_JOB, ...over }, files }, c);
+const withQa = { reviewers: [{ name: 'code', model: 'sonnet' }, { name: 'qa', model: 'sonnet' }] };
+
+test('decideReroute: a manifest takes a lane chore out of the lane and brings back qa (AC8)', () => {
+  const job = structuredClone(LANE_JOB);
+  const d = decideReroute({ job, files: ['package.json'] }, cfg);
+  assert.deepEqual(d, {
+    surfaces: ['docs', 'deps', 'logic'],
+    reviewers: [{ name: 'code', model: 'sonnet' }, { name: 'qa', model: 'sonnet' }, { name: 'security', model: 'sonnet' }],
+    stages: ['intake', 'spec', 'build', 'gate', 'review (code, qa, security)', 'approve'],
+    added: {
+      surfaces: [{ name: 'deps', paths: ['package.json'] }, { name: 'logic', paths: ['package.json'] }],
+      reviewers: [{ name: 'qa', model: 'sonnet', because: ['deps', 'logic'] }, security(['deps'])],
+      leftLane: true,
+    },
+  });
+  assert.deepEqual(job, LANE_JOB, 'the input job is not mutated');
+  assert.deepEqual(addedNames(d), ['qa', 'security']);
+});
+
+test('decideReroute: a CI workflow takes a lane chore out of the lane (AC9)', () => {
+  const d = laneReroute(['.github/workflows/ci.yml']);
+  assert.deepEqual(d.surfaces, ['docs', 'infra', 'logic']);
+  assert.deepEqual(d.added.surfaces, [{ name: 'infra', paths: ['.github/workflows/ci.yml'] }, { name: 'logic', paths: ['.github/workflows/ci.yml'] }]);
+  assert.deepEqual(d.added.reviewers, [{ name: 'qa', model: 'sonnet', because: ['infra', 'logic'] }, security(['infra'])]);
+  assert.equal(d.added.leftLane, true);
+});
+
+test('decideReroute: behaviour-bearing and non-docs paths take a lane chore out of the lane (AC10)', () => {
+  for (const path of ['.claude/agents/x.md', 'CLAUDE.md', 'factory/factory.config.json', 'docs/build.js', 'src/index.js']) {
+    assert.deepEqual(laneReroute([path]).added, { surfaces: [{ name: 'logic', paths: [path] }], reviewers: [{ name: 'qa', model: 'sonnet', because: ['logic'] }], leftLane: true }, path);
+  }
+});
+
+test('decideReroute: a lane job whose diff is trivial stays in the lane (AC11)', () => {
+  const stay = { surfaces: [], reviewers: [], leftLane: false };
+  const d = laneReroute(['README.md', 'docs/guide.md']);
+  assert.deepEqual(d, { surfaces: ['docs'], reviewers: [{ name: 'code', model: 'sonnet' }], stages: null, added: stay });
+  assert.deepEqual(laneReroute([]).added, stay);
+  assert.deepEqual(laneReroute(['README.md'], { surfaces: [] }).added, { surfaces: [{ name: 'docs', paths: ['README.md'] }], reviewers: [], leftLane: false });
+  for (const files of [undefined, null]) assert.deepEqual(laneReroute(files).added, stay, String(files));
+});
+
+test('decideReroute: a docs lane job leaves the lane without gaining a reviewer (AC12)', () => {
+  const d = laneReroute(['CLAUDE.md'], { type: 'docs' });
+  assert.deepEqual([d.surfaces, d.reviewers, d.stages], [['docs', 'logic'], [{ name: 'code', model: 'sonnet' }], null]);
+  assert.deepEqual(d.added, { surfaces: [{ name: 'logic', paths: ['CLAUDE.md'] }], reviewers: [], leftLane: true });
+});
+
+test('decideReroute: jobs outside the lane route as today, and the net stays add-only (AC13)', () => {
+  const feature = reroute(['docs/build.js']);
+  assert.deepEqual(feature.added, { surfaces: [{ name: 'docs', paths: ['docs/build.js'] }], reviewers: [], leftLane: false });
+  const left = { surfaces: [{ name: 'logic', paths: ['CLAUDE.md'] }], reviewers: [], leftLane: true };
+  const planned = laneReroute(['CLAUDE.md'], withQa);
+  assert.deepEqual([planned.added, planned.reviewers], [left, withQa.reviewers]);
+  const off = mergeConfig(cfg, { fastLane: { types: [] } });
+  assert.deepEqual(laneReroute(['CLAUDE.md'], withQa, off).added, { surfaces: [], reviewers: [], leftLane: false });
+  const noExclude = mergeConfig(cfg, { fastLane: { exclude: [] } });
+  assert.deepEqual(laneReroute(['CLAUDE.md'], {}, noExclude).added, { surfaces: [], reviewers: [], leftLane: false });
+  assert.deepEqual(laneReroute(['CLAUDE.md']).added, { surfaces: [{ name: 'logic', paths: ['CLAUDE.md'] }], reviewers: [{ name: 'qa', model: 'sonnet', because: ['logic'] }], leftLane: true });
+});
+
+test('renderReroute: says when the job left the fast lane (AC14)', () => {
+  assert.equal(renderReroute(laneReroute(['package.json']).added), [
+    'Surface added: deps (package.json).',
+    'Surface added: logic (package.json).',
+    'The job leaves the fast lane: package.json are not trivial docs.',
+    'Reviewer added: qa, because of deps, logic.',
+    'Reviewer added: security, because of deps.',
+  ].join('\n'));
+  assert.equal(renderReroute(laneReroute(['CLAUDE.md'], { type: 'docs' }).added), [
+    'Surface added: logic (CLAUDE.md).',
+    'The job leaves the fast lane: CLAUDE.md are not trivial docs.',
+    'No reviewer added: no reviewer is routed from logic.',
+  ].join('\n'));
+  assert.equal(renderReroute(laneReroute(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((x) => `${x}.js`)).added), [
+    'Surface added: logic (a.js, b.js, c.js, d.js, e.js, and 2 more).',
+    'The job leaves the fast lane: a.js, b.js, c.js, d.js, e.js, and 2 more are not trivial docs.',
+    'Reviewer added: qa, because of logic.',
+  ].join('\n'));
+  assert.equal(renderReroute({ surfaces: [{ name: 'logic', paths: ['x.js'] }], reviewers: [], leftLane: false }), 'Surface added: logic (x.js).\nNo reviewer added: no reviewer is routed from logic.');
+  assert.equal(renderReroute({ surfaces: [{ name: 'deps', paths: ['p'] }], reviewers: [], leftLane: true }), 'Surface added: deps (p).\nNo reviewer added: no reviewer is routed from deps.');
 });
 
 test('panel: a reopened round whose reviewer was added at the gate gets the full panel', () => {
