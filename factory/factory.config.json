@@ -124,6 +124,9 @@
       }
     ]
   },
+  "probes": {
+    "throwClaims": ["never throw", "does not throw", "doesn't throw", "must not throw", "cannot throw", "nothing throws", "without throwing"]
+  },
   "pricing": {},
   "dashboard": {
     "port": 4317

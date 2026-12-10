@@ -311,7 +311,9 @@ export const DEFAULT_CONFIG = {
     ],
     // Phrases that say a function never throws (lesson L78). A spec line outside the exempt sections that holds one
     // ties the functions it names in code spans; each owes null and [null] calls in the criteria and no destructured signature.
-    throwClaims: ['never throw', 'does not throw', "doesn't throw", 'must not throw', 'cannot throw', 'nothing throws', 'without throwing'],
+    // Off by default: null and [null] are JavaScript inputs, so a JavaScript or TypeScript project opts in by listing
+    // phrases, as this repository's factory/factory.config.json does.
+    throwClaims: [],
   },
   collect: { label: 'factory:triage', autoQueue: false, maxPerRun: 5, sources: [] },
   skills: {
@@ -5447,7 +5449,7 @@ function nullCalls(code, nulls, arrays) {
   }
 }
 
-/** What stops this spec at spec-done for lesson L78: nothing when no claim phrase (cfg.probes.throwClaims) is tied to a function. Pure; never throws; takes its arguments whole. */
+/** What stops this spec at spec-done for lesson L78: nothing when no claim phrase (cfg.probes.throwClaims, empty by default) is tied to a function. Pure; never throws; takes its arguments whole. */
 export function missingNullSafety(spec, cfg = DEFAULT_CONFIG) {
   const phrases = throwClaimList(cfg);
   if (typeof spec !== 'string' || !phrases.length) return { anchors: [], problems: [] };

@@ -5596,6 +5596,10 @@ const NS_NBSP = String.fromCharCode(0xa0);
 const NS_HOLD = ['null-call-missing', 'null-array-call-missing'];
 const NS_SIG = ['destructured-signature'];
 const NS_SEE = 'See "Never throws" in .claude/agents/factory-spec.md.';
+// The check is off by default (lesson L78 is JavaScript's); these tests opt in with the phrases this repository lists.
+const NS_PHRASES = ['never throw', 'does not throw', "doesn't throw", 'must not throw', 'cannot throw', 'nothing throws', 'without throwing'];
+const NS_CFG = mergeConfig(DEFAULT_CONFIG, { probes: { throwClaims: NS_PHRASES } });
+const nullSafety = (spec, cfg = NS_CFG) => missingNullSafety(spec, cfg);
 const NS_FENCE_CLAIM = [`${TICKS}js`, '/** Never throws. */', 'export function parseRow({ line }) {}', TICKS];
 const NS_FENCE_SPACE = [`${TICKS}js`, '// never throws', 'export function parseRow ({ line }) {}', TICKS];
 const NS_FENCE_TWO = [`${TICKS}js`, '// never throws', 'function alpha(x) {}', 'function beta(y) {}', TICKS];
@@ -5711,26 +5715,32 @@ const NULL_SAFETY_PROBES = [
 
 test('Never throws: every row of the Boundary probes table', () => {
   for (const [label, input, expected, anchors = ['parseRow']] of NULL_SAFETY_PROBES) {
-    const r = missingNullSafety(input);
+    const r = nullSafety(input);
     assert.deepEqual([rules(r), r.anchors], [expected, anchors], label);
   }
 });
 
 test('Never throws: the result, inputs and configs that tie nothing, and the phrase list as read (AC1)', () => {
-  assert.deepEqual(missingNullSafety(NS_N), { anchors: ['parseRow'], problems: [] });
-  for (const input of [null, undefined, 42, {}, [null], '']) assert.deepEqual(missingNullSafety(input), { anchors: [], problems: [] }, String(input));
+  assert.deepEqual(nullSafety(NS_N), { anchors: ['parseRow'], problems: [] });
+  for (const input of [null, undefined, 42, {}, [null], '']) {
+    assert.deepEqual(nullSafety(input), { anchors: [], problems: [] }, String(input));
+    assert.deepEqual(missingNullSafety(input), { anchors: [], problems: [] }, `${String(input)}, default config`);
+  }
   const configs = [null, [null], 42, {}, { probes: {} }, { probes: { throwClaims: [] } }, { probes: { throwClaims: 'never throw' } }];
-  for (const cfg of configs) assert.deepEqual(missingNullSafety(NS_N, cfg), { anchors: [], problems: [] }, JSON.stringify(cfg));
+  for (const cfg of configs) assert.deepEqual(nullSafety(NS_N, cfg), { anchors: [], problems: [] }, JSON.stringify(cfg));
   const raises = nWith((l) => { l[NL4] = '- [ ] AC1: `parseRow(line)` never raises.'; });
-  assert.deepEqual(missingNullSafety(raises), { anchors: [], problems: [] });
-  assert.deepEqual(missingNullSafety(raises, { probes: { throwClaims: ['  NEVER   raise ', 7, null, '', '   '] } }), { anchors: ['parseRow'], problems: [] });
+  assert.deepEqual(nullSafety(raises), { anchors: [], problems: [] });
+  assert.deepEqual(nullSafety(raises, { probes: { throwClaims: ['  NEVER   raise ', 7, null, '', '   '] } }), { anchors: ['parseRow'], problems: [] });
 });
 
-test('Never throws: probes.throwClaims is its own key, merged as arrays are (AC2)', () => {
-  const PHRASES = ['never throw', 'does not throw', "doesn't throw", 'must not throw', 'cannot throw', 'nothing throws', 'without throwing'];
-  assert.deepEqual(DEFAULT_CONFIG.probes.throwClaims, PHRASES);
-  assert.deepEqual(mergeConfig(DEFAULT_CONFIG, { probes: { anchors: [] } }).probes.throwClaims, PHRASES);
-  assert.deepEqual(mergeConfig(DEFAULT_CONFIG, { probes: { testAnchors: [] } }).probes.throwClaims, PHRASES);
+test('Never throws: probes.throwClaims is off by default, its own key, merged as arrays are (AC2, human feedback 2)', () => {
+  assert.deepEqual(DEFAULT_CONFIG.probes.throwClaims, []);
+  assert.deepEqual(missingNullSafety(NS_N), { anchors: [], problems: [] }, 'an installed project that does not opt in');
+  assert.deepEqual(mergeConfig(DEFAULT_CONFIG, { probes: { anchors: [] } }).probes.throwClaims, []);
+  assert.deepEqual(mergeConfig(DEFAULT_CONFIG, { probes: { testAnchors: [] } }).probes.throwClaims, []);
+  const repo = mergeConfig(DEFAULT_CONFIG, JSON.parse(readFileSync(new URL('../factory/factory.config.json', import.meta.url), 'utf8')));
+  assert.deepEqual(repo.probes.throwClaims, NS_PHRASES, 'this repository opts in');
+  assert.deepEqual(missingNullSafety(NS_N, repo), { anchors: ['parseRow'], problems: [] });
   const own = mergeConfig(DEFAULT_CONFIG, { probes: { throwClaims: ['x'] } }).probes;
   assert.deepEqual([own.anchors, own.traceAnchors, own.testAnchors, own.throwClaims],
     [DEFAULT_CONFIG.probes.anchors, DEFAULT_CONFIG.probes.traceAnchors, DEFAULT_CONFIG.probes.testAnchors, ['x']]);
@@ -5739,31 +5749,31 @@ test('Never throws: probes.throwClaims is its own key, merged as arrays are (AC2
 test('Never throws: a claim is a phrase in a stretch of text between code spans (AC3)', () => {
   const cr = nClaim(`- [ ] AC1: \`parseRow(line)\` never${NS_CR}throws.`);
   assert.ok(cr.includes(NS_CR) && !cr.includes(NS_CR + NS_LF), 'the carriage return is lone');
-  assert.deepEqual(rules(missingNullSafety(cr)), NS_HOLD);
+  assert.deepEqual(rules(nullSafety(cr)), NS_HOLD);
   const crlf = nWith((l) => { l[NL5] = null; }, NS_CR + NS_LF);
   assert.ok(crlf.split(NS_LF).slice(0, -1).every((line) => line.endsWith(NS_CR)), 'every line ends in a carriage return and a line feed');
-  assert.deepEqual(missingNullSafety(nClaim(`- [ ] AC1: \`parse${NS_ZW}Row(line)\` never throws.`)).anchors, ['parseRow']);
+  assert.deepEqual(nullSafety(nClaim(`- [ ] AC1: \`parse${NS_ZW}Row(line)\` never throws.`)).anchors, ['parseRow']);
 });
 
 test('Never throws: sections, fences and HTML comments (AC4)', () => {
   const exempt = ['## I/O trace', '## Assumptions', '## Self-check'].map((h) => nAppended(h, '1. `parseRow(line)` never throws.'));
   exempt.push(nAppended('## Boundary probes', 'Rows that call `parseRow(line)` must not throw.'));
-  for (const spec of exempt) assert.deepEqual(missingNullSafety(spec), { anchors: [], problems: [] }, spec);
-  assert.deepEqual(rules(missingNullSafety(nWith((l) => { l[NL8] = [l[NL8], TICKS]; }))), NS_SIG, 'an unclosed fence: no section is exempt');
-  assert.deepEqual(rules(missingNullSafety(nWith((l) => { l.push('', TICKS); }))), NS_SIG, 'an unclosed fence after Out of scope');
+  for (const spec of exempt) assert.deepEqual(nullSafety(spec), { anchors: [], problems: [] }, spec);
+  assert.deepEqual(rules(nullSafety(nWith((l) => { l[NL8] = [l[NL8], TICKS]; }))), NS_SIG, 'an unclosed fence: no section is exempt');
+  assert.deepEqual(rules(nullSafety(nWith((l) => { l.push('', TICKS); }))), NS_SIG, 'an unclosed fence after Out of scope');
 });
 
 test('Never throws: what a claim ties, in first-seen order (AC5)', () => {
-  const r = missingNullSafety(nWith((l) => { l[NL8] = [l[NL8], ...NS_FENCE_SPACE]; }));
+  const r = nullSafety(nWith((l) => { l[NL8] = [l[NL8], ...NS_FENCE_SPACE]; }));
   assert.deepEqual([r.anchors, rules(r), nsSig(r)], [['parseRow'], NS_SIG, 'function parseRow ({ line })']);
-  assert.deepEqual(nsNamed(missingNullSafety(nWith((l) => { l[NL4] = '- [ ] AC1: `zeta(x)` and `parseRow(line)` never throw.'; }))), ['zeta', 'zeta']);
-  assert.deepEqual(nsNamed(missingNullSafety(nWith((l) => { nsDone(l); l[NL8] = [l[NL8], ...NS_FENCE_TWO]; }))), ['alpha', 'alpha', 'beta', 'beta']);
+  assert.deepEqual(nsNamed(nullSafety(nWith((l) => { l[NL4] = '- [ ] AC1: `zeta(x)` and `parseRow(line)` never throw.'; }))), ['zeta', 'zeta']);
+  assert.deepEqual(nsNamed(nullSafety(nWith((l) => { nsDone(l); l[NL8] = [l[NL8], ...NS_FENCE_TWO]; }))), ['alpha', 'alpha', 'beta', 'beta']);
   const blockFirst = nWith((l) => { nsDone(l); l[NL8] = [...NS_FENCE_TWO, '1. `gamma(x)` never throws.']; });
-  assert.deepEqual(missingNullSafety(blockFirst).anchors, ['alpha', 'beta', 'gamma'], "a block's names count at the block");
+  assert.deepEqual(nullSafety(blockFirst).anchors, ['alpha', 'beta', 'gamma'], "a block's names count at the block");
 });
 
 test('Never throws: the signature each tied name is written with (AC6)', () => {
-  const sigOf = (x) => nsSig(missingNullSafety(nPlan(x)));
+  const sigOf = (x) => nsSig(nullSafety(nPlan(x)));
   assert.equal(sigOf('function parseRow({ line })'), 'function parseRow({ line })');
   assert.equal(sigOf('function parseRow ({ line })'), 'function parseRow ({ line })');
   assert.equal(sigOf(`function parseRow${NS_TAB}({ line })`), `function parseRow${NS_TAB}({ line })`);
@@ -5772,10 +5782,10 @@ test('Never throws: the signature each tied name is written with (AC6)', () => {
   assert.equal(sigOf(`function parseRow${NS_NBSP}({ line })`), `function parseRow${NS_NBSP}({ line })`);
   assert.equal(sigOf('parseRow(line, { sep } = {})'), 'parseRow(line, { sep } = {})');
   assert.equal(sigOf('parseRow(line, { sep ] } = {})'), 'parseRow(line, { sep ] } = {})', 'a closer that does not match is skipped');
-  assert.equal(nsSig(missingNullSafety(nWith((l) => { l[NL8] = [l[NL8], ...NS_FENCE_CLAIM]; }))), 'function parseRow({ line })');
-  assert.equal(nsSig(missingNullSafety(nWith((l) => { l[NL8] = '1. Add `parseRow([a] = [])` then `parseRow({ b } = {})`.'; }))), 'parseRow([a] = [])', 'the first signature in the spec');
+  assert.equal(nsSig(nullSafety(nWith((l) => { l[NL8] = [l[NL8], ...NS_FENCE_CLAIM]; }))), 'function parseRow({ line })');
+  assert.equal(nsSig(nullSafety(nWith((l) => { l[NL8] = '1. Add `parseRow([a] = [])` then `parseRow({ b } = {})`.'; }))), 'parseRow([a] = [])', 'the first signature in the spec');
   assert.equal(sigOf('function parseRow(x = parseRow({ a } = {}), { b })'), 'function parseRow(x = parseRow({ a } = {}), { b })', 'the outer list starts first');
-  assert.equal(missingNullSafety(nPlan('parseRow(line, { sep } = {})')).problems[0].message,
+  assert.equal(nullSafety(nPlan('parseRow(line, { sep } = {})')).problems[0].message,
     `Lesson L78: the spec says each of parseRow never throws. The signature \`parseRow(line, { sep } = {})\` destructures a parameter of parseRow: a default applies only to undefined, so \`parseRow(null)\` throws a TypeError. Take the argument whole and read its fields only when it is a plain object. ${NS_SEE}`);
 });
 
@@ -5788,25 +5798,25 @@ test('Never throws: null and [null] calls in the first criteria section (AC7)', 
     '- [ ] AC2: `rows.parseRow(null)` and `rows.parseRow([null])`.',
     '- [ ] AC2: `parseRow(x) ?? null` and `parseRow([null])`.',
   ];
-  for (const line of pass) assert.deepEqual(rules(missingNullSafety(nCalls(line))), [], line);
-  assert.deepEqual(rules(missingNullSafety(nCalls('- [ ] AC2: `parseRow(null)` and `parseRow([null, 1])`.'))), ['null-array-call-missing']);
-  assert.deepEqual(rules(missingNullSafety(nCalls('- [ ] AC2: `parseRows(null)` and `parseRows([null])`.'))), NS_HOLD);
-  assert.deepEqual(rules(missingNullSafety(nCalls('- [ ] AC2: `9parseRow(null)` and `xparseRow([null])`.'))), NS_HOLD, 'a name inside a longer one is no call');
+  for (const line of pass) assert.deepEqual(rules(nullSafety(nCalls(line))), [], line);
+  assert.deepEqual(rules(nullSafety(nCalls('- [ ] AC2: `parseRow(null)` and `parseRow([null, 1])`.'))), ['null-array-call-missing']);
+  assert.deepEqual(rules(nullSafety(nCalls('- [ ] AC2: `parseRows(null)` and `parseRows([null])`.'))), NS_HOLD);
+  assert.deepEqual(rules(nullSafety(nCalls('- [ ] AC2: `9parseRow(null)` and `xparseRow([null])`.'))), NS_HOLD, 'a name inside a longer one is no call');
 });
 
 test('Never throws: problem order, the L78 prefix and the messages (AC8)', () => {
-  const r = missingNullSafety(nWith((l) => { l[NL5] = null; }));
+  const r = nullSafety(nWith((l) => { l[NL5] = null; }));
   assert.deepEqual(r.problems, [
     { rule: 'null-call-missing', message: 'Lesson L78: the spec says each of parseRow never throws. No code span or code block line of the acceptance criteria holds `parseRow(` with null after it. Add `parseRow(null)`, or null inside the argument it takes whole, to a criterion with the result it gives. See "Never throws" in .claude/agents/factory-spec.md.' },
     { rule: 'null-array-call-missing', message: 'No code span or code block line of the acceptance criteria holds `parseRow(` with [null] after it. Add `parseRow([null])`, or [null] inside the argument it takes whole, to a criterion with the result it gives. See "Never throws" in .claude/agents/factory-spec.md.' },
   ]);
-  const sig = missingNullSafety(nWith((l) => { l[NL5] = null; l[NL8] = '1. Add `parseRow(line, { sep } = {})`.'; }));
+  const sig = nullSafety(nWith((l) => { l[NL5] = null; l[NL8] = '1. Add `parseRow(line, { sep } = {})`.'; }));
   assert.deepEqual(rules(sig), [...NS_SIG, ...NS_HOLD]);
   assert.ok(sig.problems[0].message.startsWith('Lesson L78: the spec says each of parseRow never throws. The signature'), sig.problems[0].message);
   assert.ok(!sig.problems[1].message.startsWith('Lesson L78'), 'only the first message is prefixed');
-  const two = missingNullSafety(nWith((l) => { l[NL4] = '- [ ] AC1: `zeta(x)` and `parseRow(line)` never throw.'; }));
+  const two = nullSafety(nWith((l) => { l[NL4] = '- [ ] AC1: `zeta(x)` and `parseRow(line)` never throw.'; }));
   assert.ok(two.problems[0].message.startsWith('Lesson L78: the spec says each of zeta, parseRow never throws. No code span'), two.problems[0].message);
-  assert.deepEqual(missingNullSafety(nWith((l) => { l[NL4] = '- [ ] AC1: done.'; l[NL8] = '1. Add `parseRow({ a } = {})`.'; })), { anchors: [], problems: [] });
+  assert.deepEqual(nullSafety(nWith((l) => { l[NL4] = '- [ ] AC1: done.'; l[NL8] = '1. Add `parseRow({ a } = {})`.'; })), { anchors: [], problems: [] });
 });
 
 test('Never throws: the exempt sections, where specAnchors disagrees (AC9, lesson L52)', () => {
@@ -5814,7 +5824,7 @@ test('Never throws: the exempt sections, where specAnchors disagrees (AC9, lesso
   const traced = nWith((l) => { base(l); l.push('', '## I/O trace', '1. `parseRow(line)` never throws.'); });
   const untraced = nWith(base);
   const scope = (spec) => ruleAnchors({ spec }, { probes: { anchors: ['parseRow'] } }).spec;
-  assert.deepEqual([missingNullSafety(traced).anchors, scope(traced), scope(untraced)], [[], ['parseRow'], []]);
+  assert.deepEqual([nullSafety(traced).anchors, scope(traced), scope(untraced)], [[], ['parseRow'], []]);
 });
 
 test('Never throws: missingNullSafety runs in linear time (AC10)', () => {
@@ -5845,7 +5855,7 @@ test('Never throws: missingNullSafety runs in linear time (AC10)', () => {
     '(t) function, spaces, f, spaces': (size) => md(...HEAD, `never throws \`function${half(size)}f${half(size)}\``),
     '(u) export repeated': (size) => md(...HEAD, `never throws \`${fill('export ', size)}x\``),
   };
-  for (const [label, make] of Object.entries(shapes)) assertLinear(`Never throws: ${label}`, (size) => { const spec = make(size); return () => missingNullSafety(spec); });
+  for (const [label, make] of Object.entries(shapes)) assertLinear(`Never throws: ${label}`, (size) => { const spec = make(size); return () => nullSafety(spec); });
 });
 
 test('ruleAnchors: the spec side, the config, and the default list', () => {

@@ -2363,9 +2363,11 @@ test('Tests that change: spec-done names all four failed checks in one sentence 
 const NULL_CALL_MISSING = 'Lesson L78: the spec says each of parseRow never throws. No code span or code block line of the acceptance criteria holds `parseRow(` with null after it. Add `parseRow(null)`, or null inside the argument it takes whole, to a criterion with the result it gives. See "Never throws" in .claude/agents/factory-spec.md.';
 const NULL_ARRAY_CALL_MISSING = 'No code span or code block line of the acceptance criteria holds `parseRow(` with [null] after it. Add `parseRow([null])`, or [null] inside the argument it takes whole, to a criterion with the result it gives. See "Never throws" in .claude/agents/factory-spec.md.';
 const NEVER_THROWS_PLAN = ['# Spec', '', '## Plan', '1. Add `parseRow(line)`; it never throws.'];
+// The check is off by default (human feedback on job 239); a project opts in through probes.throwClaims, as this repository does.
+const NEVER_THROWS_ON = { probes: { throwClaims: ['never throw', 'does not throw', "doesn't throw", 'must not throw', 'cannot throw', 'nothing throws', 'without throwing'] } };
 
 test('Never throws: spec-done refuses a claim with no null and [null] calls, writes probes-1.md, and a spec with both moves on (#239 AC12)', () => {
-  const r = makeRepo();
+  const r = makeRepo(NEVER_THROWS_ON);
   try {
     const id = toBuild(r, 'Null-unsafe claim', undefined, 'feature');
     const dir = join(r.root, 'factory', 'jobs', id);
@@ -2390,7 +2392,7 @@ test('Never throws: spec-done refuses a claim with no null and [null] calls, wri
 });
 
 test('Never throws: spec-done names the Self-check and Never throws checks in one sentence and one probes file (#239 AC13)', () => {
-  const r = makeRepo();
+  const r = makeRepo(NEVER_THROWS_ON);
   try {
     const id = toBuild(r, 'Two failed checks', undefined, 'feature');
     const dir = join(r.root, 'factory', 'jobs', id);
@@ -2402,6 +2404,18 @@ test('Never throws: spec-done names the Self-check and Never throws checks in on
     const blocks = readFileSync(join(dir, 'probes-1.md'), 'utf8').split(/\n(?=# )/);
     assert.deepEqual(blocks.map((b) => b.split('\n')[0]), ['# Self-check, spec round 1: FAIL', '# Never throws, spec round 1: FAIL']);
     assert.equal(blocks[1].split('\n').filter(Boolean)[1], 'Anchors that fired: parseRow.');
+  } finally { r.cleanup(); }
+});
+
+test('Never throws: a project that does not opt in moves on with the same claim (#239, human feedback 2)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Claim with the check off', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    r.jobFile(id, 'spec.md', `${NEVER_THROWS_PLAN.join('\n')}${CRITERIA}`);
+    assert.equal(r.job('spec-done', id).code, 0);
+    assert.equal(r.state(id).stage, 'grill');
+    assert.deepEqual(refusals(dir), []);
   } finally { r.cleanup(); }
 });
 

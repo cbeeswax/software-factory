@@ -55,8 +55,15 @@ import {
   validatePrDescription,
 } from '../factory/lib/core.mjs';
 
-/** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
-export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, { approval: { autoMerge: true, auditRate: 0 } });
+/**
+ * Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something, and with the
+ * Never throws check (lesson L78) on as a JavaScript project turns it on: the phrases this repository's
+ * factory/factory.config.json lists (test/bench.test.mjs keeps the two in step).
+ */
+export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, {
+  approval: { autoMerge: true, auditRate: 0 },
+  probes: { throwClaims: ['never throw', 'does not throw', "doesn't throw", 'must not throw', 'cannot throw', 'nothing throws', 'without throwing'] },
+});
 const UNSUPPORTED = [];
 export const ROLES = LESSON_AGENTS.filter((a) => a !== 'all');
 

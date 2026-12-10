@@ -35,6 +35,16 @@ test('a new install gets the default lesson cap, not the cap this repository set
   });
 });
 
+test('a new install leaves the Never throws check off, though this repository opts in (lesson L78)', () => {
+  const own = JSON.parse(readFileSync(configPath(root), 'utf8'));
+  assert.equal(own.probes.throwClaims.length, 7);
+  withRepo((dir) => {
+    install(dir);
+    const cfg = JSON.parse(readFileSync(configPath(dir), 'utf8'));
+    assert.equal(cfg.probes, undefined);
+  });
+});
+
 test('an existing config is left byte for byte as it was', () => {
   withRepo((dir) => {
     mkdirSync(join(dir, 'factory'), { recursive: true });

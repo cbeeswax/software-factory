@@ -95,6 +95,13 @@ test('each untested-change case blocks only for its Tests that change rules, and
   for (const id of ['clean-file-row', 'clean-none-row', 'clean-outside-plan']) assert.deepEqual(fired(id), [], id);
 });
 
+test('the bench turns the Never throws check on with the phrases this repository lists, which no default turns on', () => {
+  assert.deepEqual(DEFAULT_CONFIG.probes.throwClaims, []);
+  const own = JSON.parse(readFileSync(join(root, 'factory', 'factory.config.json'), 'utf8'));
+  assert.deepEqual(BENCH_CONFIG.probes.throwClaims, own.probes.throwClaims);
+  assert.equal(BENCH_CONFIG.probes.throwClaims.length, 7);
+});
+
 test('each null-unsafe-claim case blocks only for its Never throws rules, and the clean twins fire nothing', () => {
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `null-unsafe-claim/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   for (const id of ['destructured-default', 'fenced-declaration']) assert.deepEqual(fired(id), ['spec:block:destructured-signature'], id);
