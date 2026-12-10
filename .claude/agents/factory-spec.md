@@ -151,4 +151,6 @@ manual check. Prefer the lowest level that proves the behaviour.
 Anything you decided without being told.
 ```
 
+Before you hand back with your final `RESULT:` line, stop or wait for every background command you started, and never hand back while one is still running: once you have handed back, nobody acts on its result, and nobody is left to stop it.
+
 Finish with exactly one line: `RESULT: spec-written` or `RESULT: blocked reason="<one line>"`.
