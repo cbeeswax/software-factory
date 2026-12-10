@@ -15,7 +15,7 @@ This repository is the factory itself: a Claude Code skill, a set of subagents, 
 - `factory/lib/env.mjs`, `factory/lib/checks.mjs`: git, GitHub, the filesystem and shell commands.
 - `factory/bin/job.mjs`: the job state machine and the only writer of `job.json`.
 - `factory/bin/collect.mjs`, `skills.mjs`, `guard.mjs`, `checks.mjs`, `factory/dashboard/`: the collector, the skills installer, the secret-blocking hook, the checks runner, the dashboard.
-- `test/`: `core.test.mjs` for the pure logic, `job.test.mjs` for the lifecycle against real throwaway git repositories (run in four shards, `job.test.mjs` plus `job-shard-1` to `job-shard-3`, so running `job.test.mjs` alone runs only one quarter of them), `bench.test.mjs` for the benchmark's ratchet.
+- `test/`: `core.test.mjs` for the pure logic, `job.test.mjs` for the lifecycle against real throwaway git repositories (run in four shards, `job.test.mjs` plus `job-shard-1` to `job-shard-3`, so running `job.test.mjs` alone runs only one quarter of them), `bench.test.mjs` for the benchmark's ratchet, and `tools/mermaid-oracle.mjs`, which agents run to ask mermaid 11.17.2 whether a diagram parses (it downloads mermaid and jsdom into the system temp folder on first use; `npm test` never runs it and projects never receive it).
 - `bench/`: the seeded-defect benchmark (not installed into projects). Cases in `bench/cases/`, the one seam over factory code in `bench/adapter.mjs`, the generated `bench/SCORECARD.md` and `bench/scorecard.json`, and the floor they may not fall below in `bench/floor.json`.
 
 ## Working here

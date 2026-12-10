@@ -96,9 +96,16 @@ function fencesOf(lines) {
   return { blocks, inFence };
 }
 
-/** The bodies of the mermaid blocks of `text`, each as its lines: the fences whose info string's first word is `mermaid`. */
+/** The mermaid blocks of `text` as { line, body }: the fences whose info string's first word is `mermaid`, each with its opener's 1-based line and its lines. */
+export function mermaidBlocks(text) {
+  return fencesOf(linesOf(text))
+    .blocks.filter((b) => b.info.split(/\s+/)[0] === 'mermaid')
+    .map(({ line, body }) => ({ line, body }));
+}
+
+/** The bodies of the mermaid blocks of `text`, each as its lines. */
 export function mermaidBodies(text) {
-  return fencesOf(linesOf(text)).blocks.filter((b) => b.info.split(/\s+/)[0] === 'mermaid').map((b) => b.body);
+  return mermaidBlocks(text).map((b) => b.body);
 }
 
 const NODE = /([A-Za-z_][\w-]*)(\(\[|\{\{|\[|\(|\{)"([^"]*)"(?:\]\)|\}\}|\]|\)|\})/g;

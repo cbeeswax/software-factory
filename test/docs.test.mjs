@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { docFiles, docProblems, flowchartLabels, frontPageProblems, mermaidBodies } from './docs-check.mjs';
+import { docFiles, docProblems, flowchartLabels, frontPageProblems, mermaidBlocks, mermaidBodies } from './docs-check.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -260,4 +260,16 @@ test('docs: boundary cases for frontPageProblems', () => {
     ]],
   };
   for (const [name, [text, expected]] of Object.entries(hold)) assert.deepEqual(check(text), expected, name);
+});
+
+test('docs: mermaidBlocks gives each mermaid fence with its opener line, and skips other fences', () => {
+  const [LF, CRLF] = [String.fromCharCode(10), String.fromCharCode(13, 10)];
+  const probes = [
+    '# Probes', '', '```mermaid', 'flowchart TD', '  A[x ~~~ y] --> B', '', '  B --> C', '```', '',
+    '```js', 'const x = 1;', '```', '', '~~~mermaid', 'bad', '~~~', '',
+  ].join(LF);
+  const expected = [{ line: 3, body: ['flowchart TD', '  A[x ~~~ y] --> B', '', '  B --> C'] }, { line: 14, body: ['bad'] }];
+  assert.deepEqual(mermaidBlocks(probes), expected);
+  assert.deepEqual(mermaidBlocks(probes.replaceAll(LF, CRLF)), expected, 'CRLF line endings');
+  assert.deepEqual(mermaidBlocks(''), []);
 });

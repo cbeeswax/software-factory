@@ -3366,6 +3366,238 @@ export function changedLines(job) {
   return s && Number.isFinite(s.added) && Number.isFinite(s.removed) ? s.added + s.removed : null;
 }
 
+// ---------------------------------------------------------------- overspending: why a job cost more than it should
+
+/**
+ * When a job is overspent: its priced cost is more than `factor` times the median cost of the other merged jobs of its
+ * type and size band, a band with fewer than `minGroup` of them falling back to the whole type. `bandEdges` are changed
+ * lines, an edge belonging to the lower band. explainSpend takes each from its `opts` instead when given a usable one.
+ */
+export const OVERSPEND = Object.freeze({ factor: 1.5, minGroup: 5, bandEdges: Object.freeze([300, 800]) });
+/** The kinds of cause explainSpend lists for an overspent job, in the order it lists them. */
+export const OVERSPEND_CAUSES = Object.freeze(['stage', 'spec-rounds', 'rework-rounds', 'gate-failures', 'fresh-passes', 'sloppy-work', 'brief-size', 'input']);
+
+const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+// [low, high] when `edges` is an array of exactly two finite numbers in ascending order, else null. Never throws.
+function bandEdgesOf(edges) {
+  try {
+    if (!Array.isArray(edges) || edges.length !== 2) return null;
+    const [low, high] = edges;
+    return Number.isFinite(low) && Number.isFinite(high) && low < high ? [low, high] : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The size band of a job that changed `lines` lines: 'small' up to edges[0], 'medium' up to edges[1], else 'large';
+ * 'unsized' when `lines` is not a finite number. Edges other than two ascending finite numbers are OVERSPEND.bandEdges.
+ * Never throws.
+ */
+export function sizeBand(lines, edges) {
+  if (!Number.isFinite(lines)) return 'unsized';
+  const [low, high] = bandEdgesOf(edges) ?? OVERSPEND.bandEdges;
+  return lines <= low ? 'small' : lines <= high ? 'medium' : 'large';
+}
+
+// The rules explainSpend applies and the brief sizes it was given: each usable value of `opts`, else the default. An
+// `opts` whose fields cannot be read gives every default.
+function spendRules(opts) {
+  const rules = { factor: OVERSPEND.factor, minGroup: OVERSPEND.minGroup, bandEdges: [...OVERSPEND.bandEdges] };
+  try {
+    if (!isPlain(opts)) return { rules, briefs: null };
+    const { factor, minGroup, edges, briefBytes } = opts;
+    return {
+      rules: {
+        factor: Number.isFinite(factor) && factor > 0 ? factor : rules.factor,
+        minGroup: Number.isSafeInteger(minGroup) && minGroup >= 1 ? minGroup : rules.minGroup,
+        bandEdges: bandEdgesOf(edges) ?? rules.bandEdges,
+      },
+      briefs: isPlain(briefBytes) ? briefBytes : null,
+    };
+  } catch {
+    return { rules, briefs: null };
+  }
+}
+
+// The size in bytes of job `id`'s brief, or null when `briefs` has no usable own entry for it. Never throws.
+function briefSize(briefs, id) {
+  try {
+    const bytes = briefs !== null && Object.hasOwn(briefs, id) ? briefs[id] : null;
+    return isLimit(bytes) ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+// Everything explainSpend needs of one job, with each field of the job read once, here; later steps read only this.
+// `why` is set when the job's usage cannot be judged, and then nothing past it is computed. Throws when a field cannot be read.
+function spendSnapshot(job, id, pricing, rules, briefs) {
+  const { type, stage, usage, history, round, specRound, gateFailures, baseRounds, verdicts, reopened, sloppyWork, lastGate } = job;
+  const records = Array.isArray(usage) ? usage.filter(isPlain) : [];
+  const snap = { id, type, stage, why: null };
+  if (!records.length) return { ...snap, why: 'no-usage' };
+  if (records.some((r) => r.source !== 'transcript')) return { ...snap, why: 'legacy' };
+  const { total, byStage } = summarizeUsage(records, pricing);
+  if (total.cost === null || Object.keys(total.unpriced).length) return { ...snap, why: 'unpriced' };
+
+  const count = (n) => (isCount(n) ? n : 0);
+  const visits = new Map();
+  for (const h of Array.isArray(history) ? history.filter(isPlain) : []) visits.set(h.stage, (visits.get(h.stage) ?? 0) + 1);
+  const reviewerFails = {};
+  for (const roundVerdicts of isPlain(verdicts) ? Object.values(verdicts) : []) {
+    if (!isPlain(roundVerdicts)) continue;
+    for (const [name, v] of Object.entries(roundVerdicts)) if (isPlain(v) && v.verdict === 'fail') reviewerFails[name] = own(reviewerFails, name, () => 0) + 1;
+  }
+  const rule = isPlain(reopened) ? reopened.rule : null;
+  const sloppy = sloppyTally({ sloppyWork });
+  let cacheRead = 0;
+  let inputTokens = 0;
+  let maxContext = null;
+  for (const r of records) {
+    const read = tokenCount(r.cacheRead);
+    cacheRead += read;
+    inputTokens += tokenCount(r.input) + read + tokenCount(r.cacheWrite);
+    const context = isPlain(r.slice) ? r.slice.lastContext : null;
+    if (isLimit(context)) maxContext = Math.max(maxContext ?? 0, context);
+  }
+  const passes = usagePasses(records, pricing);
+  const resumable = passes.filter((p) => RESUME_STAGES.includes(p.stage));
+  return {
+    ...snap,
+    cost: total.cost,
+    band: sizeBand(changedLines({ lastGate }), rules.bandEdges),
+    stageCost: new Map(Object.entries(byStage).map(([name, b]) => [name, b.cost ?? 0])),
+    visits,
+    passes,
+    specRound: count(specRound),
+    rework: Math.max(0, count(round) - 1),
+    gateFailures: count(gateFailures),
+    baseRounds: count(baseRounds),
+    reviewerFails,
+    reopenedRule: typeof rule === 'string' ? rule : null,
+    sloppy,
+    sloppyTotal: sloppy.reduce((n, row) => n + row.count, 0),
+    brief: briefSize(briefs, id),
+    inputTokens,
+    cacheReadShare: inputTokens > 0 ? cacheRead / inputTokens : null,
+    maxContext,
+    fresh: resumable.filter((p) => p.kind === 'fresh'),
+    continued: resumable.filter((p) => p.kind === 'continued').length,
+  };
+}
+
+const passKinds = (passes) => Object.fromEntries(PASS_KINDS.map((kind) => [kind, passes.filter((p) => p.kind === kind).length]));
+const causeKey = (cause) => (cause.kind === 'stage' ? `stage:${cause.stage}` : cause.kind);
+
+// The causes of overspent job `s`, each of its numbers beside the median of its group's `members`, in OVERSPEND_CAUSES
+// order: stage causes first, the largest excess first and a tie by stage name.
+function spendCauses(s, members) {
+  const norm = (value) => medianOf(members.map(value));
+  const causes = [...s.stageCost]
+    .map(([stage, cost]) => {
+      const median = norm((m) => m.stageCost.get(stage) ?? 0);
+      const passes = passKinds(s.passes.filter((p) => p.stage === stage));
+      return { kind: 'stage', stage, cost, norm: median, excess: cost - median, visits: s.visits.get(stage) ?? 0, passes };
+    })
+    .filter((c) => c.cost > c.norm)
+    .sort((a, b) => b.excess - a.excess || byCodeUnit(a.stage, b.stage));
+  const specNorm = norm((m) => m.specRound);
+  if (s.specRound - specNorm >= 1) causes.push({ kind: 'spec-rounds', rounds: s.specRound, norm: specNorm, extra: s.specRound - specNorm });
+  const reworkNorm = norm((m) => m.rework);
+  if (s.rework - reworkNorm >= 1) {
+    causes.push({ kind: 'rework-rounds', rounds: s.rework, norm: reworkNorm, extra: s.rework - reworkNorm, reviewerFails: s.reviewerFails, baseRounds: s.baseRounds, reopenedRule: s.reopenedRule });
+  }
+  const gateNorm = norm((m) => m.gateFailures);
+  if (s.gateFailures - gateNorm >= 1) causes.push({ kind: 'gate-failures', failures: s.gateFailures, norm: gateNorm, extra: s.gateFailures - gateNorm });
+  const freshNorm = norm((m) => m.fresh.length);
+  if (s.fresh.length - freshNorm >= 1) {
+    causes.push({ kind: 'fresh-passes', fresh: s.fresh.length, continued: s.continued, norm: freshNorm, freshCost: s.fresh.reduce((sum, p) => sum + (p.cost ?? 0), 0) });
+  }
+  const sloppyNorm = norm((m) => m.sloppyTotal);
+  if (s.sloppyTotal - sloppyNorm >= 1) causes.push({ kind: 'sloppy-work', total: s.sloppyTotal, norm: sloppyNorm, byKind: s.sloppy });
+  const briefNorm = medianOf(members.map((m) => m.brief).filter((b) => b !== null));
+  if (s.brief !== null && briefNorm !== null && s.brief > briefNorm) causes.push({ kind: 'brief-size', bytes: s.brief, norm: briefNorm });
+  const inputNorm = norm((m) => m.inputTokens);
+  if (s.inputTokens > inputNorm) {
+    const normShare = medianOf(members.map((m) => m.cacheReadShare).filter((share) => share !== null));
+    causes.push({ kind: 'input', inputTokens: s.inputTokens, norm: inputNorm, cacheReadShare: s.cacheReadShare, normShare, maxContext: s.maxContext });
+  }
+  return causes;
+}
+
+// One job's verdict against the `pool` of merged jobs that can be judged.
+function spendVerdict(s, pool, rules) {
+  const v = { status: 'not-judged', why: s.why, finished: TERMINAL.includes(s.stage), triggers: [], cost: null, group: null, median: null, threshold: null, excess: null, causes: [] };
+  if (s.why) return v;
+  v.cost = s.cost;
+  if (typeof s.type !== 'string' || !s.type) return { ...v, status: 'no-norm', why: 'no-type' };
+  const sameType = pool.filter((m) => m !== s && m.type === s.type);
+  const sameBand = sameType.filter((m) => m.band === s.band);
+  const fallback = sameBand.length < rules.minGroup;
+  const members = fallback ? sameType : sameBand;
+  v.group = { type: s.type, band: s.band, fallback, jobs: members.length };
+  if (members.length < rules.minGroup) return { ...v, status: 'no-norm', why: 'too-few' };
+  v.median = medianOf(members.map((m) => m.cost));
+  v.threshold = rules.factor * v.median;
+  if (!(s.cost > v.threshold)) return { ...v, status: 'within' };
+  return { ...v, status: 'overspent', triggers: ['norm'], excess: s.cost - v.median, causes: spendCauses(s, members) };
+}
+
+const emptySpendReport = (rules) => ({ rules, byJob: {}, judged: 0, notJudged: { 'no-usage': 0, legacy: 0, unpriced: 0 }, noNorm: { 'no-type': 0, 'too-few': 0 }, overspent: [], ranked: [] });
+
+/**
+ * Whether each job cost more than it should, and why. A job is judged when its usage is all transcript records, fully
+ * priced; it then has a norm when it has a type and at least OVERSPEND.minGroup merged jobs like it (same type and size
+ * band, else same type), and is overspent above OVERSPEND.factor times their median cost, with its causes. Returns
+ * { rules, byJob, judged, notJudged, noNorm, overspent, ranked }: overspent lists the finished overspent jobs, and ranked
+ * each of their causes with the number of those jobs and their whole excess (which does not add up across causes).
+ * `opts` may override factor, minGroup and edges, and gives `briefBytes` by job id. Never throws: anything unreadable
+ * gives the empty report, and one job that cannot be read is left out.
+ */
+export function explainSpend(jobs, pricing, opts) {
+  const { rules, briefs } = spendRules(opts);
+  try {
+    const snaps = [];
+    const seen = new Set();
+    for (const job of Array.isArray(jobs) ? jobs : []) {
+      if (!isPlain(job)) continue;
+      try {
+        const id = job.id;
+        if (typeof id !== 'string' || !id || seen.has(id)) continue;
+        seen.add(id);
+        snaps.push(spendSnapshot(job, id, pricing, rules, briefs));
+      } catch {
+        // A job whose fields cannot be read is left out of every verdict and pool.
+      }
+    }
+    const pool = snaps.filter((s) => !s.why && typeof s.type === 'string' && s.type && s.stage === 'merged');
+    const report = emptySpendReport(rules);
+    for (const s of snaps) {
+      const v = own(report.byJob, s.id, () => spendVerdict(s, pool, rules));
+      if (v.status === 'not-judged') report.notJudged[v.why] += 1;
+      else if (v.status === 'no-norm') report.noNorm[v.why] += 1;
+      else report.judged += 1;
+      if (v.status === 'overspent' && v.finished) report.overspent.push({ id: s.id, cost: v.cost, median: v.median, excess: v.excess, group: { ...v.group }, causes: v.causes.map(causeKey) });
+    }
+    report.overspent.sort((a, b) => b.excess - a.excess || byCodeUnit(a.id, b.id));
+    const ranked = new Map();
+    for (const o of report.overspent) {
+      for (const cause of o.causes) {
+        if (!ranked.has(cause)) ranked.set(cause, { cause, jobs: 0, excessCost: 0 });
+        const row = ranked.get(cause);
+        row.jobs += 1;
+        row.excessCost += o.excess;
+      }
+    }
+    report.ranked = [...ranked.values()].sort((a, b) => b.jobs - a.jobs || b.excessCost - a.excessCost || byCodeUnit(a.cause, b.cause));
+    return report;
+  } catch {
+    return emptySpendReport(rules);
+  }
+}
+
 const perLine = (cost, lines) => (cost === null || !lines ? null : cost / lines);
 
 /** Model ids under `pricing.models` whose entry cannot price a record, sorted; `['models']` when the table itself is not an object. */

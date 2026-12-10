@@ -3922,7 +3922,7 @@ test('stats reports input tokens and cache-read share, split by finish time with
   } finally { r.cleanup(); }
 });
 
-test('help lists stats and its --split flag on a line of its own (#279 AC11)', () => {
+test('help lists stats and its --split flag on a line of its own, and status <job> before the last line (#279 AC11, #150 AC16)', () => {
   const r = makeRepo();
   try {
     const lines = r.job('help').out.split(/\r?\n/);
@@ -3930,9 +3930,157 @@ test('help lists stats and its --split flag on a line of its own (#279 AC11)', (
     assert.ok(stats.startsWith('  stats [--split <date>]'), stats);
     const column = lines.find((l) => l.startsWith('  queue ')).indexOf('What is running');
     assert.equal(column, 42);
-    assert.equal(stats.slice(column), 'Totals across jobs as JSON; --split adds input tokens and cache-read share for jobs finished before <date> (YYYY-MM-DD or a UTC time) and on or after it');
+    assert.equal(stats.slice(column), "Totals across jobs as JSON, with overspent jobs and their causes ranked under overspend (a cause's excess is its jobs' whole excess, so it does not add up across causes); --split adds input tokens and cache-read share for jobs finished before <date> (YYYY-MM-DD or a UTC time) and on or after it");
     assert.equal(stats.slice(0, column).trimEnd(), '  stats [--split <date>]');
     assert.equal(lines.filter(Boolean).at(-1), '  next <job> | status [job] | list');
+    assert.equal(lines.filter(Boolean).at(-2), `${'  status <job>'.padEnd(column)}One job's state, time and spend, and whether it cost over 1.5x the median of merged jobs like it, with the causes`);
+  } finally { r.cleanup(); }
+});
+
+// ---------------------------------------------------------------- overspending (#150)
+
+// claude-opus-5-5 input costs $4 per million tokens, so 250000 input tokens cost exactly $1.00.
+const spendRec = (stage, input, run) => ({ stage, model: 'claude-opus-5-5', source: 'transcript', input, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, messages: 1, run });
+const spendJob = (id, lines, usage, o = {}) => ({ id, type: 'feature', stage: 'merged', round: 1, specRound: 1, gateFailures: 0, baseRounds: 0,
+  verdicts: {}, sloppyWork: [], history: [], lastGate: lines === null ? undefined : { stats: { added: lines, removed: 0 } }, usage, ...o });
+const STATUS_FLEET = [
+  ...['s1', 's2'].map((id) => spendJob(id, 100, [spendRec('build', 250000, id)])),
+  ...['s3', 's4', 's5'].map((id) => spendJob(id, 100, [spendRec('build', 500000, id)])),
+  spendJob('t1', 100, [spendRec('spec', 125000, 't1-s'), spendRec('build', 437500, 't1-b1'), spendRec('build', 437500, 't1-b2')], {
+    specRound: 3, round: 2, verdicts: { 1: { code: { verdict: 'fail' }, qa: { verdict: 'pass' } } },
+    sloppyWork: [{ kind: 'spec-repeated', stage: 'spec' }],
+    history: [{ stage: 'spec' }, { stage: 'spec' }, { stage: 'build' }, { stage: 'build' }, { stage: 'merged' }] }),
+  spendJob('u1', 100, [spendRec('build', 1250000, 'u1')], { stage: 'needs-human', blockedReason: 'x' }),
+  spendJob('w1', 500, [spendRec('build', 250000, 'w1')]),
+  spendJob('x1', null, [spendRec('build', 250000, 'x1')]),
+  ...['d1', 'd2', 'd3', 'd4', 'd5'].map((id) => spendJob(id, 10, [spendRec('build', 0, id)], { type: 'docs' })),
+  spendJob('d6', 10, [spendRec('build', 250000, 'd6')], { type: 'docs' }),
+  spendJob('b1', 100, [spendRec('build', 250000, 'b1')], { type: 'bug' }),
+  spendJob('n1', 100, []),
+  spendJob('n2', 100, [spendRec('build', 250000, 'n2'), { stage: 'spec', model: 'opus', tokens: 500, source: 'legacy' }], { type: null }),
+  spendJob('n3', 100, [{ ...spendRec('build', 1000, 'n3'), model: 'claude-haiku-5-5' }]),
+  spendJob('n4', 100, [spendRec('build', 250000, 'n4')], { type: null }),
+];
+const SPEND_BRIEFS = { s1: 4000, s2: 4000, s3: 4000, s4: 4000, s5: 4000, t1: 9000 };
+
+// Writes STATUS_FLEET as job.json files, created a minute apart in list order, with brief.md for the jobs in SPEND_BRIEFS
+// and a 5000-byte brief-grill.md beside t1's and s1's, which no spend line may read.
+function writeSpendFleet(r, edit = {}) {
+  STATUS_FLEET.forEach((base, i) => {
+    const at = (k) => new Date(Date.UTC(2026, 10, 1) + i * 60_000 + k * 1000).toISOString();
+    const job = { ...base, title: base.id, risk: 'low', surfaces: [], createdAt: at(0), updatedAt: at(59), ...edit[base.id] };
+    job.history = job.history.map((h, k) => ({ ...h, at: at(k + 1) }));
+    const dir = join(r.root, 'factory', 'jobs', job.id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'job.json'), `${JSON.stringify(job, null, 2)}\n`);
+    if (Object.hasOwn(SPEND_BRIEFS, job.id)) writeFileSync(join(dir, 'brief.md'), 'b'.repeat(SPEND_BRIEFS[job.id]));
+    if (job.id === 't1' || job.id === 's1') writeFileSync(join(dir, 'brief-grill.md'), 'g'.repeat(5000));
+  });
+}
+
+// The lines `status <id>` prints from its spend line up to its files: line, which must follow them directly.
+function spendBlock(r, id) {
+  const res = r.job('status', id);
+  assert.equal(res.code, 0, res.out);
+  const lines = res.out.split(/\r?\n/);
+  const start = lines.findIndex((l) => l.startsWith('spend:'));
+  const files = lines.findIndex((l) => l.startsWith('files:'));
+  assert.ok(start > 0 && files > start, res.out);
+  assert.match(lines[start - 1], /^(cost:|tokens:|usage:| {2})/, 'the spend lines follow the usage lines');
+  return lines.slice(start, files);
+}
+
+const T1_SPEND = [
+  'spend:  overspent, ~$4.00 is 2.0x the median ~$2.00 of 5 merged feature jobs of small size, ~$2.00 over',
+  '  1. build stage ~$3.50 against ~$2.00 (+$1.50): 2 visits, passes 1 first, 1 fresh, 0 continued',
+  '  2. spec stage ~$0.50 against ~$0.00 (+$0.50): 2 visits, passes 1 first, 0 fresh, 0 continued',
+  '  3. spec rounds: 3 against 1 (+2)',
+  '  4. rework rounds: 1 against 0 (+1); reviewer fails: code 1',
+  '  5. fresh passes: 1 against 0 (~$1.75), 0 continued',
+  '  6. sloppy work: 1 against 0: spec-repeated (spec) x1',
+  '  7. brief: 9000 bytes against 4000',
+  '  8. input: 1.0M tokens against 500k, cache-read share 0% against 0%',
+];
+
+test('status says whether a job cost more than merged jobs like it and lists its causes, and writes nothing (#150 AC12, AC13)', () => {
+  const r = makeRepo();
+  try {
+    writeSpendFleet(r);
+    const jobsDir = join(r.root, 'factory', 'jobs');
+    const snapshot = () => STATUS_FLEET.map((j) => readFileSync(join(jobsDir, j.id, 'job.json'), 'utf8'));
+    const before = snapshot();
+    assert.deepEqual(spendBlock(r, 't1'), T1_SPEND);
+    const first = {
+      u1: 'spend:  overspent, ~$5.00 is 2.5x the median ~$2.00 of 6 merged feature jobs of small size, ~$3.00 over so far',
+      w1: 'spend:  within the norm, ~$1.00 against a median ~$2.00 of 7 merged feature jobs (any size: too few medium ones)',
+      x1: 'spend:  within the norm, ~$1.00 against a median ~$2.00 of 7 merged feature jobs (any size: this job has no recorded size)',
+      d1: 'spend:  within the norm, ~$0.00 against a median ~$0.00 of 5 merged docs jobs of small size',
+      b1: 'spend:  no norm, only 0 merged bug jobs to compare with (fewer than 5)',
+      n1: 'spend:  not judged, no usage recorded',
+      n2: 'spend:  not judged, usage holds legacy records',
+      n3: 'spend:  not judged, usage not fully priced',
+      n4: 'spend:  no norm, the job has no type',
+    };
+    for (const [id, line] of Object.entries(first)) assert.equal(spendBlock(r, id)[0], line, id);
+    assert.deepEqual(spendBlock(r, 'd6'), [
+      'spend:  overspent, ~$1.00 is above the median ~$0.00 of 5 merged docs jobs of small size, ~$1.00 over',
+      '  1. build stage ~$1.00 against ~$0.00 (+$1.00): 0 visits, passes 1 first, 0 fresh, 0 continued',
+      '  2. input: 250k tokens against 0, cache-read share 0% against none',
+    ]);
+    const json = r.job('status', 't1', '--json');
+    assert.equal(json.code, 0, json.out);
+    assert.equal(json.out.trimEnd(), JSON.stringify(r.state('t1'), null, 2));
+    assert.deepEqual(snapshot(), before, 'no job.json changes');
+  } finally { r.cleanup(); }
+});
+
+test('stats lists the finished overspent jobs and the causes ranked across them under overspend, before inputTokens (#150 AC14)', () => {
+  const r = makeRepo();
+  try {
+    writeSpendFleet(r);
+    const res = r.job('stats');
+    assert.equal(res.code, 0, res.out);
+    const s = JSON.parse(res.out);
+    const keys = Object.keys(s);
+    assert.deepEqual(keys.slice(-2), ['overspend', 'inputTokens']);
+    assert.deepEqual(Object.keys(s.overspend), ['rules', 'judged', 'notJudged', 'noNorm', 'overspent', 'ranked']);
+    assert.deepEqual(s.overspend.overspent.map((o) => o.id), ['t1', 'd6']);
+    assert.equal(s.overspend.judged, 15);
+    assert.deepEqual(s.overspend.notJudged, { 'no-usage': 1, legacy: 1, unpriced: 1 });
+    assert.deepEqual(s.overspend.noNorm, { 'no-type': 1, 'too-few': 1 });
+    for (const key of ['usage', 'passCost', 'sloppyWork']) assert.ok(Object.hasOwn(s, key), key);
+  } finally { r.cleanup(); }
+});
+
+test("status measures a brief by brief.md alone, and leaves the brief cause out when it is missing or not a file (#150 AC15)", () => {
+  const r = makeRepo();
+  try {
+    writeSpendFleet(r);
+    const t1 = join(r.root, 'factory', 'jobs', 't1');
+    const withoutBrief = [...T1_SPEND.slice(0, 7), '  7. input: 1.0M tokens against 500k, cache-read share 0% against 0%'];
+    rmSync(join(t1, 'brief.md'));
+    assert.deepEqual(spendBlock(r, 't1'), withoutBrief, 'brief.md deleted');
+    mkdirSync(join(t1, 'brief.md'));
+    assert.deepEqual(spendBlock(r, 't1'), withoutBrief, 'a directory named brief.md');
+    assert.ok(existsSync(join(t1, 'brief-grill.md')));
+    rmSync(join(t1, 'brief.md'), { recursive: true });
+    writeFileSync(join(t1, 'brief.md'), 'b'.repeat(9000));
+    rmSync(join(r.root, 'factory', 'jobs', 's1', 'brief.md'));
+    assert.equal(spendBlock(r, 't1')[7], '  7. brief: 9000 bytes against 4000', "s1's brief-grill.md is not read");
+  } finally { r.cleanup(); }
+});
+
+test('status lists two failing reviewers and two sloppy kinds, and no reviewer part when none failed (#150 AC22)', () => {
+  const verdicts = { 1: { code: { verdict: 'fail' }, qa: { verdict: 'pass' } }, 2: { qa: { verdict: 'fail' }, code: { verdict: 'fail' } } };
+  const sloppyWork = [{ kind: 'spec-repeated', stage: 'spec' }, { kind: 'spec-repeated', stage: 'spec' }, { kind: 'gate-stall', stage: 'build' }];
+  const r = makeRepo();
+  try {
+    writeSpendFleet(r, { t1: { round: 3, verdicts, sloppyWork } });
+    const block = spendBlock(r, 't1');
+    assert.equal(block[4], '  4. rework rounds: 2 against 0 (+2); reviewer fails: code 2, qa 1');
+    assert.equal(block[6], '  6. sloppy work: 3 against 0: spec-repeated (spec) x2, gate-stall (build) x1');
+    writeSpendFleet(r, { t1: { round: 3, verdicts: {}, sloppyWork } });
+    assert.equal(spendBlock(r, 't1')[4], '  4. rework rounds: 2 against 0 (+2)');
   } finally { r.cleanup(); }
 });
 
