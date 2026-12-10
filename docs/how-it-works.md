@@ -57,8 +57,8 @@ Purple: where work comes from. Blue: an agent does the work. Grey: code decides,
    | feature | Designed first when it is risky or hard to reverse; built test-first in thin slices. |
    | bug | No design stage. Reproduced with a failing test first, fixed at the root cause, nothing else changed. |
    | refactor | Behaviour pinned down by tests before anything moves; an architecture reviewer always looks at it. |
-   | docs | Light pipeline, one reviewer; every statement checked against the code. |
-   | chore | Light pipeline; one thing changed at a time, the full checks prove nothing else moved. |
+   | docs | Light pipeline, one reviewer; every statement checked against the code. A low-risk one that touches only plain documentation is in the fast lane, and leaves it when the diff touches anything else. |
+   | chore | Light pipeline; one thing changed at a time, the full checks prove nothing else moved. A low-risk chore that touches only plain documentation takes the fast lane: one reviewer, `code`, until the diff touches anything else. |
    | spike | Quick experiment to answer a question; never merged without a human. |
 
 2. **Design.** For work that is risky or expensive to reverse, an agent works out how the change fits the existing system: boundaries, interfaces, data model, and the alternatives it rejected.
