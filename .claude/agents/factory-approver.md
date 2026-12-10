@@ -64,4 +64,6 @@ be able to decide in a few minutes.
 What you verified, and how.
 ```
 
+Before you hand back with your final `RESULT:` line, stop or wait for every background command you started, and never hand back while one is still running: once you have handed back, nobody acts on its result, and nobody is left to stop it.
+
 Finish with exactly one line: `RESULT: decision=<merge|escalate> reason="<one line>"`.

@@ -621,6 +621,24 @@ test('skills: every skill an agent or a playbook names is installed by the facto
   assert.deepEqual(unknown, [], 'add these to skills.sources or skills.optional in factory/lib/core.mjs');
 });
 
+test('agents: every stage agent stops or waits for its background commands before it hands back (#223)', () => {
+  const RULE = 'Before you hand back with your final `RESULT:` line, stop or wait for every background command you started, and never hand back while one is still running: once you have handed back, nobody acts on its result, and nobody is left to stop it.';
+  const wrong = [];
+  for (const [folder, pattern] of [['../.claude/agents/', /^factory-.*\.md$/], ['../.github/agents/', /^factory-.*\.agent\.md$/]]) {
+    const dir = new URL(folder, import.meta.url);
+    const files = readdirSync(dir).filter((f) => pattern.test(f));
+    assert.ok(files.length >= 18, `${folder} should hold every stage agent, found ${files.length}`);
+    for (const file of files) {
+      const count = readFileSync(new URL(file, dir), 'utf8').split(/\r?\n/).filter((line) => line === RULE).length;
+      if (count !== 1) wrong.push(file);
+    }
+  }
+  assert.deepEqual(wrong, [], 'each agent file must hold the hand-back rule exactly once, as its own line');
+  for (const harnessWord of ['run_in_background', 'Bash', 'KillShell', 'TaskStop', 'TaskOutput', 'Monitor', 'SubagentHandback', 'Agent tool']) {
+    assert.ok(!RULE.includes(harnessWord), `the rule must not name ${harnessWord}: it holds in every harness`);
+  }
+});
+
 test('skills: both published sets are sources, and the code-quality skills are among them', () => {
   const bySource = Object.fromEntries(cfg.skills.sources.map((s) => [s.source, s.skills]));
   for (const skill of ['test-driven-development', 'code-review-and-quality', 'code-simplification', 'constraint-driven-development', 'incremental-implementation']) {
