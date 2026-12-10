@@ -47,6 +47,8 @@ import {
   combineRuleSets,
   completeRegeneration,
   computeStats,
+  contextPack,
+  contextPackNote,
   contradictedCitations,
   countedSpecRounds,
   countsAsRunning,
@@ -176,6 +178,7 @@ import {
   saveJob,
   saveLessons,
   sh,
+  worktreeSources,
   writeJobFile,
 } from '../lib/env.mjs';
 import { detectSetup, resolveChecks, runChecks, tail } from '../lib/checks.mjs';
@@ -939,8 +942,10 @@ commands['spec-done'] = ({ _ }) => {
   const spec = readFileSync(join(jobDir(job.id), 'spec.md'), 'utf8');
   const noCriteria = checkSpecCriteria(spec);
   if (noCriteria) refuseSloppy(job, detectedSloppy('spec-done', { rule: noCriteria.rule }), noCriteria.message);
+  // One read of the worktree, shared by the Boundary probes check and the context pack.
+  const read = worktreeSources(job.worktree, (files) => callerSourcePaths(files, cfg));
   const failed = [
-    { title: 'Boundary probes', lesson: 'L10', ...missingBoundaryProbes(spec, cfg, callerSources(job)) },
+    { title: 'Boundary probes', lesson: 'L10', ...missingBoundaryProbes(spec, cfg, read.sources) },
     { title: 'I/O trace', lesson: 'L14', ...missingIoTrace(spec, cfg) },
     { title: 'Self-check', lesson: 'L39', scope: 'every spec with acceptance criteria', ...missingSelfCheck(spec) },
     { title: 'Tests that change', lesson: 'L91', ...missingTestImpact(spec, cfg) },
@@ -953,27 +958,40 @@ commands['spec-done'] = ({ _ }) => {
     const detail = failed.map((c) => c.lesson).join(', ');
     refuseSloppy(job, [{ kind: 'spec-checks-refused', detail }], `spec.md does not pass ${checks}. Fix these, listed in ${file}:\n${failed.flatMap((c) => c.problems).map((p) => `- ${p.message}`).join('\n')}`);
   }
+  const note = writeContextPack(job, spec, read);
   if (job.plan ? job.plan.specCheck : cfg.specReview) {
     transition(job, 'grill');
-    return report(job, 'Spec written. It goes to the spec check next.');
+    return report(job, 'Spec written. It goes to the spec check next.' + note);
   }
-  specAccepted(job, 'Spec written.');
+  specAccepted(job, 'Spec written.' + note);
 };
+
+/**
+ * Writes context.md, the context pack, for the accepted spec, or removes a stale one when no pack is built. Never
+ * throws: returns '' when it wrote the pack, else the sentence that says why not, for spec-done's report.
+ */
+function writeContextPack(job, spec, read) {
+  const remove = () => { try { unlinkSync(join(jobDir(job.id), 'context.md')); } catch { /* none to remove, or cannot */ } };
+  try {
+    const pack = contextPack({ spec, files: read.files, sources: read.sources }, cfg);
+    if (typeof pack.text === 'string') {
+      writeJobFile(job, 'context.md', pack.text);
+      return '';
+    }
+    remove();
+    return contextPackNote(pack);
+  } catch (e) {
+    remove();
+    return ` context.md not written: it could not be written (${errorCode(e)}).`;
+  }
+}
 
 /**
  * The tracked JavaScript and TypeScript sources of the job's worktree that the Plan caller rule reads, as
  * `[{ path, text }]`; `[]` without a worktree. A path that is not a regular file, or cannot be read, is skipped.
  */
 function callerSources(job) {
-  if (!job.worktree || !existsSync(job.worktree)) return [];
-  const files = git(['ls-files', '-z'], job.worktree).split('\0').filter(Boolean);
-  const sources = [];
-  for (const path of callerSourcePaths(files, cfg)) {
-    const file = join(job.worktree, path);
-    // A link stays unread: following it to a pipe could hang spec-done.
-    try { if (lstatSync(file).isFile()) sources.push({ path, text: readFileSync(file, 'utf8') }); } catch { /* deleted or unreadable */ }
-  }
-  return sources;
+  return worktreeSources(job.worktree, (files) => callerSourcePaths(files, cfg)).sources;
 }
 
 /** probes-<specRound>.md: one block per check that stops the spec (Boundary probes, I/O trace, Self-check, Tests that change, Never throws). Returns the file name. */

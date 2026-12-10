@@ -31,6 +31,8 @@ export const DEFAULT_CONFIG = {
   grill: { fullReadAbove: 0.4 },
   // When a job comes back to the spec writer or the builder, NEXT: names the earlier run to continue (resumeDecision).
   resume: { enabled: true, maxIdleMinutes: 4, maxContextTokens: 120000 },
+  // The context pack spec-done writes for the spec check: its size cap in UTF-8 bytes; 0 turns it off.
+  contextPack: { maxBytes: 40000 },
   models: {
     intake: 'fable',
     decompose: 'opus',
@@ -303,6 +305,7 @@ export const DEFAULT_CONFIG = {
       'readLessonSet',
       'planCallers',
       'callerSourcePaths',
+      'ioTraceSteps',
     ],
     // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
     traceAnchors: [
@@ -5869,7 +5872,7 @@ export function ruleAnchors(input, cfg = DEFAULT_CONFIG) {
 // The declaration grammar planCallers reads is JavaScript's, so the extensions follow the grammar, not the project.
 const SOURCE_EXTENSIONS = ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx'];
 
-/** The tracked paths spec-done reads for callers, in input order, each once: JavaScript and TypeScript sources outside test and generated paths. */
+/** The tracked paths spec-done reads for callers and for the context pack, in input order, each once: JavaScript and TypeScript sources outside test and generated paths. */
 export function callerSourcePaths(files, cfg = DEFAULT_CONFIG) {
   if (!Array.isArray(files)) return [];
   const skipped = [...stringList(cfg?.slop?.testPaths), ...stringList(cfg?.slop?.generated)];
@@ -6135,6 +6138,32 @@ const END_HEADING = /^ {0,3}#{1,2}(?:[ \t]|$)/;
 const TRACE_FORMAT = 'See "I/O trace" in .claude/agents/factory-spec.md.';
 
 /**
+ * The steps of the spec's first `## I/O trace` section, as missingIoTrace and contextPack read them: null without the
+ * section, else `[{ number, line, lines }]`, number the digits as written, line the 0-based index of the step line,
+ * lines the step's lines outside fences and comments.
+ */
+export function ioTraceSteps(text) {
+  // Any-indent fences, as parseGrill reads; a commented line reads as fenced, except when deciding where the section ends.
+  const raw = commentedLines(fenced(typeof text === 'string' ? text.replace(INVISIBLE, '') : '', true));
+  const lines = raw.map((l) => (l.commented ? { ...l, inFence: true, opens: false } : l));
+  const start = lines.findIndex((l) => isHeading(l, 'I/O trace'));
+  if (start < 0) return null;
+  // Fails closed: any line CommonMark could read as a level 1 or 2 heading ends the section, a comment on it or not.
+  const end = raw.findIndex((l, i) => i > start && !l.inFence && (END_HEADING.test(l.line) || SETEXT.test(l.line)));
+  const steps = [];
+  let inItem = false;
+  for (let i = start + 1; i < (end < 0 ? lines.length : end); i++) {
+    const l = lines[i];
+    const item = !l.inFence && ITEM.test(l.line);
+    if (item) steps.push({ number: l.line.match(/\d+/)[0], line: i, lines: [] });
+    // grillItems' continuation rule; only lines outside a fence and a comment add their text.
+    inItem = item || (inItem && (l.inFence ? !l.opens || INDENTED.test(l.line) : !l.line.trim() || INDENTED.test(l.line)));
+    if (inItem && !l.inFence) steps.at(-1).lines.push(l.line);
+  }
+  return steps;
+}
+
+/**
  * What stops this spec at spec-done for lesson L14: nothing when no trace anchor (cfg.probes.traceAnchors) fires.
  * A trace anchor fires when the spec names it outside Self-check; the Plan caller rule does not apply.
  */
@@ -6142,23 +6171,11 @@ export function missingIoTrace(spec, cfg = DEFAULT_CONFIG) {
   const text = typeof spec === 'string' ? spec.replace(INVISIBLE, '') : '';
   const anchors = specAnchors(text, traceAnchorList(cfg));
   if (!anchors.length) return { anchors, problems: [] };
-  // Any-indent fences, as parseGrill reads; a commented line reads as fenced, except when deciding where the section ends.
-  const raw = commentedLines(fenced(text, true));
-  const lines = raw.map((l) => (l.commented ? { ...l, inFence: true, opens: false } : l));
-  const start = lines.findIndex((l) => isHeading(l, 'I/O trace'));
-  // Fails closed: any line CommonMark could read as a level 1 or 2 heading ends the section, a comment on it or not.
-  const end = raw.findIndex((l, i) => i > start && !l.inFence && (END_HEADING.test(l.line) || SETEXT.test(l.line)));
+  const steps = ioTraceSteps(text);
   const traced = new Set();
-  let numbered = false;
-  let inItem = false;
-  for (const l of start < 0 ? [] : lines.slice(start + 1, end < 0 ? undefined : end)) {
-    const item = !l.inFence && ITEM.test(l.line);
-    numbered ||= item;
-    // grillItems' continuation rule; only lines outside a fence and a comment add their text.
-    inItem = item || (inItem && (l.inFence ? !l.opens || INDENTED.test(l.line) : !l.line.trim() || INDENTED.test(l.line)));
-    if (inItem && !l.inFence) for (const [, a] of anchorHits(l.line, anchors)) traced.add(a);
-  }
-  const problems = start < 0 ? [probe('trace-missing', `Add a "## I/O trace" section: a numbered list, one step per call of the current flow. ${TRACE_FORMAT}`)]
+  for (const line of (steps || []).flatMap((s) => s.lines)) for (const [, a] of anchorHits(line, anchors)) traced.add(a);
+  const numbered = Boolean(steps?.length);
+  const problems = !steps ? [probe('trace-missing', `Add a "## I/O trace" section: a numbered list, one step per call of the current flow. ${TRACE_FORMAT}`)]
     : numbered ? [] : [probe('trace-not-numbered', `The "## I/O trace" section has no numbered step. Start each step with a number and a full stop, such as "1. ", at the start of a line, outside any code block or comment. ${TRACE_FORMAT}`)];
   for (const a of anchors) {
     if (!traced.has(a)) problems.push(probe('trace-anchor-missing', `No numbered step of the "## I/O trace" section names \`${a}\`. Add one saying what it reads and writes, what its failure throws, who catches it, and the stage and waitingFor it leaves.`));
@@ -6167,6 +6184,283 @@ export function missingIoTrace(spec, cfg = DEFAULT_CONFIG) {
     problems[0] = { ...problems[0], message: `Lesson L14: the spec names ${anchors.join(', ')}, which are steps of the job.mjs merge and gate flow. ${problems[0].message}` };
   }
   return { anchors, problems };
+}
+
+// ---------------------------------------------------------------- context pack (#282)
+
+const CONTEXT_PACK_BYTES = 40000;
+// A span or copied line longer than this many code units is skipped (span) or cut (line).
+const SPAN_MAX = 200;
+const LINE_MAX = 200;
+const RESERVED = new Set(['null', 'true', 'false', 'undefined', 'this', 'return', 'function', 'const', 'let', 'var', 'class', 'new',
+  'typeof', 'await', 'async', 'export', 'import', 'default', 'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'break',
+  'continue', 'throw', 'try', 'catch', 'finally', 'in', 'of', 'instanceof', 'void', 'delete', 'yield', 'NaN', 'Infinity']);
+// A path citedPath keeps that is still absolute or a URL: a letter, scheme characters and `:` (`C:/`, `HTTPS://`).
+const SCHEME_LIKE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const IDENT = /^[A-Za-z_$][\w$]*/;
+// `a.b`, `a['b']` or `a["b"]` at the start, as a span names a member and a column-0 assignment defines one.
+const MEMBER = /^([A-Za-z_$][\w$]*)(?:\.([A-Za-z_$][\w$]*)|\['([^'"\]]+)'\]|\["([^'"\]]+)"\])/;
+const MEMBER_HEAD = new RegExp(`${MEMBER.source}[ \\t]*=(?!=)`);
+const CLASS_HEAD = /^(?:export[ \t]+)?(?:default[ \t]+)?class[ \t]+([A-Za-z_$][\w$]*)/;
+// A line of the doc comment above a head: `//`, `/*` or `*` after leading white space.
+const DOC_LINE = /^\s*(?:\/\/|\/\*|\*)/;
+const PACK_BUILT = "Built by `job.mjs spec-done` from spec.md and the job's worktree when the spec was accepted. This is not the repository's CONTEXT.md charter. It holds only what the spec names in inline code: look in the worktree for anything else, and for everything under Not found and Left out.";
+const PACK_NOT_FOUND = 'Named in the spec, but neither declared at column 0 with `function`, `class`, `const`, `let` or `var` (or assigned as `a.b =`) in a JavaScript or TypeScript source, nor a tracked file (it may be a type, a config key, a property, a local name or a typo):';
+const PACK_LEFT_OUT = 'Left out by the size cap: see Left out.';
+
+const memberLabel = (m) => `${m[1]}.${m[2] ?? m[3] ?? m[4]}`;
+const candidateKey = (c) => `${c.kind}\0${c.name}`;
+const cutLine = (line) => (line.length > LINE_MAX ? `${line.slice(0, LINE_MAX)} ...` : line);
+
+/** What one inline code span body names: `{ kind, name }` (kind path, member or name), or null. */
+function spanCandidate(raw) {
+  const body = raw.trim();
+  if (!body || body.length > SPAN_MAX) return null;
+  const path = citedPath(body);
+  if (path !== null && !path.startsWith('/') && !SCHEME_LIKE.test(path)) return { kind: 'path', name: path };
+  if (body.includes('/')) return null;
+  const member = body.match(MEMBER);
+  if (member && !RESERVED.has(member[1])) return { kind: 'member', name: memberLabel(member) };
+  const id = body.match(IDENT);
+  return id && !RESERVED.has(id[0]) ? { kind: 'name', name: id[0] } : null;
+}
+
+const lineCandidates = (line) => spanBodies(line).map(spanCandidate).filter(Boolean);
+
+/**
+ * The names and paths a spec puts in inline code outside fences and HTML comments: `[{ name, kind, line }]`, each kind
+ * and name once, in first-seen order, `line` the 1-based spec line of the first sighting. `[]` for anything but a string.
+ */
+export function specCodeNames(spec) {
+  if (typeof spec !== 'string') return [];
+  const found = new Map();
+  commentedLines(fenced(spec.replace(INVISIBLE, ''), true)).forEach((l, i) => {
+    if (l.inFence || l.commented) return;
+    for (const c of lineCandidates(l.line)) if (!found.has(candidateKey(c))) found.set(candidateKey(c), { name: c.name, kind: c.kind, line: i + 1 });
+  });
+  return [...found.values()];
+}
+
+/** The column-0 head a source line opens: a declared name (function, class, const, let, var) or an assigned member. */
+function headOf(line) {
+  const declared = line.match(DECLARED) || line.match(CLASS_HEAD);
+  if (declared) return { kind: 'name', name: declared[1] ?? declared[2] };
+  const member = line.match(MEMBER_HEAD);
+  return member ? { kind: 'member', name: memberLabel(member) } : null;
+}
+
+/**
+ * One pass over the sources (path order): every head by candidate key, and for each of `names`, the lines using it as a
+ * whole token, not after a single `.` and not the head that declares it, each with the head whose body it is in.
+ */
+function indexSources(sources, names) {
+  const heads = new Map();
+  const uses = new Map(names.map((n) => [n, []]));
+  for (const { path, lines } of sources) {
+    let open = null;
+    lines.forEach((line, index) => {
+      const head = headOf(line);
+      if (head) {
+        open = head.name;
+        const key = candidateKey(head);
+        if (!heads.has(key)) heads.set(key, []);
+        heads.get(key).push({ path, index });
+      } else if (!BODY_GOES_ON.test(line)) open = null;
+      for (const m of line.matchAll(TOKEN_RUN)) {
+        const list = uses.get(m[0]);
+        if (!list || (line[m.index - 1] === '.' && line[m.index - 2] !== '.')) continue;
+        if (head?.kind === 'name' && head.name === m[0]) continue;
+        const last = list.at(-1);
+        if (last?.path !== path || last.index !== index) list.push({ path, index, open });
+      }
+    });
+  }
+  return { heads, uses };
+}
+
+// A pack line: its text, where a secret on it came from (null: the pack's own line), and the uncut line it was cut from.
+const packLine = (text, origin = null, uncut = null) => ({ text, origin, uncut });
+const copied = (line, origin) => packLine(cutLine(line), origin, line.length > LINE_MAX ? line : null);
+const at = (path, index) => ({ path, line: index + 1 });
+
+function definitionEntry(c, def, lines, more) {
+  const head = at(def.path, def.index);
+  let top = def.index;
+  while (top > 0 && def.index - top < 10 && DOC_LINE.test(lines[top - 1])) top--;
+  let end = def.index + 1;
+  while (end < lines.length && BODY_GOES_ON.test(lines[end])) end++;
+  while (end > def.index + 1 && !lines[end - 1].trim()) end--;
+  const shownEnd = Math.min(end, def.index + 30);
+  const shown = [];
+  for (let k = top; k < shownEnd; k++) shown.push(copied(lines[k], at(def.path, k)));
+  if (end > shownEnd) shown.push(packLine(`... ${end - shownEnd} more lines`, head));
+  let longest = 2;
+  for (const l of shown) for (const [run] of l.text.matchAll(/`+/g)) longest = Math.max(longest, run.length);
+  const fence = '`'.repeat(longest + 1);
+  const out = [packLine(`### \`${c.name}\` (${def.path}:${head.line})`, head), packLine(''), packLine(fence), ...shown, packLine(fence)];
+  if (more) out.push(packLine(''), packLine(`\`${c.name}\` has ${more} more definition${more === 1 ? '' : 's'}, not shown.`, head));
+  return { label: `Definition of \`${c.name}\` (${def.path}:${head.line})`, origin: head, lines: out };
+}
+
+function callersEntry(c, defs, uses, sourceLines) {
+  const first = at(defs[0].path, defs[0].index);
+  const out = [packLine(`### Callers of \`${c.name}\``, first), packLine('')];
+  for (const u of uses.slice(0, 5)) {
+    const where = u.open === null ? 'at top level' : `in \`${u.open}\``;
+    const prefix = `- ${u.path}:${u.index + 1} ${where}: `;
+    const raw = sourceLines.get(u.path)[u.index];
+    const text = raw.trim();
+    out.push(packLine(prefix + cutLine(text), at(u.path, u.index), text.length > LINE_MAX ? raw : null));
+  }
+  if (uses.length > 5) out.push(packLine(`- and ${uses.length - 5} more`, first));
+  if (!uses.length) out.push(packLine('None found.'));
+  return { label: `Callers of \`${c.name}\``, origin: first, lines: out };
+}
+
+function traceEntry(step, specLines, locate) {
+  const origin = { path: 'spec.md', line: step.line + 1 };
+  const out = [packLine(`### Step ${step.number} (spec.md:${origin.line})`, origin), packLine('')];
+  const text = step.lines[0].replace(/^ {0,3}\d+[.)]/, '').trim();
+  out.push(packLine(cutLine(text), origin, text.length > LINE_MAX ? specLines[step.line] : null));
+  const seen = new Map();
+  for (const line of step.lines) for (const c of lineCandidates(line)) if (!seen.has(candidateKey(c))) seen.set(candidateKey(c), c);
+  if (seen.size) out.push(packLine(''));
+  for (const c of seen.values()) out.push(packLine(`- \`${c.name}\`: ${locate(c)}`, origin));
+  return { label: `Trace step ${step.number} (spec.md:${origin.line})`, origin, lines: out };
+}
+
+/** `{ limit, line }`: the cap cfg.contextPack.maxBytes sets, and the Size cap line that says so. */
+function packLimit(cfg) {
+  const section = isPlain(cfg) ? cfg.contextPack : undefined;
+  const raw = isPlain(section) ? section.maxBytes : undefined;
+  if (Number.isSafeInteger(raw) && raw >= 0) return { limit: raw, line: `Size cap: ${raw} bytes (\`contextPack.maxBytes\`).` };
+  return { limit: CONTEXT_PACK_BYTES, line: `Size cap: ${CONTEXT_PACK_BYTES} bytes (the default: \`contextPack.maxBytes\` is not a whole number of 0 or more).` };
+}
+
+/** The secrets in the pack's lines, by the origin of the line each fell on: `[{ rule, path, line }]`, once per rule, path and line. */
+function packSecrets(lines, text) {
+  const own = new Map(scanSecrets(text).map((h) => [h.line - 1, h.rule]));
+  const hits = [];
+  const seen = new Set();
+  lines.forEach((l, i) => {
+    const { path, line } = l.origin || { path: 'context.md', line: i + 1 };
+    const rules = [...(own.has(i) ? [own.get(i)] : []), ...(l.uncut === null ? [] : scanSecrets(l.uncut).map((h) => h.rule))];
+    for (const rule of rules) {
+      const key = `${rule}\0${path}\0${line}`;
+      if (!seen.has(key)) { seen.add(key); hits.push({ rule, path, line }); }
+    }
+  });
+  return hits;
+}
+
+/**
+ * The context pack spec-done writes as context.md: from `input` `{ spec, files, sources }` (sources `[{ path, text }]`),
+ * the spec's I/O trace steps, the definitions and callers of the names it puts in inline code, the tracked files it
+ * names, what matched nothing, and what the cfg.contextPack.maxBytes cap left out. Returns
+ * `{ text, reason, secrets, dropped, limit }`: text null with reason 'off' (a cap of 0), 'secret' (scanSecrets found
+ * something; secrets names rule and origin, never the text) or 'error'. Pure; never throws; the same input gives the same text.
+ */
+export function contextPack(input, cfg = DEFAULT_CONFIG) {
+  let limit = null;
+  try {
+    const cap = packLimit(cfg);
+    limit = cap.limit;
+    if (limit === 0) return { text: null, reason: 'off', secrets: [], dropped: [], limit };
+    const fields = isPlain(input) ? input : {};
+    const spec = typeof fields.spec === 'string' ? fields.spec.replace(INVISIBLE, '') : '';
+    const fileList = fields.files;
+    const files = new Set(Array.isArray(fileList) ? fileList.filter((f) => typeof f === 'string') : []);
+    const sourceList = fields.sources;
+    const sourceLines = new Map();
+    for (const s of Array.isArray(sourceList) ? sourceList : []) {
+      if (!isPlain(s)) continue;
+      const { path, text } = s;
+      if (typeof path === 'string' && typeof text === 'string' && !sourceLines.has(path)) sourceLines.set(path, normalise(text).split('\n'));
+    }
+    const sources = [...sourceLines].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, lines]) => ({ path, lines }));
+    const candidates = specCodeNames(spec);
+    const named = candidates.filter((c) => c.kind === 'name').map((c) => c.name);
+    const { heads, uses } = indexSources(sources, named);
+    const defsOf = (c) => (c.kind === 'path' ? [] : heads.get(candidateKey(c)) || []);
+    const locate = (c) => {
+      if (c.kind === 'path') return files.has(c.name) ? 'tracked file' : 'not found';
+      const defs = defsOf(c);
+      if (!defs.length) return 'not found';
+      const shown = defs.slice(0, 3).map((d) => `${d.path}:${d.index + 1}`).join(', ');
+      return defs.length > 3 ? `${shown}, and ${defs.length - 3} more` : shown;
+    };
+
+    const specLines = normalise(spec).split('\n');
+    const steps = ioTraceSteps(spec);
+    const definitions = candidates.filter((c) => c.kind !== 'path').flatMap((c) => {
+      const defs = defsOf(c);
+      return defs.slice(0, 3).map((d, i) => definitionEntry(c, d, sourceLines.get(d.path), i === 2 ? defs.length - 3 : 0));
+    });
+    const callers = candidates.filter((c) => c.kind === 'name' && defsOf(c).length).map((c) => callersEntry(c, defsOf(c), uses.get(c.name), sourceLines));
+    const fileEntries = candidates.filter((c) => c.kind === 'path' && files.has(c.name)).map((c) => {
+      const origin = { path: 'spec.md', line: c.line };
+      return { label: `File \`${c.name}\``, origin, lines: [packLine(`- \`${c.name}\``, origin)] };
+    });
+    const missing = candidates.filter((c) => (c.kind === 'path' ? !files.has(c.name) : !defsOf(c).length));
+    const notFound = missing.length ? [{
+      label: 'Not found list',
+      origin: { path: 'spec.md', line: missing[0].line },
+      lines: [packLine(PACK_NOT_FOUND), packLine(''), ...missing.map((c) => packLine(`- \`${c.name}\``, { path: 'spec.md', line: c.line }))],
+    }] : [];
+    const sections = [
+      { title: 'I/O trace', entries: (steps || []).map((s) => traceEntry(s, specLines, locate)), empty: steps ? "The spec's I/O trace has no numbered step." : 'The spec has no I/O trace.' },
+      { title: 'Definitions', entries: definitions },
+      { title: 'Callers', entries: callers },
+      { title: 'Files', entries: fileEntries, joined: true },
+      { title: 'Not found', entries: notFound },
+    ];
+
+    const header = [packLine('# Context pack'), packLine(''), packLine(PACK_BUILT), packLine(''), packLine(cap.line)];
+    const bytes = (lines) => Buffer.byteLength(lines.map((l) => l.text).join('\n'), 'utf8');
+    let total = bytes(header);
+    const dropped = [];
+    for (const e of sections.flatMap((s) => s.entries)) {
+      const size = bytes(e.lines);
+      e.kept = total + size <= limit;
+      if (e.kept) total += size;
+      else dropped.push(e);
+    }
+    const lines = [...header];
+    for (const { title, entries, empty = 'None.', joined } of sections) {
+      lines.push(packLine(''), packLine(`## ${title}`), packLine(''));
+      const kept = entries.filter((e) => e.kept);
+      kept.forEach((e, i) => lines.push(...(i && !joined ? [packLine('')] : []), ...e.lines));
+      if (!kept.length) lines.push(packLine(entries.length ? PACK_LEFT_OUT : empty));
+    }
+    if (dropped.length) {
+      lines.push(packLine(''), packLine('## Left out'), packLine(''), packLine('The size cap left these out. Read them in the worktree:'), packLine(''));
+      for (const e of dropped) lines.push(packLine(`- ${e.label}`, e.origin));
+    }
+    const text = `${lines.map((l) => l.text).join('\n')}\n`;
+    const labels = dropped.map((e) => e.label);
+    const secrets = packSecrets(lines, text);
+    if (secrets.length) return { text: null, reason: 'secret', secrets, dropped: labels, limit };
+    return { text, reason: null, secrets: [], dropped: labels, limit };
+  } catch {
+    return { text: null, reason: 'error', secrets: [], dropped: [], limit: null };
+  }
+}
+
+/** The sentence spec-done appends to its report for a contextPack result: '' when the pack has text, else why it is not written. */
+export function contextPackNote(result) {
+  const why = (text) => ` context.md not written: ${text}.`;
+  try {
+    if (!isPlain(result)) return why('the pack could not be built');
+    if (typeof result.text === 'string') return '';
+    if (result.reason === 'off') return why('contextPack.maxBytes is 0');
+    if (result.reason !== 'secret') return why('the pack could not be built');
+    const hits = (Array.isArray(result.secrets) ? result.secrets : []).filter(isPlain).map((h) => `${h.rule} at ${h.path}:${h.line}`);
+    if (!hits.length) return why('the secrets scan found a likely secret');
+    const more = hits.length > 5 ? `, and ${hits.length - 5} more` : '';
+    return why(`the secrets scan found ${hits.slice(0, 5).join(', ')}${more}`);
+  } catch {
+    return why('the pack could not be built');
+  }
 }
 
 /** A probe Input as compared: NFKC, no invisible or control characters, backticks or emphasis marks, one space, lower case. */
