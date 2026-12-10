@@ -76,6 +76,7 @@ import {
   grillFormatProblems,
   hostWaitDeadline,
   hostWaitSlice,
+  inputTokenStats,
   isBlocking,
   isCodeDecision,
   isDependencyManifest,
@@ -133,6 +134,7 @@ import {
   sloppyEntry,
   sloppyTally,
   slugify,
+  splitTime,
   stageDurations,
   stalledJobs,
   summarizeTestOutput,
@@ -2192,14 +2194,18 @@ commands.list = ({ flags }) => {
   }
 };
 
-commands.stats = () => {
+commands.stats = ({ flags }) => {
+  // Checked before anything is read, so a bad date fails fast whatever state the jobs are in.
+  const split = flags.split === undefined ? null : splitTime(flags.split);
+  if (flags.split !== undefined && split === null) fail('stats --split takes a date: YYYY-MM-DD, or a UTC time such as 2026-12-01T09:30:00Z.');
   const lessons = loadLessons();
   const promoted = lessonsToPromote(lessons, cfg).map((l) => {
     const { state, kind, issue } = promotionOf(l, cfg);
     return { id: l.id, seen: l.seen, text: l.text, state, kind, issue };
   });
   const lessonsLanded = lessons.filter((l) => promotionOf(l, cfg)?.state === 'landed').length;
-  say(JSON.stringify({ ...computeStats(listJobs(), cfg.pricing), lessons: lessons.length, lessonsToPromote: promoted, lessonsLanded }, null, 2));
+  const jobs = listJobs();
+  say(JSON.stringify({ ...computeStats(jobs, cfg.pricing), lessons: lessons.length, lessonsToPromote: promoted, lessonsLanded, inputTokens: inputTokenStats(jobs, split) }, null, 2));
 };
 
 // Prints the pull request description exactly as it will be posted, for a human or an agent to check.
@@ -2477,7 +2483,8 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   learned <job> [<job> ...] | --pending   The retro over finished jobs is done; files lesson tickets once
   pr-preview <job>                        Check pr.md and print the pull request description as it will be posted
   brief <job> [--role <role>]             Print the job's brief, or one stage's (intake, design, spec, grill, builder, reviewers)
-  next <job> | status [job] | list | stats`);
+  stats [--split <date>]                  Totals across jobs as JSON; --split adds input tokens and cache-read share for jobs finished before <date> (YYYY-MM-DD or a UTC time) and on or after it
+  next <job> | status [job] | list`);
 
 const [cmd = 'help', ...rest] = process.argv.slice(2);
 if (!commands[cmd]) fail(`Unknown command "${cmd}". Run: ${SELF} help`);
