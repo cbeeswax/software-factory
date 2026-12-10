@@ -1,6 +1,6 @@
 // Everything that touches the outside world: the filesystem, git, gh, and shell commands.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -88,6 +88,23 @@ export function sh(cmd, cwd) {
   const started = Date.now();
   const r = spawnSync(cmd, { cwd, shell: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, CI: '1' } });
   return { code: r.status === null ? 1 : r.status, out: `${r.stdout || ''}${r.stderr || ''}`, ms: Date.now() - started };
+}
+
+/**
+ * The worktree's tracked files and the sources spec-done reads from them: `{ files, sources }`, files every path
+ * `git ls-files -z` lists, in git's order, sources `[{ path, text }]` for each path `pick(files)` returns that is a
+ * regular file, read as UTF-8 (invalid bytes become U+FFFD). A link, a deleted path and a path that cannot be read are
+ * skipped: following a link to a pipe could hang spec-done. A falsy or missing worktree gives `{ files: [], sources: [] }`.
+ */
+export function worktreeSources(worktree, pick) {
+  if (!worktree || !existsSync(worktree)) return { files: [], sources: [] };
+  const files = git(['ls-files', '-z'], worktree).split('\0').filter(Boolean);
+  const sources = [];
+  for (const path of pick(files)) {
+    const file = join(worktree, path);
+    try { if (lstatSync(file).isFile()) sources.push({ path, text: readFileSync(file, 'utf8') }); } catch { /* deleted or unreadable */ }
+  }
+  return { files, sources };
 }
 
 export function jobDir(id) { return join(JOBS_DIR, id); }
