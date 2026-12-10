@@ -73,6 +73,7 @@ import {
   explainSpend,
   extendLessonSet,
   failureSignature,
+  filedChild,
   findMark,
   finishPrDescription,
   formatDuration,
@@ -899,22 +900,24 @@ commands.split = ({ _ }) => {
     return report(job, `Split into ${order.length} local tickets. They start through queue.`);
   }
   // Created in dependency order, and remembered as we go (each number with its classification, in one save) so a retry never files a ticket twice.
-  job.children = job.children || {};
-  // A hand-edited value that is not an object is replaced, so the assignment below can neither throw nor be lost.
-  const kept = job.childClassifications;
-  job.childClassifications = kept !== null && typeof kept === 'object' && !Array.isArray(kept) ? kept : {};
+  // A hand-edited children or childClassifications that is not an object is replaced, so the assignments below can
+  // neither throw nor be lost. Ticket keys are read as own properties only: a key such as `constructor` is not inherited.
+  const plain = (v) => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  job.children = plain(job.children);
+  job.childClassifications = plain(job.childClassifications);
+  const issueOf = (k) => (Object.hasOwn(job.children, k) ? job.children[k] : undefined);
   for (const key of order) {
-    if (job.children[key]) continue;
+    if (filedChild(job.children, key) !== null) continue;
     const t = tickets.find((x) => x.key === key);
     const rated = ratingOf(t.classification);
-    const deps = t.dependsOn.map((d) => `#${job.children[d]}`);
+    const deps = t.dependsOn.map((d) => `#${issueOf(d)}`);
     const body = `${t.body.trim()}\n\n---\nPart of #${job.issue}.${deps.length ? `\nDepends on ${deps.join(', ')}` : ''}`;
     const url = gh(['issue', 'create', '--title', t.title, '--label', cfg.label, '--body-file', '-'], { input: hostText(job, body) }).split(/\r?\n/).pop();
     job.children[key] = Number(url.split('/').pop());
     if (rated !== undefined) job.childClassifications[key] = rated;
     saveJob(job);
   }
-  comment(job, `too big for one job, so it was split into ${order.map((k) => `#${job.children[k]}`).join(', ')}. They are built in dependency order; this ticket stays open to track them.`);
+  comment(job, `too big for one job, so it was split into ${order.map((k) => `#${issueOf(k)}`).join(', ')}. They are built in dependency order; this ticket stays open to track them.`);
   ghTry(['issue', 'edit', String(job.issue), '--remove-label', cfg.label]);
   transition(job, 'split', `split into ${order.length} tickets`);
   cleanupWorktree(job);

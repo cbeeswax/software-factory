@@ -3609,7 +3609,8 @@ function trackerToSplit(r) {
 
 // The titles of the `issue create` calls logged. A body is logged without a final line break, so the next call can
 // follow it on the same line: match the calls, not lines.
-const issueCreates = (h) => [...h.log().matchAll(/issue create --title (.+?) --label /g)].map((m) => m[1]);
+const createsIn = (text) => [...text.matchAll(/issue create --title (.+?) --label /g)].map((m) => m[1]);
+const issueCreates = (h) => createsIn(h.log());
 
 test('tracker split: each filed ticket\'s rating is recorded beside its number, and the parent stays a tracker parent (AC10, AC11)', () => {
   const r = makeRepo();
@@ -3664,6 +3665,90 @@ test('tracker split: a hand-edited childClassifications cannot break the split (
       assert.deepEqual(issueCreates(h), ['Billing API', 'Billing docs', 'Billing page'], 'each ticket is filed once');
     } finally { r.cleanup(); }
   }
+});
+
+// ---------------------------------------------------------------- tracker split: a ticket counts as filed only by its own number (#293)
+
+/** Issue 7, marked split at intake, with tickets keyed `constructor` and `ui` (ui depends on constructor). */
+function constructorToSplit(r) {
+  const h = makeHost(r);
+  assert.equal(r.job('create', '7', '--no-setup').code, 0);
+  const id = '7-add-a';
+  r.jobFile(id, 'tickets.json', JSON.stringify([tk('constructor', 'Billing API'), tk('ui', 'Billing page', ['constructor'])]));
+  assert.equal(r.job('intake', id, '--decision', 'split', '--reason', 'pieces').code, 0);
+  return { h, id };
+}
+
+// The parent comments logged, each to the end of its line. Like issueCreates, match the calls: one can follow a body on its line.
+const parentComments = (text) => [...text.matchAll(/issue comment 7 --body .*/g)].map((m) => m[0]);
+
+test('tracker split: a ticket keyed constructor is filed, not read as the inherited Object (#293 AC2)', () => {
+  const r = makeRepo();
+  try {
+    const { h, id } = constructorToSplit(r);
+    const split = r.job('split', id);
+    assert.equal(split.code, 0, split.out);
+    const log = h.log();
+    assert.deepEqual(issueCreates(h), ['Billing API', 'Billing page']);
+    assert.match(log.slice(log.indexOf('issue create --title Billing page')), /Part of #7\.\nDepends on #101/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.children], ['split', { constructor: 101, ui: 102 }]);
+    assert.ok(parentComments(log).some((l) => l.includes('split into #101, #102.')), log);
+    assert.doesNotMatch(log, /function Object/);
+    assert.doesNotMatch(jobText(r, id, 'job.json'), /function Object/);
+  } finally { r.cleanup(); }
+});
+
+test('tracker split: a retry after a host failure files nothing twice when a key is constructor (#293 AC3)', () => {
+  const r = makeRepo();
+  try {
+    const { h, id } = constructorToSplit(r);
+    h.host({ create: { failAfter: 1 } });
+    const first = h.log().length;
+    assert.equal(r.job('split', id).code, 1);
+    assert.deepEqual(createsIn(h.log().slice(first)), ['Billing API', 'Billing page'], 'Billing page is logged, then refused');
+    assert.deepEqual([r.state(id).stage, r.state(id).children], ['decompose', { constructor: 101 }]);
+    h.host({ created: 101 });
+    const retry = h.log().length;
+    const again = r.job('split', id);
+    assert.equal(again.code, 0, again.out);
+    const since = h.log().slice(retry);
+    assert.deepEqual(createsIn(since), ['Billing page'], 'Billing API is not filed again');
+    assert.deepEqual(issueCreates(h), ['Billing API', 'Billing page', 'Billing page']);
+    assert.deepEqual(r.state(id).children, { constructor: 101, ui: 102 });
+    assert.match(since, /Depends on #101/);
+    assert.ok(parentComments(since).some((l) => l.includes('split into #101, #102.')), since);
+  } finally { r.cleanup(); }
+});
+
+test('tracker split: a hand-edited children that is not a plain object cannot break the split (#293 AC4)', () => {
+  for (const value of ['x', [], null]) {
+    const r = makeRepo();
+    try {
+      const { h, id } = trackerToSplit(r);
+      r.jobFile(id, 'job.json', JSON.stringify({ ...r.state(id), children: value }, null, 2));
+      const split = r.job('split', id);
+      assert.equal(split.code, 0, `${JSON.stringify(value)}: ${split.out}`);
+      const s = r.state(id);
+      assert.equal(s.stage, 'split');
+      assert.deepEqual(s.children, { api: 101, docs: 102, ui: 103 }, JSON.stringify(value));
+      assert.deepEqual(issueCreates(h), ['Billing API', 'Billing docs', 'Billing page'], 'each ticket is filed once');
+    } finally { r.cleanup(); }
+  }
+});
+
+test('tracker split: an own value that is not a positive safe integer is filed again (#293 AC5)', () => {
+  const r = makeRepo();
+  try {
+    const { h, id } = trackerToSplit(r);
+    r.jobFile(id, 'job.json', JSON.stringify({ ...r.state(id), children: { api: '101', docs: 102 } }, null, 2));
+    h.host({ created: 102 });
+    const split = r.job('split', id);
+    assert.equal(split.code, 0, split.out);
+    assert.deepEqual(issueCreates(h), ['Billing API', 'Billing page'], 'docs is not filed again');
+    assert.deepEqual(r.state(id).children, { api: 103, docs: 102, ui: 104 });
+    assert.ok(parentComments(h.log()).some((l) => l.includes('split into #103, #102, #104.')), h.log());
+  } finally { r.cleanup(); }
 });
 
 test('tracker child: a recorded child starts planned and its issue cannot change the rating; others run intake (AC13 to AC16)', () => {
