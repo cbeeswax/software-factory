@@ -956,6 +956,58 @@ test('host: every issue comment has the local roots blanked, and local state kee
   } finally { r.cleanup(); }
 });
 
+// A home folder no real machine has, built from pieces in the platform's own spelling (#218).
+const PIECED_HOME = process.platform === 'win32' ? ['C:', 'Users', 'zqxfactoryuser'].join('\\') : ['', 'home', 'zqxfactoryuser'].join('/');
+// Each spelling blankRoots covers for a root (as given, all `/`, all `\`), lower-cased.
+const rootForms = (p) => [p, p.replaceAll('\\', '/'), p.replaceAll('/', '\\')].map((f) => f.toLowerCase());
+const assertNoRoots = (text, roots) => {
+  for (const needle of roots.flatMap(rootForms)) assert.ok(!text.toLowerCase().includes(needle), `${needle} in:\n${text}`);
+};
+// The text a stub-host log holds from the line that starts `call` to the next gh call after it.
+const loggedBody = (log, call) => {
+  const from = log.indexOf(`\n${call}`) + 1;
+  assert.ok(from > 0, `${call} was not logged`);
+  const next = log.slice(from).search(/\n(?:pr|issue|label) [a-z]+ /);
+  return next < 0 ? log.slice(from) : log.slice(from, from + next);
+};
+
+test('host: the pull request body is posted, edited and previewed with the local roots blanked, and pr.md keeps them (#218)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  Object.assign(r.env, { HOME: PIECED_HOME, USERPROFILE: PIECED_HOME });
+  try {
+    const id = toBuild(r, 7);
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'a\n');
+    const { worktree } = r.state(id);
+    const roots = [r.root, worktree, PIECED_HOME];
+    const notes = `Notes live in ${r.root}/notes/a.md, ${worktree}/b.md and ${PIECED_HOME}/c.md.`;
+    const blanked = 'Notes live in <root>/notes/a.md, <root>/b.md and <root>/c.md.';
+    const pr = PR_DESCRIPTION.replace('### Why\n', `### Why\n${notes}\n`);
+    r.jobFile(id, 'pr.md', pr);
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    passAllReviews(r, id);
+    const created = loggedBody(h.log(), 'pr create ');
+    assert.ok(created.includes(blanked), created);
+    assertNoRoots(created, roots);
+    assert.equal(jobText(r, id, 'pr.md'), pr, 'pr.md keeps the raw paths');
+
+    const preview = r.job('pr-preview', id);
+    assert.equal(preview.code, 0, preview.out);
+    assert.ok(preview.out.includes(blanked), preview.out);
+    assertNoRoots(preview.out, roots);
+
+    onMain(r, 'b.txt', 'b\n');
+    r.g('push', '-q', 'origin', 'main');
+    r.job('approve', id, '--decision', 'merge', '--reason', 'ok');
+    const log = h.log();
+    assert.equal(log.split('\n').filter((l) => l === 'pr edit 7 --body-file -').length, 1, log);
+    const edited = loggedBody(log, 'pr edit 7 --body-file -');
+    assert.ok(edited.includes(blanked), edited);
+    assertNoRoots(edited, roots);
+  } finally { r.cleanup(); }
+});
+
 test('host: the merge is pinned to the reviewed commit, a refusal waits, and a stale view still merges with the pin (#30, #37)', () => {
   const r = makeRepo();
   const h = makeHost(r);
@@ -3481,6 +3533,26 @@ test('split: with GitHub on, tickets are filed on the tracker in dependency orde
     assert.deepEqual([s.stage, s.children, s.tickets], ['split', { api: 101, ui: 102 }, undefined]);
     assert.ok(log.includes('issue edit 7 --remove-label factory\n'));
     assert.match(r.job('next', id).out, /^DONE: job is split\.$/m);
+  } finally { r.cleanup(); }
+});
+
+test('split: with GitHub on, a child ticket is filed with the local roots blanked, and tickets.json keeps them (#218)', () => {
+  const r = makeRepo();
+  try {
+    const { h, id } = issueToSplit(r);
+    const notes = `Notes in ${r.root}/notes/t.md and ${PIECED_HOME}/u.md.`;
+    const tickets = JSON.stringify([{ ...tk('api', 'Billing API'), body: `${TICKET_BODY}
+${notes}` }, tk('ui', 'Billing page', ['api'])]);
+    r.jobFile(id, 'tickets.json', tickets);
+    assert.equal(r.job('intake', id, '--decision', 'split', '--reason', 'pieces').code, 0);
+    Object.assign(r.env, { HOME: PIECED_HOME, USERPROFILE: PIECED_HOME });
+    const split = r.job('split', id);
+    assert.equal(split.code, 0, split.out);
+    const log = h.log();
+    const filed = log.slice(log.indexOf('issue create --title Billing API'));
+    assert.ok(loggedBody(log, 'issue create --title Billing API').includes('Notes in <root>/notes/t.md and <root>/u.md.'), filed);
+    assertNoRoots(filed, [r.root, PIECED_HOME]);
+    assert.equal(jobText(r, id, 'tickets.json'), tickets, 'tickets.json keeps the raw paths');
   } finally { r.cleanup(); }
 });
 
