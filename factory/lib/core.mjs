@@ -52,7 +52,7 @@ export const DEFAULT_CONFIG = {
     // Who reviews a round that only resolved a conflict with a moved base (see decidePanel).
     conflictOnly: ['code'],
   },
-  // Which changed paths touch which surface. The gate adds a surface (and the reviewers it routes) that intake missed.
+  // Which changed paths touch which surface. The gate adds a surface (and the reviewers it routes) that the job's classification (intake's or a pre-scoped ticket's) missed.
   // Matching ignores case. Only keys in SURFACES count; a project's list replaces the default for that surface.
   surfacePaths: {
     deps: ['**/package.json', '**/package-lock.json', '**/npm-shrinkwrap.json', '**/pnpm-lock.yaml', '**/yarn.lock',
@@ -262,6 +262,9 @@ export const DEFAULT_CONFIG = {
       'specSectionDiff',
       'touchedSections',
       'fullReadAbove',
+      'decideTicketIntake',
+      'acceptedPlan',
+      'classificationProblems',
       'decideReworkScope',
       'documentCitations',
       'citationBlobPaths',
@@ -522,7 +525,7 @@ export function jobOnlyFindings(main, own) {
   return own.filter((f) => !reported.has(JSON.stringify(f)));
 }
 
-/** Which reviewers a job gets, and on which model. Decided once, at intake, from risk and surfaces. */
+/** Which reviewers a job gets, and on which model. Decided once, at intake (or when a pre-scoped ticket's child is created), from risk and surfaces. */
 export function route({ risk, surfaces = [], type = 'feature', pain = 'low' }, cfg = DEFAULT_CONFIG) {
   const r = cfg.routing;
   const playbook = (cfg.playbooks && cfg.playbooks[type]) || {};
@@ -575,7 +578,7 @@ export function surfacesFromPaths(files, cfg = DEFAULT_CONFIG) {
 /**
  * What the diff adds to a job's routing, decided at each gate pass. Add-only: never removes, reorders or re-models a
  * surface or reviewer. A reviewer is added only when the added surfaces bring it: route() of the job's own surfaces
- * does not name it and the job does not have it, so a config change since intake never adds one.
+ * does not name it and the job does not have it, so a config change since the job was planned never adds one.
  */
 export function decideReroute({ job, files } = {}, cfg = DEFAULT_CONFIG) {
   const surfaces = Array.isArray(job?.surfaces) ? [...job.surfaces] : [];
@@ -615,7 +618,7 @@ export function needsPlanReview({ risk, pain }, cfg = DEFAULT_CONFIG) {
 }
 
 /**
- * Is a human plan review still ahead of this job: intake planned one (`job.planReview`) or the config now asks for one,
+ * Is a human plan review still ahead of this job: its plan (from intake or a pre-scoped ticket) has one (`job.planReview`) or the config now asks for one,
  * and nobody has approved the plan yet? A later config change can add a plan review but never cancel a planned one.
  */
 export function planReviewAhead(job, cfg = DEFAULT_CONFIG) {
@@ -1589,7 +1592,7 @@ export function renderResolvedConflicts(files) {
   return `## Base conflicts the gate resolved\n\n${lines.join('\n')}`;
 }
 
-/** The reviewers for one round: the round's recorded panel, or the full intake panel when none was recorded. */
+/** The reviewers for one round: the round's recorded panel, or the job's full planned panel when none was recorded. */
 export function roundReviewers(job, round = job.round) {
   const panel = job.panels?.[round];
   if (!panel) return job.reviewers;
@@ -3274,7 +3277,7 @@ export function retroReason(job) {
 // ---------------------------------------------------------------- planning a job
 
 /**
- * Turns intake's classification into the job's whole plan: which stages run, who reviews,
+ * Turns a classification (intake's, or a pre-scoped ticket's) into the job's whole plan: which stages run, who reviews,
  * how the work should be approached, and which skills fit. Decided once, in code.
  */
 export function planJob({ type, risk, pain, surfaces = [] }, cfg = DEFAULT_CONFIG) {
@@ -3285,6 +3288,73 @@ export function planJob({ type, risk, pain, surfaces = [] }, cfg = DEFAULT_CONFI
   const planReview = needsPlanReview({ risk, pain }, cfg);
   const stages = ['intake', ...(design ? ['design'] : []), 'spec', ...(specCheck ? ['spec check'] : []), ...(planReview ? ['human plan review'] : []), 'build', 'gate', `review (${reviewers.map((r) => r.name).join(', ')})`, 'approve'];
   return { design, specCheck, planReview, reviewers, autoMerge: pb.autoMerge !== false, approach: pb.approach, skills: pb.skills || {}, stages };
+}
+
+/**
+ * What an accepted classification assigns a job: the job fields, in the order commands.intake has always written them,
+ * and the stage it moves to. Used by intake's accept and by a pre-scoped ticket's child. Assumes a valid classification.
+ */
+export function acceptedPlan(classification, cfg = DEFAULT_CONFIG) {
+  const { type, risk, pain, surfaces } = classification;
+  const plan = planJob({ type, risk, pain, surfaces }, cfg);
+  const { design, specCheck, autoMerge, approach, skills, stages } = plan;
+  return {
+    stage: design ? 'design' : 'spec',
+    fields: { type, risk, pain, surfaces: [...surfaces], reviewers: plan.reviewers, planReview: plan.planReview, plan: { design, specCheck, autoMerge, approach, skills, stages } },
+  };
+}
+
+const PLAN_FAILED = 'No plan could be made from this classification with the current config.';
+
+/**
+ * Does a local split's child skip intake? Only when its ticket carries its own, valid `classification`: the child is
+ * then planned as an accepted intake would plan it (acceptedPlan), minus the intake stage, and marked classifiedBy
+ * 'decompose'. Otherwise it runs intake: rule no-classification, invalid-classification (with the problems), or
+ * plan-failed when the config cannot plan it. Never throws.
+ */
+export function decideTicketIntake(ticket, cfg = DEFAULT_CONFIG) {
+  try {
+    if (!isPlain(ticket) || !Object.hasOwn(ticket, 'classification') || ticket.classification === undefined) return { skip: false, rule: 'no-classification' };
+    const problems = classificationProblems(ticket.classification);
+    if (problems.length) return { skip: false, rule: 'invalid-classification', problems };
+    const { stage, fields } = acceptedPlan(ticket.classification, cfg);
+    const stages = fields.plan.stages.filter((s, i) => !(i === 0 && s === 'intake'));
+    return { skip: true, stage, fields: { ...fields, plan: { ...fields.plan, stages }, classifiedBy: 'decompose' } };
+  } catch {
+    return { skip: false, rule: 'plan-failed', problems: [PLAN_FAILED] };
+  }
+}
+
+/**
+ * The intake.md of a pre-scoped ticket's child: the decompose agent's rating, and a warning that no intake agent ran.
+ * facts: { title, key, parentId, parentTitle, classification }. Each value is written as one line of text.
+ */
+export function renderPrescopedIntake(facts) {
+  const f = isPlain(facts) ? facts : {};
+  const c = isPlain(f.classification) ? f.classification : {};
+  const text = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+  const surfaces = Array.isArray(c.surfaces) ? c.surfaces.map(text).join(', ') : text(c.surfaces);
+  const [key, parentId] = [text(f.key), text(f.parentId)];
+  return [
+    `# Intake: ${text(f.title)}`.trimEnd(),
+    '',
+    '**Decision:** accept (pre-scoped: no intake agent ran)',
+    `**Type:** ${text(c.type)}`,
+    `**Risk:** ${text(c.risk)}`,
+    `**Pain:** ${text(c.pain)}`,
+    `**Surfaces:** ${surfaces || 'nothing flagged'}`,
+    '',
+    '## Summary',
+    `This job is ticket "${key}" of job ${parentId} (${text(f.parentTitle)}). Its type, risk, pain and surfaces came from that job's decompose ticket, recorded in the parent's job.json. No intake agent checked this request against the code: treat issue.md as the request, not as verified findings, and check its claims yourself.`,
+    '',
+    '## Scope',
+    '- In: what issue.md describes.',
+    `- Out: what issue.md lists as out of scope, and the other tickets of job ${parentId}.`,
+    '',
+    '## Risks and open questions',
+    'The decompose agent rated this ticket and no intake agent reviewed the rating. If the work is riskier than rated, or touches surfaces it does not list, say so in your own output: the gate adds reviewers for surfaces the diff touches, but nothing raises the risk.',
+    '',
+  ].join('\n');
 }
 
 // ---------------------------------------------------------------- memory
@@ -3773,7 +3843,7 @@ export function renderBrief(job, lessons, cfg = DEFAULT_CONFIG, charter = [], ro
   if (role != null && !BRIEF_ROLES.includes(role)) throw new Error(`Unknown brief role ${JSON.stringify(role)}: expected one of ${BRIEF_ROLES.join(', ')}`);
   const plan = job.plan;
   const lines = [`# Job brief: ${job.title}`, '', 'Generated by the factory from the intake decision and the factory\'s memory. Read it before anything else.', ''];
-  // Lessons waiting for a check: in the full, spec and grill briefs once intake has planned the job, whoever they are for.
+  // Lessons waiting for a check: in the full, spec and grill briefs once the job is planned (by intake or from a pre-scoped ticket), whoever they are for.
   const waiting = isPlain(plan) && (!role || role === 'spec' || role === 'grill') ? waitingLessonsFor(job, lessons, cfg) : [];
   const listsWaiting = waiting.length ? ' It also lists every lesson waiting for a check, whoever it is for.' : '';
   if (role) lines.push(`This copy is for the ${AGENT_LABEL[role]}: only that stage's skills and the lessons for it and for everyone. The full brief is \`brief.md\`.${listsWaiting}`, '');
@@ -6393,9 +6463,48 @@ export function parseTrackerCommand(body, prefix = '/factory') {
   return { action: 'feedback', text: rest };
 }
 
+const CLASSIFICATION_KEYS = ['type', 'risk', 'pain', 'surfaces'];
+const PAINS = ['low', 'high'];
+
+/** A value read from tickets.json as JSON writes it, cut to 40 characters, for a problem message. */
+function writtenValue(v) {
+  let s;
+  try { s = JSON.stringify(v) ?? String(v); } catch { s = typeof v; }
+  return s.length > 40 ? `${s.slice(0, 40)}...` : s;
+}
+
+/** Each distinct written text of the values once, in first-seen order, joined by ", ". */
+const writtenOnce = (values) => [...new Set(values.map(writtenValue))].join(', ');
+
+/**
+ * What is wrong with a ticket's classification ({ type, risk, pain, surfaces }, nothing else, all four required, values
+ * compared exactly). Own properties only. [] when it is valid.
+ */
+function classificationProblems(value) {
+  if (!isPlain(value)) return ['"classification" must be an object with type, risk, pain and surfaces, or be left out.'];
+  const problems = [];
+  const unknown = Object.keys(value).filter((k) => !CLASSIFICATION_KEYS.includes(k));
+  if (unknown.length) problems.push(`"classification" has unknown key(s): ${writtenOnce(unknown)}. It takes only type, risk, pain and surfaces.`);
+  const has = (k) => Object.hasOwn(value, k) && value[k] !== undefined;
+  for (const k of CLASSIFICATION_KEYS) if (!has(k)) problems.push(`"classification" is missing "${k}".`);
+  for (const [k, allowed] of [['type', TYPES], ['risk', RISKS], ['pain', PAINS]]) {
+    if (has(k) && !allowed.includes(value[k])) problems.push(`"classification.${k}" must be one of: ${allowed.join(', ')}.`);
+  }
+  if (!has('surfaces')) return problems;
+  const surfaces = value.surfaces;
+  if (!Array.isArray(surfaces)) return [...problems, `"classification.surfaces" must be a list (empty if none) drawn from: ${SURFACES.join(', ')}.`];
+  const strange = surfaces.filter((s) => !SURFACES.includes(s));
+  if (strange.length) problems.push(`"classification.surfaces" has unknown surface(s): ${writtenOnce(strange)}. Allowed: ${SURFACES.join(', ')}.`);
+  const seen = new Set();
+  const repeated = new Set();
+  for (const s of surfaces) if (SURFACES.includes(s)) (seen.has(s) ? repeated : seen).add(s);
+  for (const s of seen) if (repeated.has(s)) problems.push(`"classification.surfaces" lists "${s}" more than once.`);
+  return problems;
+}
+
 /**
  * Checks the tickets a decompose run proposes, and puts them in an order where every ticket
- * comes after the ones it depends on.
+ * comes after the ones it depends on. A ticket may carry a classification, checked as decideTicketIntake checks it.
  */
 export function validateTickets(tickets) {
   const problems = [];
@@ -6412,6 +6521,7 @@ export function validateTickets(tickets) {
     if (String(t.title || '').trim().length < 5) problems.push(`${where}: needs a title.`);
     if (String(t.body || '').trim().length < 40) problems.push(`${where}: the body must say what to build and how to tell it is done.`);
     if (!Array.isArray(t.dependsOn)) problems.push(`${where}: "dependsOn" must be an array of keys (empty if none).`);
+    if (Object.hasOwn(t, 'classification') && t.classification !== undefined) problems.push(...classificationProblems(t.classification).map((p) => `${where}: ${p}`));
   }
   if (problems.length) return { problems, order: [] };
   for (const t of tickets) for (const d of t.dependsOn) {

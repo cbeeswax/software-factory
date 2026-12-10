@@ -27,6 +27,7 @@ import {
   TERMINAL,
   TRANSCRIPT_ID,
   TYPES,
+  acceptedPlan,
   addLesson,
   afterGrill,
   afterReviews,
@@ -60,6 +61,7 @@ import {
   decideReviewRanges,
   decideReworkScope,
   decideSpecScope,
+  decideTicketIntake,
   defersLessonTickets,
   detectedSloppy,
   earlierGapAnswers,
@@ -99,7 +101,6 @@ import {
   parseTrackerCommand,
   parseTranscriptUsage,
   pathsIn,
-  planJob,
   planReviewAhead,
   planStarts,
   promotionOf,
@@ -111,6 +112,7 @@ import {
   renderEvidence,
   renderFindings,
   renderLessons,
+  renderPrescopedIntake,
   renderReroute,
   renderResolvedConflicts,
   renderStall,
@@ -670,16 +672,28 @@ function createTicketJob({ _, flags }) {
     fail(`Ticket "${key}" cannot start yet: it waits on ${deps.join(', ')}.`);
   }
   if (t.state === 'dropped') fail(`Ticket "${key}" will not start: it depends on "${t.droppedBecause}", which was ${byKey.get(t.droppedBecause).state}.`);
-  const { body, dependsOn } = parent.tickets.find((x) => x.key === key);
+  const entry = parent.tickets.find((x) => x.key === key);
+  // A ticket the decompose agent rated is planned now; one without a usable rating runs intake.
+  const decided = decideTicketIntake(entry, cfg);
+  if (!decided.skip && decided.problems) say(`Ticket "${key}" starts at intake: ${decided.problems.join(' ')}`);
+  const planned = decided.skip ? {
+    stage: decided.stage,
+    fields: decided.fields,
+    note: `intake skipped: ticket "${key}" was pre-scoped by job ${parent.id}`,
+    intakeText: renderPrescopedIntake({ title: t.title, key, parentId: parent.id, parentTitle: parent.title, classification: entry.classification }),
+  } : null;
   startJob({
-    issue: null, url: null, title: t.title, setup: !flags['no-setup'],
-    issueText: `# ${t.title}\n\n${body}\n\n---\nPart of job ${parent.id} (${parent.title}), ticket "${key}".`,
-    extra: { parent: parent.id, ticket: key, dependsOn: dependsOn.map((d) => byKey.get(d).child) },
+    issue: null, url: null, title: t.title, setup: !flags['no-setup'], planned,
+    issueText: `# ${t.title}\n\n${entry.body}\n\n---\nPart of job ${parent.id} (${parent.title}), ticket "${key}".`,
+    extra: { parent: parent.id, ticket: key, dependsOn: entry.dependsOn.map((d) => byKey.get(d).child) },
   });
 }
 
-/** Claims the job's directory, cuts its worktree, and saves it in intake before setup runs. */
-function startJob({ issue, url, title, issueText, setup, extra = {} }) {
+/**
+ * Claims the job's directory, cuts its worktree, and saves it in intake (or, for a pre-scoped ticket, planned at design or spec) before setup runs.
+ * planned: null, or decideTicketIntake's stage and fields with the history note and the generated intake.md text.
+ */
+function startJob({ issue, url, title, issueText, setup, planned = null, extra = {} }) {
   const idBase = issue ? `${issue}-${slugify(title)}` : nextLocalId(listJobIds(), slugify(title));
   let id = idBase;
   for (let n = 2; existsSync(jobDir(id)); n++) id = `${idBase}-r${n}`;
@@ -704,13 +718,15 @@ function startJob({ issue, url, title, issueText, setup, extra = {} }) {
   }
 
   const now = new Date().toISOString();
+  const stage = planned ? planned.stage : 'intake';
   const job = {
     id, issue, url, title, source: issue ? 'issue' : 'local', branch, base, baseRef, worktree,
-    stage: 'intake', prevStage: null, waitingFor: null, round: 1, baseRounds: 0, specRound: 1, risk: null, pain: null, surfaces: [], reviewers: [],
+    stage, prevStage: null, waitingFor: null, round: 1, baseRounds: 0, specRound: 1, risk: null, pain: null, surfaces: [], reviewers: [],
     type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], specSignatures: [], settledSpecRounds: [], reviewSignatures: [], sloppyWork: [], usage: [], pr: null, createdAt: now, updatedAt: now,
-    history: [{ stage: 'intake', at: now }], ...extra,
+    history: [planned ? { stage, at: now, note: planned.note } : { stage, at: now }], ...planned?.fields, ...extra,
   };
   writeJobFile(job, 'issue.md', issueText);
+  if (planned) writeJobFile(job, 'intake.md', planned.intakeText);
   saveJob(job);
 
   if (setup) {
@@ -719,7 +735,7 @@ function startJob({ issue, url, title, issueText, setup, extra = {} }) {
     if (failed.length) writeJobFile(job, 'setup-failed.md', failed.map((f) => `## \`${f.cmd}\` exited ${f.code}\n\n\`\`\`\n${tail(f.out, 60)}\n\`\`\``).join('\n\n'));
   }
   label(job, [LABEL_RUNNING]);
-  comment(job, `picked up. Starting intake. To answer the factory while it waits on you, comment here starting with \`${cfg.tracker.commandPrefix}\`: \`${cfg.tracker.commandPrefix} approve\`, \`${cfg.tracker.commandPrefix} reject <why>\`, or \`${cfg.tracker.commandPrefix} <your answer or feedback>\`.`);
+  comment(job, `picked up. Starting ${job.stage}. To answer the factory while it waits on you, comment here starting with \`${cfg.tracker.commandPrefix}\`: \`${cfg.tracker.commandPrefix} approve\`, \`${cfg.tracker.commandPrefix} reject <why>\`, or \`${cfg.tracker.commandPrefix} <your answer or feedback>\`.`);
   report(job, `Created job ${id} on branch ${branch}.`);
 }
 
@@ -752,10 +768,12 @@ commands.intake = ({ _, flags }) => {
   const unknown = surfaces.filter((s) => !SURFACES.includes(s));
   if (unknown.length) fail(`Unknown surfaces: ${unknown.join(', ')}. Allowed: ${SURFACES.join(', ')}`);
   if (!existsSync(join(jobDir(job.id), 'intake.md'))) fail(`intake.md is missing from ${jobDir(job.id)}. The intake agent must write it before the job is accepted.`);
-  const plan = planJob({ type, risk, pain, surfaces }, cfg);
-  Object.assign(job, { type, risk, pain, surfaces, reviewers: plan.reviewers, planReview: plan.planReview, plan: { design: plan.design, specCheck: plan.specCheck, autoMerge: plan.autoMerge, approach: plan.approach, skills: plan.skills, stages: plan.stages } });
-  transition(job, plan.design ? 'design' : 'spec', reason);
-  comment(job, `accepted as a **${type}**. Risk **${risk}**, touches: ${surfaces.join(', ') || 'nothing flagged'}. Pipeline: ${plan.stages.join(' → ')}.`);
+  const { stage, fields } = acceptedPlan({ type, risk, pain, surfaces }, cfg);
+  Object.assign(job, fields);
+  // Re-planned by intake now, so no longer the decompose agent's rating.
+  delete job.classifiedBy;
+  transition(job, stage, reason);
+  comment(job, `accepted as a **${type}**. Risk **${risk}**, touches: ${surfaces.join(', ') || 'nothing flagged'}. Pipeline: ${fields.plan.stages.join(' → ')}.`);
   report(job, 'Accepted.');
 };
 
@@ -772,7 +790,11 @@ commands.split = ({ _ }) => {
     // A tracker split that a gh failure interrupted already filed issues: finishing it locally would build them twice.
     const filed = Object.values(job.children || {});
     if (filed.length) fail(`Job ${job.id} already filed tickets on the tracker (${filed.map((n) => `#${n}`).join(', ')}); finish the split with GitHub on.`);
-    job.tickets = order.map((key) => { const { title, body, dependsOn } = tickets.find((x) => x.key === key); return { key, title, body, dependsOn }; });
+    job.tickets = order.map((key) => {
+      const { title, body, dependsOn, classification: c } = tickets.find((x) => x.key === key);
+      // validateTickets checked the classification; copy its four keys in their order, and write none when it is absent.
+      return { key, title, body, dependsOn, ...(c === undefined ? {} : { classification: { type: c.type, risk: c.risk, pain: c.pain, surfaces: [...c.surfaces] } }) };
+    });
     transition(job, 'split', `split into ${order.length} local tickets`);
     cleanupWorktree(job);
     return report(job, `Split into ${order.length} local tickets. They start through queue.`);
@@ -1344,7 +1366,7 @@ function reworkScopeFacts(job) {
 }
 
 /**
- * Adds the surfaces and reviewers the diff touches but intake missed (decideReroute, add-only), records them in
+ * Adds the surfaces and reviewers the diff touches but the job's classification missed (decideReroute, add-only), records them in
  * job.reroutes, and says what was added under "## Re-route" in the gate file. Returns what was added.
  */
 function applyReroute(job, file, files) {

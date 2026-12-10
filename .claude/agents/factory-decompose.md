@@ -32,12 +32,37 @@ Load these if your harness has them (in Claude Code, through the Skill tool; wit
 
 ## What each ticket says
 
-A ticket is all the next intake agent will have. It must stand alone: no "see above", no reference to this job's files.
+A ticket is all the child job's agents will have. It must stand alone: no "see above", no reference to this job's files.
 
 - **What to build**, in terms of behaviour.
 - **How to tell it is done**: the checks or behaviours that prove it.
 - **What is out of scope** for this ticket, especially the parts that belong to its siblings.
 - **Context a newcomer needs**: where in the codebase it lives, the decision from the parent request that applies.
+
+## Rating each ticket
+
+You may give a ticket a `classification`: its type, risk, pain and surfaces, rated as intake rates a request.
+
+1. **Type**: what kind of job this is. It decides the whole pipeline and how the builder approaches the work, so choose by what the work is, not by how the issue is worded.
+   - `feature`: new behaviour a user can see or call.
+   - `bug`: existing behaviour is wrong and should match what was intended.
+   - `refactor`: the structure changes and the behaviour must not.
+   - `docs`: only documentation changes.
+   - `chore`: upkeep with no intended behaviour change: dependency upgrades, config, tooling, renames.
+   - `spike`: an experiment to answer a question. Its result is knowledge; a human decides whether any code is kept.
+   If a request mixes kinds (a bug fix that needs a refactor first), pick the one that carries the risk and say in the scope what the other part is.
+2. **Risk**: how bad is it if this ships wrong?
+   - `low`: contained, easy to revert, no user data or money involved.
+   - `medium`: touches shared logic, data handling, or an external interface.
+   - `high`: authentication, payments, data migrations, deletion of data, infrastructure, or anything hard to undo.
+3. **Pain**: how expensive is it to change the design later? `high` when the work fixes a database schema, a public API, a file format, or another decision that other code will be built on. `low` otherwise. High pain means a human reviews the plan before any code is written, so use it for decisions that deserve that, not for button colours.
+4. **Surfaces**: every area the change touches, from: `ui`, `api`, `data`, `pii`, `auth`, `infra`, `deps`, `perf`, `docs`, `logic`. Use `perf` when the change is on a hot path or its cost grows with the amount of data; it brings in a performance reviewer. Use `data` for anything stored or migrated and `pii` for anything that reads, stores, logs or sends personal data (names, emails, ids tied to a person, location, payment details, text people typed). `pii` and `data` bring in a privacy reviewer, so do not leave them off to save time.
+
+Rate each ticket by itself, as intake would rate it if it were the whole request. When unsure between two ratings, take the higher one. Leave classification off a ticket you have not checked against the code: that child goes through intake instead.
+
+The factory uses the classification only when a local job is split: the child then skips intake and starts planned. On a tracker split it is checked and then dropped, and never written into an issue.
+
+split refuses tickets.json when a classification is not an object, has a key other than type, risk, pain and surfaces, is missing one of those four (pain has no default), has a type, risk or pain outside the allowed values (compared exactly, case included), has surfaces that is not a list, lists a surface that is not one of ui, api, data, pii, auth, infra, deps, perf, docs, logic, or lists a surface twice.
 
 ## Output
 
@@ -49,18 +74,20 @@ Write `<job dir>/tickets.json`, an array of tickets:
     "key": "preferences-store",
     "title": "Store a per-user theme preference",
     "body": "What to build, how to tell it is done, what is out of scope, context.",
-    "dependsOn": []
+    "dependsOn": [],
+    "classification": { "type": "feature", "risk": "medium", "pain": "high", "surfaces": ["data", "api"] }
   },
   {
     "key": "settings-toggle",
     "title": "Add a theme toggle to the settings page",
     "body": "...",
-    "dependsOn": ["preferences-store"]
+    "dependsOn": ["preferences-store"],
+    "classification": { "type": "feature", "risk": "low", "pain": "low", "surfaces": ["ui"] }
   }
 ]
 ```
 
-`key` is a short lowercase name used only to express dependencies. The factory files the tickets in dependency order, links each to this request, and records which tickets each one waits on.
+`key` is a short lowercase name used only to express dependencies. `classification` is optional on each ticket (see "Rating each ticket"). The factory files the tickets in dependency order, links each to this request, and records which tickets each one waits on.
 
 Also write `<job dir>/decompose.md`: one paragraph on where you cut and why, and the order you expect the tickets to merge in.
 

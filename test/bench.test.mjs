@@ -111,6 +111,12 @@ test('each null-unsafe-claim case blocks only for its Never throws rules, and th
   for (const id of ['clean-no-claim', 'clean-not-a-function', 'clean-both-calls', 'clean-out-of-scope', 'clean-quoted-phrase', 'clean-io-trace']) assert.deepEqual(fired(id), [], id);
 });
 
+test('each prescoped-ticket case blocks only for an invalid classification, and the clean twins fire nothing', () => {
+  const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `prescoped-ticket/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
+  for (const id of ['no-pain', 'unknown-surface', 'unknown-risk', 'surfaces-string', 'extra-key']) assert.deepEqual(fired(id), ['prescope:block:invalid-classification'], id);
+  for (const id of ['clean-complete', 'clean-no-surfaces', 'clean-no-classification']) assert.deepEqual(fired(id), [], id);
+});
+
 test('each unasked-question case keeps the job for a human, and the clean twin fires nothing', () => {
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `unasked-question/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   for (const id of ['bare-protected-name', 'windows-path', 'loose-marker']) assert.deepEqual(fired(id), ['grill:human:auto-answer-held'], id);
