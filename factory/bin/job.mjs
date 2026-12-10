@@ -50,6 +50,7 @@ import {
   countedSpecRounds,
   countsAsRunning,
   decideApproval,
+  decideApprover,
   decideBaseCheck,
   decideGateBase,
   decideGateFailure,
@@ -75,6 +76,7 @@ import {
   hostWaitDeadline,
   hostWaitSlice,
   isBlocking,
+  isCodeDecision,
   isDependencyManifest,
   jobFiles as filesJobNames,
   jobOnlyFindings,
@@ -109,6 +111,7 @@ import {
   renderBriefs,
   renderCheck,
   renderCheckOutput,
+  renderCodeDecision,
   renderEvidence,
   renderFindings,
   renderLessons,
@@ -1561,6 +1564,7 @@ commands.verdict = ({ _, flags }) => {
   if (result.stage === 'approve') {
     // A passing round ends the problem, as a passing gate does: a later failed round compares with nothing.
     job.reviewSignatures = [];
+    clearCodeDecision(job);
     try { openPr(job); } catch (e) {
       // A push the remote refused may mean the branch moved during review: decide it like a moved head.
       const remote = e.push && job.pr ? remoteHead(job) : null;
@@ -1585,7 +1589,10 @@ commands.verdict = ({ _, flags }) => {
     }
     transition(job, 'approve');
     comment(job, `round ${job.round} reviews all passed (${summary}).${job.pr ? ` Pull request: ${job.pr.url}` : ''}${host}`);
-    return report(job, 'All reviewers passed.');
+    const approver = decideApprover({ job, files: touchedPaths(job) }, cfg);
+    if (approver.run) return report(job, 'All reviewers passed.');
+    escalateByRules(job, approver.reasons);
+    return report(job, 'All reviewers passed. Escalated to a human by the rules; the approver did not run.');
   }
   if (result.stall) {
     recordSloppy(job, detectedSloppy('review-loop', { rules: result.stall.rules, failed: result.failed }));
@@ -1601,6 +1608,30 @@ commands.verdict = ({ _, flags }) => {
   transition(job, 'build', `rework after review: ${result.failed.join(', ')}`);
   report(job, `Review failed (${result.failed.join(', ')}). The builder must address review-${result.round - 1}-*.md.`);
 };
+
+/**
+ * A rule already needs a human, so the approver does not run: write the factory's own decision.md, record the
+ * approval as decided by code, and wait for a human. A decision.md that cannot be written is noted, not fatal: the
+ * pull request is already pushed, and the outcome (a human) does not depend on the file.
+ */
+function escalateByRules(job, reasons) {
+  let note = '';
+  try { writeJobFile(job, 'decision.md', renderCodeDecision(job, reasons)); } catch (e) { note = ` decision.md could not be written (${e.code || 'error'}).`; }
+  job.approval = { decidedBy: 'code', recommendation: null, reason: '', escalations: reasons, round: job.round, at: new Date().toISOString() };
+  blockJob(job, `Approval needed: ${reasons.join('. ')}. The approver did not run: the rules already need a human.${note}${job.pr ? ` Review ${job.pr.url}` : ''}`, 'approval');
+}
+
+/** A file's text, or '' when it is missing or unreadable (a directory included). */
+function readJobText(file) {
+  try { return readFileSync(file, 'utf8'); } catch { return ''; }
+}
+
+/** Removes an earlier round's code-written decision.md and its record, so neither outlives the round that wrote them. */
+function clearCodeDecision(job) {
+  const file = join(jobDir(job.id), 'decision.md');
+  if (isCodeDecision(readJobText(file))) try { unlinkSync(file); } catch { /* the next verdict tries again */ }
+  if (job.approval?.decidedBy === 'code') delete job.approval;
+}
 
 const short = (sha) => String(sha).slice(0, 7);
 
@@ -1824,9 +1855,11 @@ commands.approve = ({ _, flags }) => {
   requireStage(job, 'approve');
   if (waitingOnChecks(job)) fail(`Job ${job.id} is waiting for the host's checks, and its merge is already approved (by ${job.checksWait.by}). Run: ${SELF} merge ${job.id}`);
   if (!['merge', 'escalate'].includes(flags.decision)) fail('--decision must be merge or escalate');
-  if (!existsSync(join(jobDir(job.id), 'decision.md'))) fail(`decision.md is missing from ${jobDir(job.id)}. The approver must write it before its recommendation is recorded.`);
+  const decision = join(jobDir(job.id), 'decision.md');
+  if (!existsSync(decision)) fail(`decision.md is missing from ${jobDir(job.id)}. The approver must write it before its recommendation is recorded.`);
+  if (isCodeDecision(readJobText(decision))) fail('decision.md was written by the factory, not the approver. The approver must write its own decision.md before its recommendation is recorded.');
   const verdict = decideApproval({ job, recommendation: flags.decision, files: touchedPaths(job) }, cfg);
-  job.approval = { recommendation: flags.decision, reason: flags.reason === true ? '' : flags.reason || '', escalations: verdict.reasons, at: new Date().toISOString() };
+  job.approval = { decidedBy: 'approver', round: job.round, recommendation: flags.decision, reason: flags.reason === true ? '' : flags.reason || '', escalations: verdict.reasons, at: new Date().toISOString() };
   if (verdict.merge) return tryMerge(job, 'factory');
   const why = [...verdict.reasons, job.approval.reason].filter(Boolean).join('. ');
   blockJob(job, `Approval needed: ${why}.${job.pr ? ` Review ${job.pr.url}` : ''}`, 'approval');

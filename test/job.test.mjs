@@ -11,10 +11,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   BRIEF_ROLES,
+  CODE_DECISION_TITLE,
   DEFAULT_CONFIG,
   afterGrill,
+  isCodeDecision,
   parseGrill,
   renderBriefs,
+  renderCodeDecision,
   renderPrescopedIntake,
   specSubstance,
 } from '../factory/lib/core.mjs';
@@ -186,14 +189,23 @@ function specDone(r, id, result = 'clear') {
   return r.job('grill', id, '--result', result, '--summary', 'checked');
 }
 
-// Every reviewer passes, and the approver writes its decision, so `approve` can follow.
-function passAllReviews(r, id) {
+// Every reviewer passes; returns the last verdict's output.
+function passReviews(r, id) {
   const { round, reviewers, panels } = r.state(id);
+  let last;
   for (const name of panels?.[round]?.reviewers ?? reviewers.map((rv) => rv.name)) {
     r.jobFile(id, `review-${round}-${name}.md`, review('pass', 'ok'));
-    assert.equal(r.job('verdict', id, name, 'pass', '--summary', 'ok').code, 0);
+    last = r.job('verdict', id, name, 'pass', '--summary', 'ok');
+    assert.equal(last.code, 0, last.out);
   }
-  r.jobFile(id, 'decision.md', '# Decision\n');
+  return last;
+}
+
+// Every reviewer passes, and when the job waits for the approver, the approver writes its decision, so `approve` can
+// follow. A job a rule already sends to a human keeps the factory's own decision.md (#275).
+function passAllReviews(r, id) {
+  passReviews(r, id);
+  if (r.state(id).stage === 'approve') r.jobFile(id, 'decision.md', '# Decision\n');
 }
 
 // A job built, gated and reviewed, waiting for `approve`.
@@ -313,7 +325,6 @@ test('base check: a human who approved is not asked again when the base merges c
   const r = makeRepo({ approval: { auditRate: 0, autoMerge: true, escalatePaths: ['billing.txt'] } });
   try {
     const id = toApprove(r, 'Touch billing', 'billing.txt', '10\n');
-    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Escalated to a human/);
     assert.equal(r.state(id).waitingFor, 'approval');
     const tip = onMain(r, 'b.txt', 'b\n');
     assert.match(r.job('approve-human', id).out, /Merged \(human\)/);
@@ -948,8 +959,7 @@ test('host: the merge is pinned to the reviewed commit, a refusal waits, and a s
     const pinned = r.state(id).lastGate.head;
     assert.deepEqual([r.state(id).hostCheck.when, r.state(id).hostCheck.next], ['approve', 'merge']);
     assert.match(h.log(), /\| `node check\.js own` \(this job's config\) \| passed \|/);
-    r.job('approve', id, '--decision', 'merge', '--reason', 'ok');
-    assert.match(r.state(id).blockedReason, /protected paths/);
+    assert.equal(r.state(id).blockedReason, 'Approval needed: Touches protected paths: factory/factory.config.json. The approver did not run: the rules already need a human. Review ' + r.state(id).pr.url);
     h.host({ merge: { code: 1, stderr: 'refused by a rule the view does not show' } });
     r.job('approve-human', id);
     let s = r.state(id);
@@ -1000,7 +1010,6 @@ test('host: a blocked pull request waits in host, approve-human retries, and a q
     const id = toApprove(r, 7, 'a.txt', 'a\n');
     assert.deepEqual([r.state(id).hostCheck.when, r.state(id).hostCheck.rule], ['approve', 'host-blocked']);
     assert.match(h.log(), /reviews all passed[^\n]*The host will refuse the merge: The host blocks the merge: a required review, ci\/test\./);
-    r.job('approve', id, '--decision', 'merge', '--reason', 'ok');
     assert.match(r.state(id).blockedReason, /^Approval needed: The host will refuse the merge/);
     r.job('approve-human', id);
     const s = r.state(id);
@@ -1352,7 +1361,9 @@ function toNewSkip(r, title) {
   assert.match(r.job('gate', id).out, /Gate PASSED/);
   assert.deepEqual(r.state(id).lastGate.skipped, []);
   passAllReviews(r, id);
-  assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Escalated to a human/);
+  const s = r.state(id);
+  assert.deepEqual([s.stage, s.waitingFor, s.prevStage], ['needs-human', 'approval', 'approve']);
+  assert.match(s.blockedReason, /Touches protected paths/);
   onMain(r, 's.txt', S_TXT);
   return id;
 }
@@ -1992,7 +2003,6 @@ test('a gate that ran no checks passes, but the job never auto-merges', () => {
     const id = toApprove(r, 'Unchecked', 'a.txt', 'a\n');
     assert.equal(r.state(id).lastGate.none, true);
     assert.deepEqual(r.state(id).lastGate.skipped, []);
-    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Escalated to a human/);
     assert.match(r.state(id).blockedReason, /The gate ran no checks, so nothing verified this build/);
   } finally { r.cleanup(); }
 });
@@ -2023,15 +2033,123 @@ test('protected paths escalate to a human, who can then approve the merge', () =
     mkdirSync(join(r.state(id).worktree, 'billing'));
     r.commit(id, 'billing/price.txt', '10\n');
     r.job('gate', id);
-    passAllReviews(r, id);
-    const out = r.job('approve', id, '--decision', 'merge', '--reason', 'looks fine');
-    assert.match(out.out, /Escalated to a human/);
+    assert.match(passReviews(r, id).out, /Escalated to a human by the rules; the approver did not run\./);
     assert.match(r.state(id).blockedReason, /Touches protected paths: billing\/price\.txt/);
     assert.equal(existsSync(join(r.root, 'billing', 'price.txt')), false, 'nothing merged yet');
 
     assert.match(r.job('approve-human', id).out, /Merged \(human\)/);
     assert.equal(r.state(id).mergedBy, 'human');
     assert.equal(existsSync(join(r.root, 'billing', 'price.txt')), true);
+  } finally { r.cleanup(); }
+});
+
+// #275: when a rule already needs a human, the last verdict escalates without the approver.
+const NOTES_REASON = 'Touches protected paths: factory/notes.txt';
+const RULES_ESCALATED = 'All reviewers passed. Escalated to a human by the rules; the approver did not run.';
+const decisionPath = (r, id) => join(r.root, 'factory', 'jobs', id, 'decision.md');
+
+// A job whose commit adds factory/notes.txt, built and gated; `issue` gives it a pull request under makeHost.
+function toNotesReview(r, issue = 'Write notes') {
+  const id = toBuild(r, issue);
+  specDone(r, id);
+  r.commit(id, 'factory/notes.txt', 'notes\n');
+  assert.match(r.job('gate', id).out, /Gate PASSED/);
+  return id;
+}
+
+// The job after feedback, round 2: factory/notes.txt is gone and a.txt is committed, gated.
+function reworkWithoutNotes(r, id) {
+  assert.equal(r.job('feedback', id, 'drop', 'the', 'notes').code, 0);
+  assert.deepEqual([r.state(id).stage, r.state(id).round], ['build', 2]);
+  rmSync(join(r.state(id).worktree, 'factory', 'notes.txt'));
+  r.commit(id, 'a.txt', 'a\n');
+  assert.match(r.job('gate', id).out, /Gate PASSED/);
+}
+
+test('approver skip: a protected path escalates at the last verdict, with the factory\'s decision.md, and approve-human merges (#275 AC10, AC11)', () => {
+  const r = makeRepo();
+  try {
+    const id = toNotesReview(r);
+    const out = passReviews(r, id);
+    assert.ok(out.out.includes(RULES_ESCALATED), out.out);
+    assert.ok(!out.out.includes('factory-approver'), out.out);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage], ['needs-human', 'approval', 'approve']);
+    assert.equal(s.blockedReason, `Approval needed: ${NOTES_REASON}. The approver did not run: the rules already need a human.`);
+    assert.deepEqual(s.history.slice(-3).map((h) => h.stage), ['review', 'approve', 'needs-human']);
+    assert.equal(jobText(r, id, 'decision.md'), renderCodeDecision(s, [NOTES_REASON]));
+    const { at, ...approval } = s.approval;
+    assert.deepEqual(approval, { decidedBy: 'code', recommendation: null, reason: '', escalations: [NOTES_REASON], round: 1 });
+    assert.equal(new Date(at).toISOString(), at);
+    refuses(r, id, 'approve', id, '--decision', 'merge');
+
+    assert.match(r.job('approve-human', id).out, /Merged \(human\)/);
+    assert.equal(r.state(id).mergedBy, 'human');
+    assert.equal(existsSync(join(r.root, 'factory', 'notes.txt')), true);
+  } finally { r.cleanup(); }
+});
+
+test('approver skip: a round no rule holds runs the approver, with the factory\'s decision.md and record gone (#275 AC12, AC13)', () => {
+  const r = makeRepo();
+  try {
+    const id = toNotesReview(r);
+    passReviews(r, id);
+    assert.ok(isCodeDecision(jobText(r, id, 'decision.md')));
+    reworkWithoutNotes(r, id);
+    const out = passReviews(r, id);
+    assert.ok(out.out.includes('All reviewers passed.') && !out.out.includes(RULES_ESCALATED), out.out);
+    const s = r.state(id);
+    assert.equal(s.stage, 'approve');
+    assert.match(r.job('next', id).out, /NEXT: delegate to agent "factory-approver"/);
+    assert.equal(existsSync(decisionPath(r, id)), false, 'the code-written decision.md was removed');
+    assert.equal(Object.hasOwn(s, 'approval'), false);
+
+    r.jobFile(id, 'decision.md', '# Decision\n');
+    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Merged \(factory\)/);
+    const { at, ...approval } = r.state(id).approval;
+    assert.deepEqual(approval, { decidedBy: 'approver', round: 2, recommendation: 'merge', reason: 'ok', escalations: [] });
+  } finally { r.cleanup(); }
+});
+
+test('approver skip: a failed push before the decision leaves no stale code-written decision.md (#275 AC12a)', () => {
+  const r = makeRepo();
+  const h = makeHost(r);
+  try {
+    const id = toNotesReview(r, 7);
+    passReviews(r, id);
+    assert.ok(isCodeDecision(jobText(r, id, 'decision.md')));
+    assert.equal(r.state(id).approval.decidedBy, 'code');
+    reworkWithoutNotes(r, id);
+    r.g('remote', 'set-url', 'origin', join(h.origin, 'missing'));
+    passReviews(r, id);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage], ['needs-human', 'approval', 'review']);
+    assert.match(s.blockedReason, /^Push refused: /);
+    assert.equal(existsSync(decisionPath(r, id)), false);
+    assert.equal(Object.hasOwn(s, 'approval'), false);
+  } finally { r.cleanup(); }
+});
+
+test('approver skip: approve refuses a decision.md the factory wrote (#275 AC14)', () => {
+  const r = makeRepo();
+  try {
+    const id = toApprove(r, 'Write a', 'a.txt', 'a\n');
+    assert.equal(r.state(id).stage, 'approve');
+    r.jobFile(id, 'decision.md', `${CODE_DECISION_TITLE}\n`);
+    const out = refuses(r, id, 'approve', id, '--decision', 'merge', '--reason', 'ok');
+    assert.ok(out.includes('decision.md was written by the factory, not the approver. The approver must write its own decision.md before its recommendation is recorded.'), out);
+  } finally { r.cleanup(); }
+});
+
+test('approver skip: a decision.md the factory cannot write still escalates (#275 AC15)', () => {
+  const r = makeRepo();
+  try {
+    const id = toNotesReview(r);
+    mkdirSync(decisionPath(r, id));
+    passReviews(r, id);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage, s.approval.decidedBy], ['needs-human', 'approval', 'approve', 'code']);
+    assert.match(s.blockedReason, /^Approval needed: Touches protected paths: factory\/notes\.txt\. The approver did not run: the rules already need a human\. decision\.md could not be written \([A-Z]+\)\.$/);
   } finally { r.cleanup(); }
 });
 
@@ -2722,7 +2840,6 @@ test('a spike is never merged without a human', () => {
     r.commit(id, 'spike.txt', 'notes\n');
     r.job('gate', id);
     passAllReviews(r, id);
-    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'works').out, /Escalated to a human/);
     assert.match(r.state(id).blockedReason, /A spike is never merged without a human/);
   } finally { r.cleanup(); }
 });
@@ -3675,7 +3792,6 @@ test('charter: approve escalates a job that edits or renames a charter file', ()
   try {
     onMain(r, 'PRODUCT.md', '# Product\n');
     const edit = toApprove(r, 'Edit the product', 'PRODUCT.md', '# Product, rewritten\n');
-    assert.match(r.job('approve', edit, '--decision', 'merge', '--reason', 'ok').out, /Escalated to a human/);
     assertCharterHeld(r, edit, 'edit');
 
     const rename = toBuild(r, 'Move the product file');
@@ -3688,7 +3804,6 @@ test('charter: approve escalates a job that edits or renames a charter file', ()
     r.jobFile(rename, 'build-1.md', BUILD_NOTE);
     assert.match(r.job('gate', rename).out, /Gate PASSED/);
     passAllReviews(r, rename);
-    r.job('approve', rename, '--decision', 'merge', '--reason', 'ok');
     assertCharterHeld(r, rename, 'rename');
   } finally { r.cleanup(); }
 });
@@ -3703,9 +3818,13 @@ test('charter: approve reads the changed files from the pinned head, whatever st
       'worktree on another commit': (wt) => execFileSync('git', ['checkout', '-q', '--detach', 'main'], { cwd: wt }),
     };
     for (const [what, damage] of Object.entries(breakWorktree)) {
-      const id = toApprove(r, `Edit the product (${what})`, 'PRODUCT.md', `# Product, ${what}\n`);
+      // The worktree is damaged after the gate and before the verdicts, which decide the approval from the pinned head.
+      const id = toBuild(r, `Edit the product (${what})`);
+      specDone(r, id);
+      r.commit(id, 'PRODUCT.md', `# Product, ${what}\n`);
+      assert.match(r.job('gate', id).out, /Gate PASSED/);
       damage(r.state(id).worktree);
-      r.job('approve', id, '--decision', 'merge', '--reason', 'ok');
+      passAllReviews(r, id);
       assertCharterHeld(r, id, what);
     }
   } finally { r.cleanup(); }
@@ -5178,7 +5297,8 @@ test('citations: verdict judges a reviewer\'s first accepted review in a round a
     r.jobFile(id, 'review-1-qa.md', reviewText('PASS'));
     assert.equal(r.job('verdict', id, 'qa', 'pass').code, 0);
     assert.deepEqual(sloppyOf(r, id), [refused, cited], 'a tree git cannot read judges nothing');
-    assert.equal(r.state(id).stage, 'approve');
+    assert.deepEqual([r.state(id).stage, r.state(id).waitingFor], ['needs-human', 'approval']);
+    assert.ok(r.state(id).blockedReason.includes('Could not list the files this job changed'), r.state(id).blockedReason);
     const { sloppyWork } = JSON.parse(r.job('stats').out);
     assert.deepEqual([sloppyWork.byKind, sloppyWork.byStage.review.occurrences], [{ 'review-refused': 1, 'review-citation-contradicted': 1 }, 2]);
   } finally { r.cleanup(); }
