@@ -3210,6 +3210,7 @@ function finishedAtOf(history) {
  */
 export function inputTokenStats(jobs, split) {
   const empty = { byJob: {}, all: tokenSummary([]), split: null };
+  // 8.64e15 ms either side of 1970 is the range a Date can hold, so toISOString cannot throw.
   const usableSplit = typeof split === 'number' && Number.isFinite(split) && Math.abs(split) <= 8.64e15;
   try {
     if (!Array.isArray(jobs)) return empty;
@@ -3218,8 +3219,7 @@ export function inputTokenStats(jobs, split) {
     const sides = { before: [], after: [], unfinished: 0 };
     for (const job of jobs) {
       if (!isPlain(job)) continue;
-      const usage = job.usage;
-      const records = Array.isArray(usage) ? usage.filter(isPlain) : [];
+      const records = Array.isArray(job.usage) ? job.usage.filter(isPlain) : [];
       const transcript = records.filter((r) => r.source === 'transcript');
       const legacyTokens = records.filter((r) => r.source !== 'transcript').reduce((sum, r) => sum + tokenCount(r.tokens), 0);
       const kind = transcript.length ? 'transcript' : records.length ? 'legacy' : 'none';
@@ -3227,7 +3227,7 @@ export function inputTokenStats(jobs, split) {
       let cacheReadShare = null;
       if (kind === 'transcript') {
         const cacheRead = transcript.reduce((sum, r) => sum + tokenCount(r.cacheRead), 0);
-        inputTokens = transcript.reduce((sum, r) => sum + tokenCount(r.input) + tokenCount(r.cacheWrite), cacheRead);
+        inputTokens = cacheRead + transcript.reduce((sum, r) => sum + tokenCount(r.input) + tokenCount(r.cacheWrite), 0);
         cacheReadShare = inputTokens > 0 ? cacheRead / inputTokens : null;
       }
       const finishedAt = finishedAtOf(job.history);
