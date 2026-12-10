@@ -36,6 +36,7 @@ import {
   missingBoundaryProbes,
   missingIoTrace,
   missingLessonRows,
+  missingNullSafety,
   missingSelfCheck,
   missingTestImpact,
   parseGrill,
@@ -54,8 +55,15 @@ import {
   validatePrDescription,
 } from '../factory/lib/core.mjs';
 
-/** Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something. */
-export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, { approval: { autoMerge: true, auditRate: 0 } });
+/**
+ * Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something, and with the
+ * Never throws check (lesson L78) on as a JavaScript project turns it on: the phrases this repository's
+ * factory/factory.config.json lists (test/bench.test.mjs keeps the two in step).
+ */
+export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, {
+  approval: { autoMerge: true, auditRate: 0 },
+  probes: { throwClaims: ['never throw', 'does not throw', "doesn't throw", 'must not throw', 'cannot throw', 'nothing throws', 'without throwing'] },
+});
 const UNSUPPORTED = [];
 export const ROLES = LESSON_AGENTS.filter((a) => a !== 'all');
 
@@ -95,7 +103,7 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
       : [];
     const evidence = [...noteProblems];
     if (fixture.spec !== undefined) {
-      for (const p of [...missingBoundaryProbes(fixture.spec, cfg).problems, ...missingIoTrace(fixture.spec, cfg).problems, ...missingSelfCheck(fixture.spec).problems, ...missingTestImpact(fixture.spec, cfg).problems]) signals.push({ probe: 'spec', outcome: 'block', rule: p.rule });
+      for (const p of [...missingBoundaryProbes(fixture.spec, cfg).problems, ...missingIoTrace(fixture.spec, cfg).problems, ...missingSelfCheck(fixture.spec).problems, ...missingTestImpact(fixture.spec, cfg).problems, ...missingNullSafety(fixture.spec, cfg).problems]) signals.push({ probe: 'spec', outcome: 'block', rule: p.rule });
     }
     // The pull request description, as the gate and pr-preview check pr.md: every problem blocks.
     if (fixture.pr !== undefined) signals.push(...validatePrDescription(fixture.pr).map(() => ({ probe: 'pr', outcome: 'block', rule: 'pr-description' })));

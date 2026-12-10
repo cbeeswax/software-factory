@@ -279,6 +279,7 @@ export const DEFAULT_CONFIG = {
       'missingSelfCheck',
       'sectionTable',
       'missingTestImpact',
+      'missingNullSafety',
     ],
     // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
     traceAnchors: [
@@ -308,6 +309,11 @@ export const DEFAULT_CONFIG = {
       'SLOPPY_WORK_KINDS',
       'CHECK_KINDS',
     ],
+    // Phrases that say a function never throws (lesson L78). A spec line outside the exempt sections that holds one
+    // ties the functions it names in code spans; each owes null and [null] calls in the criteria and no destructured signature.
+    // Off by default: null and [null] are JavaScript inputs, so a JavaScript or TypeScript project opts in by listing
+    // phrases, as this repository's factory/factory.config.json does.
+    throwClaims: [],
   },
   collect: { label: 'factory:triage', autoQueue: false, maxPerRun: 5, sources: [] },
   skills: {
@@ -2598,7 +2604,7 @@ export const SLOPPY_WORK_KINDS = Object.freeze({
   'spec-unchanged': Object.freeze({ stage: 'spec', label: 'spec.md unchanged after a failed spec check' }),
   'spec-same-failure': Object.freeze({ stage: 'spec', label: 'Boundary probes failed the same way again' }),
   'spec-reworded': Object.freeze({ stage: 'spec', label: 'spec.md only reworded after a failed spec check' }),
-  'spec-checks-refused': Object.freeze({ stage: 'spec', label: 'spec-done refused a required spec section' }),
+  'spec-checks-refused': Object.freeze({ stage: 'spec', label: 'spec-done refused the spec for a check it failed' }),
   'rework-repeated': Object.freeze({ stage: 'build', label: 'review finding marked not fixed' }),
   'rework-unchanged': Object.freeze({ stage: 'build', label: 'review saw the same commit as the last failed round' }),
   'gate-stall': Object.freeze({ stage: 'build', label: 'gate failed the same way twice' }),
@@ -5339,6 +5345,178 @@ export function missingTestImpact(spec, cfg = DEFAULT_CONFIG) {
     if (!covered.has(a)) problems.push(probe('tests-change-row-missing', `Plan changes ${a} but ## Tests that change lists no assertion on it; grep test/ and bench/cases/ for deepEqual and fixtures on ${a} and give each line its new value. ${TESTS_FORMAT}`));
   }
   if (problems.length) problems[0] = { ...problems[0], message: `Lesson L91: the Plan changes ${anchors.join(', ')}, whose whole value or order tests pin. ${problems[0].message}` };
+  return { anchors, problems };
+}
+
+// ---------------------------------------------------------------- Never throws (lesson L78)
+
+const NULL_FORMAT = 'See "Never throws" in .claude/agents/factory-spec.md.';
+const NULL_EXEMPT = /^## (?:out of scope|assumptions|self-check|i\/o trace|boundary probes)\s*$/i;
+const CRITERIA_HEADING = /^## acceptance criteria\s*$/i;
+const BARE_NAME = /^[A-Za-z_$][\w$]*$/;
+// A span body in call form: optional export and async words, then `function name (` or a dotted `name(`.
+const CALL_FORM = /^(?:(?:export|async)\s+)*(?:function\s+([A-Za-z_$][\w$]*)\s*\(|(?:[A-Za-z_$][\w$]*\.)*([A-Za-z_$][\w$]*)\()/;
+const ARRAY_NULL = /\[\s*null\s*\]/g;
+const PLAIN_NULL = /(?<![\w$])null(?![\w$])/g;
+const FUNCTION_DECLARATION = /(?<![\w$])function\s+([A-Za-z_$][\w$]*)\s*\(/g;
+const OPENER_OF = { ')': '(', '}': '{', ']': '[' };
+const isSpace = (c) => c !== undefined && /\s/.test(c);
+
+/** The lower-case phrases of cfg.probes.throwClaims, each white-space run read as one space; empty ones dropped. */
+const throwClaimList = (cfg) => stringList(cfg?.probes?.throwClaims).map((p) => p.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean);
+
+/** Does `stretch` hold one of `phrases` at its start or after a character that cannot be part of a name? */
+function holdsClaim(stretch, phrases) {
+  const text = stretch.replace(/\s+/g, ' ').toLowerCase();
+  return phrases.some((p) => {
+    for (let i = text.indexOf(p); i >= 0; i = text.indexOf(p, i + 1)) if (!isIdent(text[i - 1])) return true;
+    return false;
+  });
+}
+
+/** `line` with each code span spanRanges pairs replaced by spaces, so positions stay. */
+const blankSpans = (line, spans) => {
+  let out = '';
+  let at = 0;
+  for (const s of spans) { out += line.slice(at, s.at) + ' '.repeat(s.end - s.at); at = s.end; }
+  return out + line.slice(at);
+};
+
+/** The name a `(` at `i` of `code` opens a parameter list for, with where its signature text starts; null for a bracket. */
+function listOpener(code, i) {
+  let end = i;
+  while (isSpace(code[end - 1])) end--;
+  let start = end;
+  while (isIdent(code[start - 1])) start--;
+  if (start === end) return null;
+  let before = start;
+  while (isSpace(code[before - 1])) before--;
+  const fn = before < start && before >= 8 && code.slice(before - 8, before) === 'function' && !isIdent(code[before - 9]);
+  if (end < i && !fn) return null;
+  return { name: code.slice(start, end), fn, from: fn ? before - 8 : start };
+}
+
+/**
+ * Reads one piece of code (a span body or a fence line) for the names it writes in call form and for its signatures
+ * that destructure a parameter, as positions: `found(name, from, to)` for each, in the order their lists close.
+ * One left-to-right bracket stack; a closer that does not match the innermost opener is skipped.
+ */
+function readSignatures(code, calledAs, found) {
+  const stack = [];
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i];
+    const list = stack.at(-1)?.list ? stack.at(-1) : null;
+    if (list && !isSpace(c)) {
+      if (list.closed) {
+        list.closed = false;
+        if (c === '=' && code[i + 1] !== '=' && code[i + 1] !== '>') list.patternDefault = true;
+      }
+      if (list.paramStart) {
+        list.paramStart = false;
+        if (c === '{' || c === '[') { list.destructures = true; stack.push({ bracket: c, pattern: true }); continue; }
+      }
+      if (c === ',') { list.paramStart = true; continue; }
+    }
+    if (c === '(') {
+      const opener = listOpener(code, i);
+      if (opener) calledAs.add(opener.name);
+      stack.push(opener ? { bracket: c, list: true, ...opener, paramStart: true } : { bracket: c });
+    } else if (c === '{' || c === '[') stack.push({ bracket: c });
+    else if (OPENER_OF[c] && stack.at(-1)?.bracket === OPENER_OF[c]) {
+      const frame = stack.pop();
+      if (frame.pattern) stack.at(-1).closed = true;
+      if (frame.list && frame.destructures && (frame.fn || frame.patternDefault)) found(frame.name, frame.from, i + 1);
+    }
+  }
+}
+
+/** Each `name(` in `code` (a whole name) with whether a plain `null`, and whether a `[null]`, comes after it. */
+function nullCalls(code, nulls, arrays) {
+  const ranges = [...code.matchAll(ARRAY_NULL)].map((m) => [m.index, m.index + m[0].length]);
+  let lastPlain = -1;
+  let r = 0;
+  for (const m of code.matchAll(PLAIN_NULL)) {
+    while (r < ranges.length && ranges[r][1] <= m.index) r++;
+    if (!(r < ranges.length && ranges[r][0] <= m.index)) lastPlain = m.index;
+  }
+  const lastArray = ranges.length ? ranges.at(-1)[0] : -1;
+  // Whole runs of name characters, so a long run is matched once rather than from each of its positions. A run that
+  // starts with a digit is no tied name, since tied names start as a name does.
+  for (const m of code.matchAll(/[\w$]+/g)) {
+    if (code[m.index + m[0].length] !== '(') continue;
+    if (lastPlain > m.index) nulls.add(m[0]);
+    if (lastArray > m.index) arrays.add(m[0]);
+  }
+}
+
+/** What stops this spec at spec-done for lesson L78: nothing when no claim phrase (cfg.probes.throwClaims, empty by default) is tied to a function. Pure; never throws; takes its arguments whole. */
+export function missingNullSafety(spec, cfg = DEFAULT_CONFIG) {
+  const phrases = throwClaimList(cfg);
+  if (typeof spec !== 'string' || !phrases.length) return { anchors: [], problems: [] };
+  const lines = fenced(spec.replace(INVISIBLE, ''));
+  const candidates = [];
+  const calledAs = new Set();
+  const signatures = new Map();
+  const nulls = new Set();
+  const arrays = new Set();
+  let comment = false;
+  let exempt = false;
+  let criteria = 'before';
+  let block = null;
+  let piece = 0;
+  for (const l of lines) {
+    const spans = l.inFence ? [] : spanRanges(l.line);
+    if (!l.inFence) {
+      let covered = comment;
+      for (const m of blankSpans(l.line, spans).matchAll(/<!--|-->/g)) if (m[0] === '<!--') comment = covered = true; else comment = false;
+      if (covered) continue;
+      if (/^#{1,2} /.test(l.line)) {
+        exempt = !lines.unclosed && NULL_EXEMPT.test(l.line);
+        criteria = criteria === 'before' && CRITERIA_HEADING.test(l.line) ? 'in' : criteria === 'in' ? 'after' : criteria;
+      }
+    }
+    if (block && (!l.inFence || l.opens)) { if (block.claim) candidates.push(...block.names); block = null; }
+    if (exempt) continue;
+    const codes = l.inFence ? [l.line] : spans.map((s) => s.body);
+    for (const code of codes) {
+      piece++;
+      // The first signature in the spec: earlier pieces first, then the earlier start within a piece.
+      readSignatures(code, calledAs, (name, from, to) => {
+        const seen = signatures.get(name);
+        if (!seen || (seen.piece === piece && from < seen.from)) signatures.set(name, { piece, from, text: () => code.slice(from, to) });
+      });
+      if (criteria === 'in') nullCalls(code, nulls, arrays);
+    }
+    if (l.inFence) {
+      block ??= { claim: false, names: [] };
+      block.claim ||= holdsClaim(l.line, phrases);
+      for (const m of l.line.matchAll(FUNCTION_DECLARATION)) block.names.push({ name: m[1], bare: false });
+      continue;
+    }
+    const stretches = [];
+    let at = 0;
+    for (const s of spans) { stretches.push(l.line.slice(at, s.at)); at = s.end; }
+    stretches.push(l.line.slice(at));
+    if (!stretches.some((s) => holdsClaim(s, phrases))) continue;
+    for (const s of spans) {
+      const body = s.body.trim();
+      const call = body.match(CALL_FORM);
+      if (call) candidates.push({ name: call[1] ?? call[2], bare: false });
+      else if (BARE_NAME.test(body)) candidates.push({ name: body, bare: true });
+    }
+  }
+  if (block?.claim) candidates.push(...block.names);
+  const anchors = [...new Set(candidates.filter((c) => !c.bare || calledAs.has(c.name)).map((c) => c.name))];
+  const problems = [];
+  for (const name of anchors) {
+    if (signatures.has(name)) {
+      problems.push(probe('destructured-signature', `The signature \`${signatures.get(name).text()}\` destructures a parameter of ${name}: a default applies only to undefined, so \`${name}(null)\` throws a TypeError. Take the argument whole and read its fields only when it is a plain object. ${NULL_FORMAT}`));
+    }
+    for (const [rule, set, arg] of [['null-call-missing', nulls, 'null'], ['null-array-call-missing', arrays, '[null]']]) {
+      if (!set.has(name)) problems.push(probe(rule, `No code span or code block line of the acceptance criteria holds \`${name}(\` with ${arg} after it. Add \`${name}(${arg})\`, or ${arg} inside the argument it takes whole, to a criterion with the result it gives. ${NULL_FORMAT}`));
+    }
+  }
+  if (problems.length) problems[0] = { ...problems[0], message: `Lesson L78: the spec says each of ${anchors.join(', ')} never throws. ${problems[0].message}` };
   return { anchors, problems };
 }
 
