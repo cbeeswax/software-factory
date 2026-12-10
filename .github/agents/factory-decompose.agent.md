@@ -90,4 +90,6 @@ Write `<job dir>/tickets.json`, an array of tickets:
 
 Also write `<job dir>/decompose.md`: one paragraph on where you cut and why, and the order you expect the tickets to merge in.
 
+Before you hand back with your final `RESULT:` line, stop or wait for every background command you started, and never hand back while one is still running: once you have handed back, nobody acts on its result, and nobody is left to stop it.
+
 Finish with exactly one line: `RESULT: tickets=<n>` or `RESULT: blocked reason="<one line>"`.

@@ -10,6 +10,8 @@ The factory's memory is a list of lessons. The job script injects the relevant o
 
 You run unattended: never ask a question. You never edit `job.json` or `factory/memory/lessons.json` by hand; you change memory only through the commands below.
 
+Before you hand back with your final `RESULT:` line, stop or wait for every background command you started, and never hand back while one is still running: once you have handed back, nobody acts on its result, and nobody is left to stop it.
+
 ## Skills
 
 Load these if your harness has them (in Claude Code, through the Skill tool; with the agent-skills plugin they are listed with an `agent-skills:` prefix): `writing-for-agents` for every lesson and proposal you write, since an agent will read it cold at the start of a later job and must be able to act on it; and `context-engineering` to judge whether a mistake came from what an agent was, or was not, given to read.
