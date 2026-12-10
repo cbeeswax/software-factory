@@ -91,6 +91,7 @@ import {
   earlierGapAnswers,
   earlierGrillItems,
   editLesson,
+  extendLessonSet,
   failureSignature,
   findMark,
   finishPrDescription,
@@ -111,6 +112,7 @@ import {
   jobRules,
   lastReviewed,
   learnOnFinish,
+  lessonSet,
   lessonsToFile,
   lessonsToPromote,
   lessonsToRefresh,
@@ -144,6 +146,7 @@ import {
   priceRecord,
   promotionOf,
   promotionTicket,
+  readLessonSet,
   relativeLinks,
   renderBrief,
   renderBriefs,
@@ -5824,6 +5827,9 @@ const REQUIRED_ANCHORS = [
   'decideFastLane',
   'fastLane',
   'decideTrackerChildIntake',
+  'lessonSet',
+  'extendLessonSet',
+  'readLessonSet',
 ];
 const REQUIRED_TRACE_ANCHORS = [
   'tryMerge',
@@ -6805,7 +6811,7 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
 test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', () => {
   const READERS = ['specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription', 'missingIoTrace', 'missingSelfCheck', 'sectionTable', 'missingTestImpact', 'missingNullSafety'];
   // Rule anchors added after the readers (#276) follow them.
-  const LATER = ['decideFastLane', 'fastLane', 'decideTrackerChildIntake'];
+  const LATER = ['decideFastLane', 'fastLane', 'decideTrackerChildIntake', 'lessonSet', 'extendLessonSet', 'readLessonSet'];
   const anchors = DEFAULT_CONFIG.probes.anchors;
   const OLD = anchors.filter((a) => !READERS.includes(a) && !LATER.includes(a));
   assert.deepEqual(anchors, [...OLD, ...READERS, ...LATER]);
@@ -13125,3 +13131,194 @@ test('renderCodeDecision and isCodeDecision never throw on any JSON value', () =
   for (const job of values) for (const reasons of values) assert.equal(typeof renderCodeDecision(job, reasons), 'string');
   for (const text of values) assert.equal(typeof isCodeDecision(text), 'boolean');
 });
+
+// ------------------------------------------------ lesson sets (#280): a job's lessons are fixed when it is planned
+
+// In a block: the fixtures' names (MEM, LF, hash) are taken at the top level of this file.
+{
+const T0 = '2026-01-01T00:00:00.000Z';
+const T1 = '2026-02-01T00:00:00.000Z';
+const T2 = '2026-03-01T00:00:00.000Z';
+const LF = String.fromCharCode(10);
+const hash = (text) => createHash('sha256').update(text).digest('hex');
+const setText = (lessons) => JSON.stringify({ version: 1, lessons }, null, 2) + LF;
+const FACTS = { type: 'feature', surfaces: ['logic'] };
+const MEM = [
+  { id: 'L1', text: 'Dates are formatted with formatDate in src/lib/format.js; do not add another formatter.', agents: ['builder'], types: [], surfaces: ['logic'], jobs: ['1-a'], seen: 1, createdAt: T0, updatedAt: T0 },
+  { id: 'L2', text: 'An empty list returns null, never undefined, and the spec says so.', agents: ['spec'], types: [], surfaces: ['logic'], jobs: ['1-a', '2-b'], seen: 3, createdAt: T0, updatedAt: T1 },
+  { id: 'L3', text: 'Personal data never reaches a log line, not even an email address.', agents: ['all'], types: [], surfaces: ['pii'], jobs: [], seen: 1, createdAt: T0, updatedAt: T0 },
+  { id: 'L4', text: 'A bug fix starts with a failing test that reproduces the report.', agents: ['reviewers'], types: ['bug'], surfaces: [], jobs: [], seen: 2, createdAt: T0, updatedAt: T0 },
+  { id: 'L5', text: 'Every gh call passes its arguments as an array, never one string.', agents: ['all'], types: [], surfaces: [], jobs: ['3-c'], seen: 4, createdAt: T0, updatedAt: T1,
+    promotion: { state: 'landed', kind: 'slop-rule', draft: null, issue: 12, filedAt: T1, check: 'slop rule gh-string in factory.config.json', landedAt: T1, since: T1 } },
+  { id: 'L6', text: 'Run the whole suite before handing back, not only one file of it.', agents: ['builder', 'spec'], types: ['feature'], surfaces: [], jobs: [], seen: 2, createdAt: T0, updatedAt: T1 },
+];
+const L1R = { id: 'L1', text: MEM[0].text, agents: ['builder'], types: [], surfaces: ['logic'], seen: 1, createdAt: T0, updatedAt: T0 };
+const L2R = { id: 'L2', text: MEM[1].text, agents: ['spec'], types: [], surfaces: ['logic'], seen: 3, createdAt: T0, updatedAt: T1,
+  promotion: { state: 'waiting', kind: 'spec-done', draft: null, issue: null, filedAt: null, check: null, landedAt: null, since: T1 } };
+const L3R = { id: 'L3', text: MEM[2].text, agents: ['all'], types: [], surfaces: ['pii'], seen: 1, createdAt: T0, updatedAt: T0 };
+const L5R = { id: 'L5', text: MEM[4].text, agents: ['all'], types: [], surfaces: [], seen: 4, createdAt: T0, updatedAt: T1, promotion: MEM[4].promotion };
+const L6R = { id: 'L6', text: MEM[5].text, agents: ['builder', 'spec'], types: ['feature'], surfaces: [], seen: 2, createdAt: T0, updatedAt: T1 };
+const SET1 = setText([L1R, L2R, L5R, L6R]);
+const REC1 = { at: T1, count: 4, sha256: hash(SET1) };
+const EMPTY = { text: setText([]), sha256: hash(setText([])), count: 0 };
+const BJ = { id: 'J1', title: 'Freeze briefs', ...acceptedPlan({ type: 'feature', risk: 'low', pain: 'low', surfaces: ['logic'] }, DEFAULT_CONFIG).fields };
+const CAP1 = mergeConfig(DEFAULT_CONFIG, { memory: { maxLessonsInBrief: 1 } });
+const CFG2 = mergeConfig(DEFAULT_CONFIG, { memory: { promoteAfter: 2 } });
+// The memory after other jobs ran lesson edit and seen on L1, lesson landed on L2, and lesson add (L7).
+const MEM2 = [
+  { ...MEM[0], text: 'Format every date with formatDate from src/lib/format.js and never write a second formatter.', seen: 3, updatedAt: T2 },
+  { ...MEM[1], seen: 4, updatedAt: T2, promotion: { state: 'landed', kind: 'spec-done', draft: null, issue: null, filedAt: null, check: 'a spec-done reader in factory/lib/core.mjs', landedAt: T2, since: T2 } },
+  MEM[2], MEM[3], MEM[4], MEM[5],
+  { id: 'L7', text: 'Every host call goes through ghTry so a host failure stops no command.', agents: ['builder'], types: [], surfaces: ['logic'], jobs: ['4-d'], seen: 1, createdAt: T2, updatedAt: T2 },
+];
+const L7R = { id: 'L7', text: MEM2[6].text, agents: ['builder'], types: [], surfaces: ['logic'], seen: 1, createdAt: T2, updatedAt: T2 };
+// A lesson missing an optional field: no updatedAt.
+const MEM3 = [...MEM, { id: 'L8', text: 'A spec names the command that runs every test, not one file of them.', agents: ['spec'], types: [], surfaces: [], jobs: [], seen: 2, createdAt: T0 }];
+const idsOf = (result) => JSON.parse(result.text).lessons.map((l) => l.id);
+const readsBack = (result) => readLessonSet(result.text, { at: T2, count: result.count, sha256: result.sha256 }).ok;
+
+test('lessonSet: every lesson that applies, in memory order, jobs dropped and promotion resolved (#280 AC1)', () => {
+  assert.deepEqual(lessonSet(MEM, FACTS), { text: SET1, sha256: hash(SET1), count: 4 });
+  assert.equal(readsBack(lessonSet(MEM, FACTS)), true);
+});
+
+test('lessonSet: the first brief after a freeze is byte-identical to the live one, at any cap (#280 AC2)', () => {
+  const frozen = readLessonSet(SET1, REC1).lessons;
+  for (const c of [DEFAULT_CONFIG, CAP1]) assert.deepEqual(renderBriefs(BJ, frozen, c, ['PRODUCT.md']), renderBriefs(BJ, MEM, c, ['PRODUCT.md']));
+});
+
+test('lessonSet: other jobs\' lesson commands change the live reading, not the frozen one (#280 AC3)', () => {
+  const frozen = readLessonSet(SET1, REC1).lessons;
+  assert.deepEqual(waitingLessonsFor(BJ, frozen).map((l) => l.id), ['L2']);
+  assert.deepEqual(waitingLessonsFor(BJ, MEM2).map((l) => l.id), ['L1']);
+  assert.ok(renderBriefs(BJ, MEM2)['brief-builder.md'].includes(MEM2[6].text));
+  assert.ok(!renderBriefs(BJ, frozen)['brief-builder.md'].includes(MEM2[6].text));
+  for (const c of [DEFAULT_CONFIG, CAP1]) assert.deepEqual(renderBriefs(BJ, frozen, c, ['PRODUCT.md']), renderBriefs(BJ, MEM, c, ['PRODUCT.md']));
+});
+
+test('lessonSet: damaged input, repeated ids and facts that are not a job (#280 AC4, AC9)', () => {
+  assert.deepEqual(lessonSet(null, null), EMPTY);
+  assert.deepEqual(lessonSet([null], [null]), EMPTY);
+  assert.deepEqual(lessonSet('x', FACTS), EMPTY);
+  assert.deepEqual(lessonSet(undefined), EMPTY);
+  assert.deepEqual(lessonSet(), EMPTY);
+  const junk = lessonSet([null, 7, 'L1', [MEM[0]], { text: 'no id' }, { id: 9 }, MEM[0], { ...MEM[0], text: 'second L1' }], FACTS);
+  assert.equal(junk.count, 1);
+  assert.equal(junk.text, setText([L1R]));
+  assert.deepEqual(idsOf(lessonSet(MEM, null)), ['L4', 'L5', 'L6']);
+  assert.deepEqual(idsOf(lessonSet(MEM, { type: 'feature', surfaces: 'logic' })), ['L5', 'L6']);
+  assert.deepEqual(lessonSet(MEM, FACTS, null), lessonSet(MEM, FACTS));
+  // The id filter runs before appliesTo: the first L1 is kept and fails appliesTo, the second is a repeat.
+  assert.deepEqual(lessonSet([{ ...MEM[0], surfaces: ['pii'] }, MEM[0]], FACTS), EMPTY);
+  // Ids are kept in a Set, so an id an object inherits is not already seen.
+  assert.deepEqual(idsOf(lessonSet([{ ...MEM[5], id: '__proto__' }, { ...MEM[5], id: 'constructor' }], FACTS)), ['__proto__', 'constructor']);
+  for (const result of [lessonSet(MEM, FACTS), junk, lessonSet(MEM, null), lessonSet(null, null)]) assert.equal(readsBack(result), true);
+});
+
+test('lessonSet: a round trip keeps the promotion the caller\'s cfg gave (#280 AC5)', () => {
+  const s = lessonSet(MEM3, FACTS, CFG2);
+  const r = readLessonSet(s.text, { at: T2, count: s.count, sha256: s.sha256 });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.lessons, JSON.parse(s.text).lessons);
+  assert.ok(r.lessons.some((l) => l.id === 'L8'));
+  for (const record of r.lessons) assert.deepEqual(promotionOf(record, CFG2), promotionOf(MEM3.find((l) => l.id === record.id), CFG2), record.id);
+  assert.deepEqual(waitingLessonsFor(BJ, r.lessons, CFG2).map((l) => l.id), ['L2', 'L6', 'L8']);
+  assert.deepEqual(waitingLessonsFor(BJ, MEM3, CFG2).map((l) => l.id), ['L2', 'L6', 'L8']);
+});
+
+test('extendLessonSet: frozen records stay as they are, new lessons for the facts follow in memory order (#280 AC6, AC8, AC9)', () => {
+  const R1S = readLessonSet(SET1, REC1).lessons;
+  const grown = setText([L1R, L2R, L5R, L6R, L3R, L7R]);
+  const wide = extendLessonSet(R1S, MEM2, { type: 'feature', surfaces: ['logic', 'pii'] });
+  assert.deepEqual(wide, { text: grown, sha256: hash(grown), count: 6, added: ['L3', 'L7'] });
+  assert.deepEqual(extendLessonSet(R1S, MEM2, FACTS).added, ['L7']);
+  const same = extendLessonSet(R1S, MEM, FACTS);
+  assert.equal(same.text, SET1);
+  assert.deepEqual(same.added, []);
+  assert.deepEqual(extendLessonSet(null, null, null), { ...EMPTY, added: [] });
+  assert.deepEqual(extendLessonSet([null], [null], [null]), { ...EMPTY, added: [] });
+  assert.deepEqual(extendLessonSet(), { ...EMPTY, added: [] });
+  assert.equal(extendLessonSet([L1R, null, { ...L1R, seen: 9 }], [], FACTS).text, setText([L1R]));
+  const twice = extendLessonSet(R1S, [MEM2[6], { ...MEM2[6], text: 'second L7' }], FACTS);
+  assert.equal(twice.text, setText([L1R, L2R, L5R, L6R, L7R]));
+  assert.equal(twice.count, 5);
+  assert.deepEqual(twice.added, ['L7']);
+  for (const result of [wide, same, twice, extendLessonSet(R1S, MEM2, FACTS), extendLessonSet(null, null, null)]) assert.equal(readsBack(result), true);
+});
+
+const SET_REASONS = {
+  record: 'job.json\'s lessonSet is not the record job.mjs writes',
+  missing: 'the file is missing or cannot be read',
+  digest: 'its bytes do not match the sha256 job.json recorded',
+  format: 'it is not a lesson set as job.mjs writes one',
+};
+const refused = (problem) => ({ ok: false, problem, reason: SET_REASONS[problem] });
+
+test('readLessonSet: reads what lessonSet writes and refuses the rest, first refusal winning (#280 AC7, AC9)', () => {
+  assert.deepEqual(readLessonSet(SET1, REC1), { ok: true, lessons: JSON.parse(SET1).lessons });
+  assert.deepEqual(readLessonSet(null, null), refused('record'));
+  assert.deepEqual(readLessonSet([null], [null]), refused('record'));
+  assert.deepEqual(readLessonSet(7, null), refused('record'));
+  assert.deepEqual(readLessonSet(), refused('record'));
+  assert.deepEqual(readLessonSet(null, REC1), refused('missing'));
+  assert.deepEqual(readLessonSet(SET1.replace('"seen": 1', '"seen": 2'), { ...REC1, count: 3 }), refused('digest'));
+  assert.deepEqual(readLessonSet(SET1, { ...REC1, count: 3 }), refused('format'));
+});
+
+test('readLessonSet: boundary probes (#280)', () => {
+  const rec = (text) => ({ at: T1, count: JSON.parse(text).lessons.length, sha256: hash(text) });
+  const withCount = (text, count) => ({ at: T1, count, sha256: hash(text) });
+  const stray = JSON.stringify({ version: 1, lessons: [L1R], note: 'x' }, null, 2) + LF;
+  const wrapped = '[' + SET1 + ']';
+  const version = (v) => JSON.stringify({ version: v, lessons: [] });
+  const dupKey = '{"version":1,"lessons":[{"id":"L1","id":"L2"}]}';
+  const crlf = SET1.split(LF).join(String.fromCharCode(13) + LF);
+  const rows = [
+    ['S1 missing', null, REC1, 'missing'],
+    ['S1 missing: empty', '', withCount('', 0), 'format'],
+    ['S1 twice', SET1 + SET1, withCount(SET1 + SET1, 4), 'format'],
+    ['S1 stray key', stray, rec(stray), 'pass'],
+    ['S1 stray wrapper', wrapped, withCount(wrapped, 4), 'format'],
+    ['version string', version('1'), withCount(version('1'), 0), 'format'],
+    ['version=0', version(0), withCount(version(0), 0), 'format'],
+    ['version=max', version(1), withCount(version(1), 0), 'pass'],
+    ['version=max+1', version(2), withCount(version(2), 0), 'format'],
+    ['records any', setText([L1R, L2R]), rec(setText([L1R, L2R])), 'pass'],
+    ['records object', JSON.stringify({ version: 1, lessons: {} }), withCount(JSON.stringify({ version: 1, lessons: {} }), 0), 'format'],
+    ['S3 missing', setText([{ text: 'x' }]), withCount(setText([{ text: 'x' }]), 1), 'format'],
+    ['S3 twice', dupKey, withCount(dupKey, 1), 'pass'],
+    ['S3 stray null', setText([null]), withCount(setText([null]), 1), 'format'],
+    ['S3 stray key', setText([{ id: 'L1', extra: 1 }]), rec(setText([{ id: 'L1', extra: 1 }])), 'pass'],
+    ['id any', setText([{ id: 'Lx-9' }]), rec(setText([{ id: 'Lx-9' }])), 'pass'],
+    ['id number', setText([{ id: 7 }]), withCount(setText([{ id: 7 }]), 1), 'format'],
+    ['id distinct', setText([{ id: 'L1' }, { id: 'L2' }]), rec(setText([{ id: 'L1' }, { id: 'L2' }])), 'pass'],
+    ['id repeated', setText([{ id: 'L1' }, { id: 'L1' }]), withCount(setText([{ id: 'L1' }, { id: 'L1' }]), 2), 'format'],
+    ['S2 missing: null', SET1, null, 'record'],
+    ['S2 missing: undefined', SET1, undefined, 'record'],
+    ['S2 twice', SET1, [REC1, REC1], 'record'],
+    ['S2 stray', SET1, { ...REC1, note: 1 }, 'pass'],
+    ['at any', SET1, { count: 4, sha256: REC1.sha256 }, 'pass'],
+    ['count=0', setText([]), withCount(setText([]), 0), 'pass'],
+    ['count=max', SET1, { ...REC1, count: Number.MAX_SAFE_INTEGER }, 'format'],
+    ['count=max+1', SET1, { ...REC1, count: Number.MAX_SAFE_INTEGER + 1 }, 'record'],
+    ['count fraction', SET1, { ...REC1, count: 1.5 }, 'record'],
+    ['count negative', SET1, { ...REC1, count: -1 }, 'record'],
+    ['count string', SET1, { ...REC1, count: '4' }, 'record'],
+    ['count matches', SET1, REC1, 'pass'],
+    ['count short', SET1, { ...REC1, count: 3 }, 'format'],
+    ['digest upper', SET1, { ...REC1, sha256: REC1.sha256.toUpperCase() }, 'record'],
+    ['digest short', SET1, { ...REC1, sha256: REC1.sha256.slice(1) }, 'record'],
+    ['digest matches', SET1, REC1, 'pass'],
+    ['digest stale', SET1.replace('"seen": 1', '"seen": 2'), REC1, 'digest'],
+    ['digest stale: CR LF', crlf, REC1, 'digest'],
+    // Beyond the spec's table: a digest with a trailing line feed, a record that is a list, a set holding __proto__ twice.
+    ['digest with a trailing line feed', SET1, { ...REC1, sha256: REC1.sha256 + LF }, 'record'],
+    ['proto id repeated', setText([{ id: '__proto__' }, { id: '__proto__' }]), withCount(setText([{ id: '__proto__' }, { id: '__proto__' }]), 2), 'format'],
+    ['proto id once', '{"version":1,"lessons":[{"id":"__proto__"}]}', withCount('{"version":1,"lessons":[{"id":"__proto__"}]}', 1), 'pass'],
+  ];
+  for (const [name, text, recorded, expected] of rows) {
+    const want = expected === 'pass' ? { ok: true, lessons: JSON.parse(text).lessons } : refused(expected);
+    assert.deepEqual(readLessonSet(text, recorded), want, name);
+  }
+});
+}

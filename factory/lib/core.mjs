@@ -297,6 +297,9 @@ export const DEFAULT_CONFIG = {
       'decideFastLane',
       'fastLane',
       'decideTrackerChildIntake',
+      'lessonSet',
+      'extendLessonSet',
+      'readLessonSet',
     ],
     // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
     traceAnchors: [
@@ -3923,14 +3926,93 @@ export function retroBatch(jobs, cfg = DEFAULT_CONFIG, force = false) {
   return { ids: pending.slice(0, cap), pending: pending.length, size, cap, due: pending.length >= 1 && (force === true || pending.length >= size) };
 }
 
+/** A job's type and surfaces as appliesTo reads them; anything but a plain object is a job with no type and no surfaces. */
+const jobFacts = (job) => (isPlain(job) ? { type: job.type, surfaces: job.surfaces } : { type: undefined, surfaces: [] });
+
 /**
- * The waiting lessons a job's brief carries and its spec check must answer: those whose types and surfaces match the
- * job, whoever they are addressed to and however many. Never throws; a job that is not a plain object matches as a job
- * with no type and no surfaces.
+ * The waiting lessons a job's brief carries and its spec check must answer: those in `lessons` (the job's lesson set, or
+ * the live memory for a job planned without one) whose types and surfaces match the job, whoever they are addressed to
+ * and however many. Never throws; a job that is not a plain object matches as a job with no type and no surfaces.
  */
 export function waitingLessonsFor(job, lessons, cfg = DEFAULT_CONFIG) {
-  const facts = isPlain(job) ? { type: job.type, surfaces: job.surfaces } : { type: undefined, surfaces: [] };
+  const facts = jobFacts(job);
   return lessonsToPromote(lessons, cfg).filter((l) => appliesTo(l, facts));
+}
+
+// ------------------------------------------------ lesson sets: the lessons a job reads, fixed when it is planned
+
+/** Why readLessonSet refuses a set, by problem, in the order it checks them. */
+export const LESSON_SET_REASONS = Object.freeze({
+  record: 'job.json\'s lessonSet is not the record job.mjs writes',
+  missing: 'the file is missing or cannot be read',
+  digest: 'its bytes do not match the sha256 job.json recorded',
+  format: 'it is not a lesson set as job.mjs writes one',
+});
+
+/** The plain objects with a string id in `list`, the first of each id only; anything but a list holds none. */
+function distinctRecords(list) {
+  const seen = new Set();
+  const kept = [];
+  for (const l of Array.isArray(list) ? list : []) {
+    if (!isPlain(l) || typeof l.id !== 'string' || seen.has(l.id)) continue;
+    seen.add(l.id);
+    kept.push(l);
+  }
+  return kept;
+}
+
+/** A memory lesson as a set holds it: `jobs` dropped, `promotion` resolved by promotionOf and absent when that is null. */
+function setRecord(lesson, cfg) {
+  const { jobs, promotion, ...record } = lesson;
+  const p = promotionOf(lesson, cfg);
+  return p ? { ...record, promotion: p } : record;
+}
+
+/** The text lessons.json holds for these records, its digest and how many there are. */
+function setFile(records) {
+  const text = `${JSON.stringify({ version: 1, lessons: records }, null, 2)}\n`;
+  return { text, sha256: sha256(text), count: records.length };
+}
+
+/**
+ * The job's lesson set: every lesson in the memory that applies to the job's type and surfaces (`facts`), in memory
+ * order, made into a record (setRecord). Returns `{ text, sha256, count }`: lessons.json's exact text and its digest.
+ * Never throws.
+ */
+export function lessonSet(lessons, facts, cfg = DEFAULT_CONFIG) {
+  const want = jobFacts(facts);
+  return setFile(distinctRecords(lessons).filter((l) => appliesTo(l, want)).map((l) => setRecord(l, cfg)));
+}
+
+/**
+ * The set after the job's surfaces grew: each record readLessonSet returned, unchanged and in place, then each lesson in
+ * the memory that applies to `facts` and is not in the set yet, made as lessonSet makes it, in memory order. `added` is
+ * their ids. Never throws.
+ */
+export function extendLessonSet(records, lessons, facts, cfg = DEFAULT_CONFIG) {
+  const kept = distinctRecords(records);
+  const have = new Set(kept.map((r) => r.id));
+  const want = jobFacts(facts);
+  const added = distinctRecords(lessons).filter((l) => !have.has(l.id) && appliesTo(l, want)).map((l) => setRecord(l, cfg));
+  return { ...setFile([...kept, ...added]), added: added.map((r) => r.id) };
+}
+
+/**
+ * The lessons of a job's set: `{ ok: true, lessons }` when `recorded` is the lessonSet record job.json holds and `text`
+ * (lessons.json, or null when it cannot be read) hashes to its sha256 and holds `count` distinct records; otherwise
+ * `{ ok: false, problem, reason }` with the first of LESSON_SET_REASONS that applies. Never throws.
+ */
+export function readLessonSet(text, recorded) {
+  const refuse = (problem) => ({ ok: false, problem, reason: LESSON_SET_REASONS[problem] });
+  const digest = isPlain(recorded) ? recorded.sha256 : undefined;
+  if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest) || !Number.isSafeInteger(recorded.count) || recorded.count < 0) return refuse('record');
+  if (typeof text !== 'string') return refuse('missing');
+  if (sha256(text) !== digest) return refuse('digest');
+  let set;
+  try { set = JSON.parse(text); } catch { return refuse('format'); }
+  const lessons = isPlain(set) && set.version === 1 && Array.isArray(set.lessons) ? set.lessons : null;
+  if (!lessons || lessons.length !== recorded.count || distinctRecords(lessons).length !== lessons.length) return refuse('format');
+  return { ok: true, lessons };
 }
 
 const CHECK_TEMPLATES = {
