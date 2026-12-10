@@ -5150,7 +5150,8 @@ test('loop brake: a spec that is only reworded after a failed spec check goes to
   try {
     const id = toBuild(r, 'Reworded spec', undefined, 'feature');
     specRound1(r, id);
-    r.jobFile(id, 'spec.md', ['# SPEC', '', '## Acceptance Criteria', '- [x] AC1: The file exists!', '', '## SELF-CHECK', '', '| Criterion | Traced through | Excludes |', '|---|---|---|', '| AC1 | `a.txt` | none |', ''].join(String.fromCharCode(10)));
+    r.jobFile(id, 'spec.md', ['# SPEC', '', '## Acceptance Criteria', '- [x] AC1: The file exists!', '', '## SELF-CHECK', '', '| Criterion | Traced through | Excludes |', '|---|---|---|', '| AC1 | `a.txt` | none |',
+      '', '## Decision tables', '', '| Table | Throws | Overlap |', '|---|---|---|', '| none | the tests classify nothing | does not apply |', ''].join(String.fromCharCode(10)));
     const out = specRound2(r, id, markedGrill(), 'revise', false);
     assert.equal(out.code, 0, out.out);
     assert.ok(out.out.includes('Spec check found the same problems again: not converging. See grill-2.md.'), out.out);
