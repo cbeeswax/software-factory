@@ -6,7 +6,8 @@ export const lf = (...lines) => `${lines.join('\n')}\n`;
 export const FX_SRC = lf('// Says hello.', 'export function greet(name) {', "  return 'hi ' + name;", '}', '', 'export function main() {', "  return greet('x');", '}');
 
 export const FX_SPEC = lf('# Spec', '', '## Plan', '', '1. Change `greet` in `src/flow.mjs`; `nowhere` stays.', '', '## Acceptance criteria',
-  '- [ ] AC1: the file exists.', '', '## Self-check', '', '| Criterion | Traced through | Excludes |', '|---|---|---|', '| AC1 | `a.txt` | none |');
+  '- [ ] AC1: the file exists.', '', '## Self-check', '', '| Criterion | Traced through | Excludes |', '|---|---|---|', '| AC1 | `a.txt` | none |',
+  '', '## Decision tables', '', '| Table | Throws | Overlap |', '|---|---|---|', '| none | the tests classify nothing | does not apply |');
 
 export const PACK_BUILT = "Built by `job.mjs spec-done` from spec.md and the job's worktree when the spec was accepted. This is not the repository's CONTEXT.md charter. It holds only what the spec names in inline code: look in the worktree for anything else, and for everything under Not found and Left out.";
 export const PACK_NOT_FOUND = 'Named in the spec, but neither declared at column 0 with `function`, `class`, `const`, `let` or `var` (or assigned as `a.b =`) in a JavaScript or TypeScript source, nor a tracked file (it may be a type, a config key, a property, a local name or a typo):';
