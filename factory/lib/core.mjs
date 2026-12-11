@@ -3207,6 +3207,133 @@ export function summarizeUsage(records, pricing = {}) {
   return out;
 }
 
+// ---------------------------------------------------------------- job timeline
+
+// The fixed agent of each stage that has one. `review` names its reviewers from their verdicts instead.
+// Read only through Object.hasOwn, so a stage named `constructor` finds nothing.
+const STAGE_AGENTS = {
+  intake: 'factory-intake', decompose: 'factory-decompose', design: 'factory-design', spec: 'factory-spec',
+  grill: 'factory-grill', build: 'factory-builder', approve: 'factory-approver',
+};
+// The stage whose last visit a job file belongs to, by its whole name. `feedback-<n>.md` is matched to
+// the visit whose note is `human feedback <n>` before these are tried; any other name fits no visit.
+const FEEDBACK_FILE = /^feedback-([0-9]+)\.md$/;
+const FILE_STAGES = [
+  [/^(?:issue|intake)\.md$/, 'intake'],
+  [/^decompose\.md$/, 'decompose'],
+  [/^design(?:-[0-9]+)?\.md$/, 'design'],
+  [/^(?:spec(?:-[0-9]+)?|probes-[0-9]+)\.md$/, 'spec'],
+  [/^grill-[0-9]+\.md$/, 'grill'],
+  [/^(?:build-[0-9]+|pr)\.md$/, 'build'],
+  [/^gate-[0-9]+\.md$/, 'gate'],
+  [/^review-[0-9]+-[a-z0-9-]+\.md$/, 'review'],
+  [/^(?:decision|base-[0-9]+)\.md$/, 'approve'],
+];
+
+const emptyTimeline = () => ({
+  id: null, title: null, stage: null, mergedBy: null, round: null, gateFailures: null, filesChanged: null,
+  unreadable: true, visits: [], outside: { usage: [], verdicts: [], sloppyWork: [], approval: null, files: [] },
+});
+
+/**
+ * A job's timeline for the dashboard: one visit per well-formed history item, in history order, with its
+ * duration, its stage's agent, and the usage, review verdicts, sloppy work and approval placed on it by
+ * time (the last visit of the item's stage started at or before the item's time) and the job files placed
+ * on it by name. What fits no visit goes under `outside`, never guessed. `files` is the job folder's file
+ * names; `now` (ms) ends an open last visit. No transcript id, run or worktree path is copied out.
+ * Never throws: a job that is not a plain object, or one whose reading throws, gives the empty timeline.
+ */
+export function jobTimeline(job, files, pricing, now) {
+  try {
+    if (!isPlain(job)) return emptyTimeline();
+    const text = (v) => (typeof v === 'string' ? v : null);
+    const int = (v) => (Number.isSafeInteger(v) ? v : null);
+    const timeOfText = (v) => (typeof v === 'string' ? Date.parse(v) : NaN);
+    const history = (Array.isArray(job.history) ? job.history : []).filter((h) => isPlain(h) && typeof h.stage === 'string' && h.stage);
+    const starts = history.map((h) => timeOfText(h.at));
+    const openEnd = Number.isFinite(now) ? now : Date.now();
+    const visits = history.map((h, i) => {
+      const end = i + 1 < history.length ? starts[i + 1] : TERMINAL.includes(h.stage) ? starts[i] : openEnd;
+      return {
+        stage: h.stage, at: text(h.at), ms: Number.isFinite(starts[i]) && Number.isFinite(end) ? Math.max(0, end - starts[i]) : null,
+        note: text(h.note), agents: Object.hasOwn(STAGE_AGENTS, h.stage) ? [STAGE_AGENTS[h.stage]] : [],
+        models: [], usage: null, files: [], verdicts: [], sloppyWork: [], approval: null,
+      };
+    });
+    const outside = { usage: [], verdicts: [], sloppyWork: [], approval: null, files: [] };
+    const place = (stage, at) => {
+      const t = timeOfText(at);
+      if (!Number.isFinite(t)) return undefined;
+      return visits.findLast((v, i) => v.stage === stage && starts[i] <= t);
+    };
+
+    const placedUsage = new Map();
+    const unplacedUsage = new Map();
+    const group = (map, key, r) => { if (!map.has(key)) map.set(key, []); map.get(key).push(r); };
+    for (const r of Array.isArray(job.usage) ? job.usage : []) {
+      if (!isPlain(r)) continue;
+      const stage = typeof r.stage === 'string' && r.stage.startsWith('review-') ? 'review' : r.stage;
+      const visit = place(stage, typeof r.recordedAt === 'string' ? r.recordedAt : r.at);
+      if (visit) group(placedUsage, visit, r);
+      else group(unplacedUsage, typeof r.stage === 'string' && r.stage ? r.stage : 'unknown', r);
+    }
+    const summary = (records) => {
+      const { total, byModel } = summarizeUsage(records, pricing);
+      return { models: Object.keys(byModel), usage: total };
+    };
+    for (const [visit, records] of placedUsage) Object.assign(visit, summary(records));
+    outside.usage = [...unplacedUsage].map(([stage, records]) => ({ stage, ...summary(records) }));
+
+    if (isPlain(job.verdicts)) {
+      for (const [key, round] of Object.entries(job.verdicts)) {
+        if (!isPlain(round)) continue;
+        for (const [reviewer, v] of Object.entries(round)) {
+          if (!isPlain(v) || typeof v.verdict !== 'string') continue;
+          const item = { round: int(Number(key)), reviewer, verdict: v.verdict, summary: typeof v.summary === 'string' ? v.summary : '' };
+          (place('review', v.at)?.verdicts ?? outside.verdicts).push(item);
+        }
+      }
+    }
+    for (const visit of visits) {
+      if (visit.stage === 'review') visit.agents = [...new Set(visit.verdicts.map((v) => 'factory-reviewer-' + v.reviewer))];
+    }
+
+    for (const e of Array.isArray(job.sloppyWork) ? job.sloppyWork : []) {
+      if (!isPlain(e) || typeof e.kind !== 'string') continue;
+      (place(e.stage, e.at)?.sloppyWork ?? outside.sloppyWork).push({ kind: e.kind, round: int(e.round), detail: text(e.detail) });
+    }
+
+    const a = job.approval;
+    if (isPlain(a)) {
+      const approval = {
+        decidedBy: text(a.decidedBy), recommendation: text(a.recommendation), reason: typeof a.reason === 'string' ? a.reason : '',
+        escalations: Array.isArray(a.escalations) ? a.escalations.filter((x) => typeof x === 'string') : [],
+      };
+      const visit = place('approve', a.at);
+      if (visit) visit.approval = approval;
+      else outside.approval = approval;
+    }
+
+    for (const name of Array.isArray(files) ? files : []) {
+      if (typeof name !== 'string') continue;
+      const feedback = FEEDBACK_FILE.exec(name);
+      const stage = FILE_STAGES.find(([pattern]) => pattern.test(name))?.[1];
+      const visit = feedback
+        ? visits.findLast((v) => v.note === `human feedback ${feedback[1]}`)
+        : stage && visits.findLast((v) => v.stage === stage);
+      (visit ? visit.files : outside.files).push(name);
+    }
+
+    return {
+      id: text(job.id), title: text(job.title), stage: text(job.stage), mergedBy: text(job.mergedBy),
+      round: int(job.round), gateFailures: int(job.gateFailures), filesChanged: int(job.filesChanged),
+      unreadable: false, visits, outside,
+    };
+  } catch {
+    return emptyTimeline();
+  }
+}
+
 const SPLIT_TEXT = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)?$/;
 
 /**
