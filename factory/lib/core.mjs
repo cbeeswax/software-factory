@@ -7733,17 +7733,19 @@ export function jobNotes(notes, job, cfg = DEFAULT_CONFIG) {
     const stale = [];
     const withheld = [];
     const ranked = [];
-    copy.forEach((note, index) => {
-      if (storedNoteProblem(note, index + 1) || ids.has(note.id)) return;
+    for (const [index, note] of copy.entries()) {
+      if (storedNoteProblem(note, index + 1) || ids.has(note.id)) continue;
       ids.add(note.id);
       const { fresh, staleAt } = noteFreshness(note, now, cfg);
-      if (!fresh) return stale.push(note);
-      const rules = noteHits(note);
-      if (rules.length) return withheld.push({ id: note.id, rules });
-      const verified = readTime(note.verifiedAt);
-      const block = [`## ${note.id} ${inlineCode(note.topic)}`, '', `Fact: ${printable(note.fact)}`, `Source: ${printable(note.source)}`, `Verified ${utcDay(verified)}, fresh until ${staleAt.slice(0, 10)}.`];
-      ranked.push({ note, index, verified, block, score: noteScore(note.topic, jobWords) });
-    });
+      const rules = fresh ? noteHits(note) : [];
+      if (!fresh) stale.push(note);
+      else if (rules.length) withheld.push({ id: note.id, rules });
+      else {
+        const verified = readTime(note.verifiedAt);
+        const block = [`## ${note.id} ${inlineCode(note.topic)}`, '', `Fact: ${printable(note.fact)}`, `Source: ${printable(note.source)}`, `Verified ${utcDay(verified)}, fresh until ${staleAt.slice(0, 10)}.`];
+        ranked.push({ note, index, verified, block, score: noteScore(note.topic, jobWords) });
+      }
+    }
     ranked.sort((a, b) => b.score - a.score || b.verified - a.verified || a.index - b.index);
     const header = ['# Research notes', '', NOTES_INTRO, '', line];
     let total = notesBytes(header);
