@@ -16,7 +16,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 - `<job dir>/design.md`, if the job had a design stage. Its decisions are settled: build the spec on them, copy them into "Decisions that are hard to reverse", and carry its open questions into Assumptions. Do not redesign.
 - `<job dir>/grill-*.md`: the spec check's findings on an earlier draft. For the newest one, close every item under "Gaps the spec writer should close" in the spec itself, and record each recommended answer you adopt under Assumptions.
 - `<job dir>/feedback-*.md`: human feedback and answers. They override the spec check's recommendations and your previous choices.
-- `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace, Self-check, Tests that change and Never throws checks found wrong in an earlier draft. Fix every item.
+- `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace, Self-check, Tests that change, Never throws and Docs that change checks found wrong in an earlier draft. Fix every item.
 - If this conversation already holds an earlier round of this job (the orchestrator continued your run), read only what is new since that round: the newest `<job dir>/grill-<n>.md`, the newest `<job dir>/probes-<n>.md`, every `<job dir>/feedback-*.md` you have not read, and `<job dir>/brief-spec.md` again, since it is regenerated each round. Re-read `spec.md` and any other file in full before you edit it. Do not keep a choice the spec check or a human rejected because you argued for it earlier.
 - The worktree: read the code this will touch. Match its existing patterns and names.
 - The files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). Build the spec on them; when the request needs one changed or contradicted, say so under "Decisions that are hard to reverse", naming the file, instead of planning it silently.
@@ -75,7 +75,7 @@ When the spec changes what a function returns or what a config list holds (a new
 
 | Name | Where | Change |
 |---|---|---|
-| `probes.anchors` | `test/core.test.mjs` | `READERS` ends with `'missingNullSafety'` |
+| `probes.anchors` | `test/core.test.mjs` | `READERS` ends with `'missingDocImpact'` |
 | `CHECK_KINDS` | none | `grep -rn CHECK_KINDS test bench/cases` finds one pin, which this spec keeps |
 
 - One row per test or bench line that changes. Name holds, in a code span, the function, constant or config key whose output changes. Where holds the file in a code span; a `:line` may follow, but lines drift as the build edits the file. Change gives the line's new expected value.
@@ -98,6 +98,22 @@ A default in a signature applies only to `undefined`, so a function written `f(x
 - A signature is a name and its parameters in brackets, in a code span or code block line outside the exempt sections, when the `function` keyword comes before the name (white space allowed between the name and its bracket) or a parameter is a destructuring pattern given a default (`{ sep } = {}`, `[a] = []`, with the bracket directly after the name). It destructures a parameter when a parameter starts with `{` or `[`. A call with an object literal, such as `exportRows({ rows, sep })`, is not a signature.
 - Code blocks are read as code: they hold calls and signatures, and a claim in one counts only through the `function` keyword rule. Lines in HTML comments are not read. The exempt sections are `## Out of scope`, `## Assumptions`, `## Self-check`, `## I/O trace` and `## Boundary probes`; when a code block is left unclosed, no section is exempt.
 - Code checks the shape only. The spec check judges whether each claim holds for the code and the helpers it calls, and judges the claims the code could not tie.
+
+## Docs that change
+
+When the spec changes what a command refuses, writes or prints (in the software factory's own repository, a `job.mjs` command such as `spec-done`, `grill` or `gate`, a `gate-<n>.md` section or a `probes-<n>.md` file), search the project's documentation (its `README.md`, `docs/` and agent and skill files) for every line that describes it before you write the Plan (lesson L51). In the software factory's own repository that is `.claude/skills/factory/SKILL.md` (step 4's refusal list), the Inputs lines of `.claude/agents/factory-*.md`, the review contract in `factory/`, the configuration table in `docs/configuration.md`, `README.md`, the rest of `docs/` and `factory/DESIGN.md`. Give each line's new text in an acceptance criterion, and record the search and the lines in a `## Docs that change` section, directly after `## Tests that change` (or after `## Plan` when there is none):
+
+| Name | Where | New text |
+|---|---|---|
+| `spec-done` | search | `grep -rn -e "Never throws" -e spec-done README.md docs .claude factory/DESIGN.md` |
+| `spec-done` | `.claude/skills/factory/SKILL.md` | step 4's refusal list names the new check (the criterion that gives the line) |
+
+- One row with Where `search` and, in New text, the search you ran, in a code span. Add a row for each further search.
+- One row per documentation line that changes. Name holds, in a code span, the command, key or behaviour whose description changes. Where holds the file in a code span; a `:line` may follow, but lines drift as the build edits the file. New text gives the line's new text, the criterion that gives it, or why the line keeps its text.
+- `job.mjs spec-done` refuses the spec, and lists the problems in `probes-<spec round>.md`, when the first `## Plan` section names one of the project's `probes.docAnchors` as a whole name (a lower-case-only name only in a code span; code blocks and comments are read; the list is empty by default, and the software factory's own repository lists `job.mjs`, `decideLoopStall` and `decideFastLane` in `factory/factory.config.json`) and: there is no `## Docs that change` heading outside a code block or HTML comment (a heading with a colon, at another level, or inside a fence or a comment does not count); the section's first table does not have exactly the header above (letter case aside) followed by a three-cell separator (alignment colons allowed); a row does not have exactly three cells (escape a pipe inside a cell as `\|`); a row's Name has no code span holding a letter or digit that is not only `TBD` or a bare `<placeholder>`; a row's Where is the word `search` (any letter case, a full stop, bold or a code span allowed) and its New text has no code span holding such text; a row's Where is not that word and has no code span holding such text; a row's Where is not that word and its New text has no letter or digit, or is only `TBD` or a bare `<placeholder>`, with or without a full stop (so an empty cell, `-` and `...` fail); or no row is a readable search row. A Where of `none` is not the word `search`. The table ends at the first line that does not start with `|`: a blank line, an indented row or a prose line ends it. Only the first `## Plan` and the first `## Docs that change` sections are read. A Plan that names none of the list owes no section, and the section is then not checked.
+- The rows need not name the names that fired: those only say the Plan changes behaviour the documentation describes.
+- Names in this section still fire Boundary probes and I/O trace anchors.
+- Code checks the shape only. The spec check re-runs each search and widens it to the whole documentation, and a line it finds with no row is a gap.
 
 ## Output
 
@@ -131,6 +147,13 @@ Ordered, small tasks. Each names the files it touches and the test that proves i
 | Name | Where | Change |
 |---|---|---|
 | `<name>` | `<file>` | its new expected value |
+
+## Docs that change
+(When `## Plan` names one of the project's `probes.docAnchors`; see "Docs that change" above.)
+| Name | Where | New text |
+|---|---|---|
+| `<name>` | search | `<the search you ran>` |
+| `<name>` | `<file>` | the line's new text |
 
 ## Test plan
 Which criteria are proven by unit tests, which by integration tests, and which need a browser or a

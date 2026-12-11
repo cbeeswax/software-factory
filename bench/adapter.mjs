@@ -69,8 +69,8 @@ import {
 
 /**
  * Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something, and with the
- * Never throws check (lesson L78) on as a JavaScript project turns it on: the phrases this repository's
- * factory/factory.config.json lists (test/bench.test.mjs keeps the two in step).
+ * Never throws check (lesson L78) and the Docs that change check (lesson L51) on as this repository turns them on:
+ * the phrases and names its factory/factory.config.json lists (test/bench.test.mjs keeps them in step).
  */
 export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, {
   approval: { autoMerge: true, auditRate: 0 },
