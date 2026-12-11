@@ -9118,6 +9118,52 @@ test('context pack: the builder, the reviewers and the approver read context.md 
   }
 });
 
+// Repo atlas readers (#322): the sentences each agent's Inputs bullet for atlas.md must hold.
+const ATLAS_READ = {
+  first: 'Read it, or search it, before you open a file in the worktree, and open a file only when the atlas does not answer your question.',
+  worktree: 'Wherever the atlas and the worktree differ, the worktree is right.',
+  narrows: 'It narrows where you look, never what you check.',
+  absent: 'When it is absent (no atlas has been built, `atlas.maxBytes` is 0, the secrets scan stopped it, or it could not be read, checked or written), read the worktree as before.',
+  context: 'Read `context.md` first for what the spec names, and the atlas first for everything else.',
+};
+const ATLAS_BULLET = "- `<job dir>/atlas.md`, when present: the repo atlas, the repository's modules with their exported names, the line each is declared on, and the files that import and use each. "
+  + `${ATLAS_READ.first} Its entries come from the main checkout and were checked against this job's worktree when the job's last command ran: a file that differs is listed under "Changed since the atlas was built" without an entry, and a tracked file the atlas has not seen under "Not in the atlas". `
+  + `${ATLAS_READ.worktree} ${ATLAS_READ.narrows} ${ATLAS_READ.absent}`;
+
+test('repo atlas delivery: every stage that opens code reads atlas.md first, and as before when it is absent (#322 AC20)', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  const withContext = ATLAS_BULLET.replace(ATLAS_READ.first, `${ATLAS_READ.first} ${ATLAS_READ.context}`);
+  for (const [file, after, bullet] of [
+    ['.claude/agents/factory-intake.md', '- `<job dir>/brief-intake.md`', ATLAS_BULLET],
+    ['.claude/agents/factory-decompose.md', '- `<job dir>/brief.md`', ATLAS_BULLET],
+    ['.claude/agents/factory-design.md', '- `<job dir>/brief-design.md`', ATLAS_BULLET],
+    ['.claude/agents/factory-spec.md', '- `<job dir>/brief-spec.md`', ATLAS_BULLET],
+    ['.claude/agents/factory-grill.md', '- `<job dir>/context.md`', withContext],
+    ['.claude/agents/factory-builder.md', '- `<job dir>/context.md`', withContext],
+    ['.claude/agents/factory-approver.md', '- `context.md`', withContext],
+    ['factory/REVIEW_CONTRACT.md', '- `<job dir>/context.md`', withContext],
+  ]) {
+    const lines = inputsSection(read(file), file).split('\n');
+    const at = lines.indexOf(bullet);
+    assert.ok(at > 0, `${file}: the atlas.md bullet`);
+    assert.ok(lines[at - 1].startsWith(after), `${file}: directly after ${after}`);
+    assert.equal(lines.filter((l) => l.startsWith('- `<job dir>/atlas.md`')).length, 1, file);
+  }
+  for (const file of ['.claude/agents/factory-scout.md', '.claude/agents/factory-retro.md']) assert.ok(!read(file).includes('atlas.md'), file);
+});
+
+test('repo atlas delivery: DESIGN.md names atlas.md in the Tasks rows of every stage that reads it (#322 AC21)', () => {
+  const rows = readFileSync(new URL('../factory/DESIGN.md', import.meta.url), 'utf8').split(/\r?\n/).filter((l) => l.startsWith('| **'));
+  const rowOf = (task) => rows.find((l) => l.startsWith(`| **${task}** (`));
+  for (const task of ['Explore', 'Decompose', 'Design', 'Spec', 'Spec check', 'Implement', 'Automated review', 'Rework', 'Approve']) assert.ok(rowOf(task).includes('`atlas.md`'), task);
+  for (const task of ['Retro', 'Architecture', 'Ratchet']) assert.ok(!rowOf(task).includes('atlas.md'), task);
+  assert.ok(rowOf('Explore').includes('Reads the ticket, and `atlas.md` first when present.'));
+  for (const task of ['Decompose', 'Design', 'Spec']) assert.equal(rowOf(task).split(' | ')[3].startsWith('Reads `atlas.md` first when present. '), true, task);
+  for (const task of ['Spec check', 'Implement', 'Automated review', 'Rework', 'Approve']) {
+    assert.ok(rowOf(task).includes('Reads `context.md` first for what the spec names and `atlas.md` first for the rest, each when present.'), task);
+  }
+});
+
 test('context pack: inputsSection reads only the one ## Inputs section (#283)', () => {
   const BULLET = `- \`<job dir>/context.md\`, when present: the pack. ${PACK_READ.absent}`;
   const INPUTS_FIXTURE = ['# Fixture agent', '', 'Intro line.', '', '## Inputs', '', '- `<job dir>/spec.md`: what to build.', BULLET, '', '## Next', '', 'Body.', ''].join('\n');

@@ -15,6 +15,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 - `<job dir>/feedback-*.md`: answers from a human, if this job was sent back to you.
 - The worktree: the codebase, checked out on the job's branch. Read it; do not change it.
 - `<job dir>/brief-intake.md`: lessons from earlier jobs. Read the ones for intake and for everyone.
+- `<job dir>/atlas.md`, when present: the repo atlas, the repository's modules with their exported names, the line each is declared on, and the files that import and use each. Read it, or search it, before you open a file in the worktree, and open a file only when the atlas does not answer your question. Its entries come from the main checkout and were checked against this job's worktree when the job's last command ran: a file that differs is listed under "Changed since the atlas was built" without an entry, and a tracked file the atlas has not seen under "Not in the atlas". Wherever the atlas and the worktree differ, the worktree is right. It narrows where you look, never what you check. When it is absent (no atlas has been built, `atlas.maxBytes` is 0, the secrets scan stopped it, or it could not be read, checked or written), read the worktree as before.
 
 ## What to decide
 
