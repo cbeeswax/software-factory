@@ -1,11 +1,12 @@
 // Everything that touches the outside world: the filesystem, git, gh, and shell commands.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_CONFIG,
   mergeConfig,
+  notesLockHeld,
 } from './core.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -39,6 +40,74 @@ export function saveLessons(lessons, rendered) {
   mkdirSync(MEMORY_DIR, { recursive: true });
   writeFileSync(LESSONS_FILE, `${JSON.stringify(lessons, null, 2)}\n`);
   writeFileSync(join(FACTORY_DIR, 'LESSONS.md'), rendered);
+}
+
+/** A filesystem error's code, without its message, which holds an absolute path: e.code when it is a non-empty string, else unknown. */
+export const errorCode = (e) => (typeof e?.code === 'string' && e.code ? e.code : 'unknown');
+
+// Research notes (#320): committed like the lessons. job.mjs note is the only writer, and only while it holds NOTES_LOCK.
+export const NOTES_FILE = join(MEMORY_DIR, 'notes.json');
+const NOTES_LOCK = `${NOTES_FILE}.lock`;
+
+/** notes.json's text, or null when there is no file. Any other read error is thrown. */
+export function readNotesFile() {
+  try { return readFileSync(NOTES_FILE, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+}
+
+/** Is process pid running? This process's own pid is not: a lock naming it was left by an earlier process the pid was reused from. */
+function alive(pid) {
+  if (pid === process.pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+/**
+ * Takes NOTES_LOCK: true when this process now holds it, false when a live note command does. The lock is created with
+ * its content in one step (a temp file hard-linked into place), so a lock that cannot be read really is broken; a
+ * broken, old or dead one is removed and the create tried once more. Any other filesystem error is thrown.
+ */
+function takeNotesLock() {
+  const tmp = `${NOTES_LOCK}.${process.pid}.tmp`;
+  const create = () => {
+    writeFileSync(tmp, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    try { linkSync(tmp, NOTES_LOCK); return true; } catch (e) { if (e.code === 'EEXIST') return false; throw e; } finally { unlinkSync(tmp); }
+  };
+  if (create()) return true;
+  let text = null;
+  try { text = readFileSync(NOTES_LOCK, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  if (text !== null) {
+    if (notesLockHeld(text, Date.now(), alive)) return false;
+    try { unlinkSync(NOTES_LOCK); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+  return create();
+}
+
+/** Runs fn() while holding NOTES_LOCK, and returns what it returns. The lock is removed afterwards while it still names this process. */
+export function withNotesLock(fn) {
+  let taken;
+  try {
+    mkdirSync(MEMORY_DIR, { recursive: true });
+    taken = takeNotesLock();
+  } catch (e) {
+    throw new Error(`Could not take factory/memory/notes.json.lock (${errorCode(e)}); nothing was changed.`);
+  }
+  if (!taken) throw new Error('Another note command is writing factory/memory/notes.json; run this one again.');
+  try {
+    return fn();
+  } finally {
+    try { if (JSON.parse(readFileSync(NOTES_LOCK, 'utf8')).pid === process.pid) unlinkSync(NOTES_LOCK); } catch { /* another process's lock, or none: leave it */ }
+  }
+}
+
+/** Replaces notes.json with text through a temp file named for this process; on a failure the temp file is removed and the error thrown. */
+export function saveNotes(text) {
+  const tmp = `${NOTES_FILE}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, text);
+    renameSync(tmp, NOTES_FILE);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch { /* never written */ }
+    throw e;
+  }
 }
 
 /** The factory's config as the main checkout has it, or as the checkout at `root` has it. */

@@ -29,6 +29,7 @@ import {
   TYPES,
   acceptedPlan,
   addLesson,
+  addNote,
   afterGrill,
   afterReviews,
   archiveLessons,
@@ -82,6 +83,7 @@ import {
   failureSignature,
   filedChild,
   findMark,
+  findNotes,
   finishPrDescription,
   formatDuration,
   grillFormatProblems,
@@ -116,6 +118,8 @@ import {
   missingTestImpact,
   needsRegeneration,
   nextLocalId,
+  noteFreshness,
+  notesText,
   parseDependencies,
   parseGrill,
   parseTrackerCommand,
@@ -126,6 +130,8 @@ import {
   promotionOf,
   promotionTicket,
   readLessonSet,
+  readNotes,
+  removeNote,
   renderBrief,
   renderBriefs,
   renderCheck,
@@ -134,6 +140,8 @@ import {
   renderEvidence,
   renderFindings,
   renderLessons,
+  renderNote,
+  renderNoteList,
   renderPrescopedIntake,
   renderReroute,
   renderResolvedConflicts,
@@ -159,6 +167,7 @@ import {
   summarizeUsage,
   unarchiveLesson,
   unbackedRunClaims,
+  updateNote,
   usagePasses,
   usageRecords,
   validatePrDescription,
@@ -171,6 +180,7 @@ import {
   GH_ENABLED,
   JOBS_DIR,
   ROOT,
+  errorCode,
   gh,
   ghTry,
   git,
@@ -184,11 +194,14 @@ import {
   loadJob,
   loadLessons,
   readConfigAt,
+  readNotesFile,
   saveAtlas,
   saveJob,
   saveLessons,
+  saveNotes,
   sh,
   trackedFileBytes,
+  withNotesLock,
   worktreeSources,
   writeJobFile,
 } from '../lib/env.mjs';
@@ -512,9 +525,6 @@ function scopeFor(job) {
     designBefore: jobText(job, `design-${since}.md`), designNow: jobText(job, 'design.md'),
   }, cfg);
 }
-
-/** A filesystem error's code, without its message, which holds an absolute path: e.code when it is a non-empty string, else unknown. */
-const errorCode = (e) => (typeof e?.code === 'string' && e.code ? e.code : 'unknown');
 
 // ------------------------------------------------ lesson sets: the lessons a job reads, fixed when it is planned (#280)
 
@@ -2510,6 +2520,74 @@ commands.atlas = () => {
   for (const w of built.withheld) say(`Withheld by the secrets scan: ${w.path} (${w.rules.join(', ')}).`);
 };
 
+const NOTE_USAGE = `Usage: note add --topic <topic> --fact "<fact>" --source "<url|command|path>" [--fresh-days <1-3650>] [--job <job>]
+       note update <id> [--fact "..."] [--source "..."] [--fresh-days <1-3650|default>]   (at least one)
+       note verify <id>   |   note remove <id>   |   note list   |   note show <id|topic>`;
+// The flags each note action takes; an action not listed here is not one.
+const NOTE_FLAGS = { add: ['topic', 'fact', 'source', 'fresh-days', 'job'], update: ['fact', 'source', 'fresh-days'], verify: [], remove: [], list: [], show: [] };
+
+/** The notes in factory/memory/notes.json, or an Error that says why they cannot be read. Takes no lock: a write replaces the file whole. */
+function readNoteStore() {
+  let text;
+  try { text = readNotesFile(); } catch (e) { throw new Error(`factory/memory/notes.json cannot be read (${errorCode(e)}). Nothing was changed.`); }
+  const read = readNotes(text);
+  if (!read.ok) throw new Error(`factory/memory/notes.json cannot be read: ${read.problem}. Nothing was changed. Fix the file by hand, or restore it with git checkout factory/memory/notes.json.`);
+  return read.notes;
+}
+
+/**
+ * Reads the store, applies change(notes) (a core operation returning { notes, note }) and saves the result, all under
+ * the notes lock. Every refusal is thrown, never passed to fail, whose exit would skip the lock's release.
+ */
+function changeNoteStore(change) {
+  return withNotesLock(() => {
+    const result = change(readNoteStore());
+    try { saveNotes(notesText(result.notes)); } catch (e) { throw new Error(`Could not write factory/memory/notes.json (${errorCode(e)}); the store was not changed.`); }
+    return result.note;
+  });
+}
+
+/** --fresh-days as core reads it: null for default, a number for digits, else the text, which core refuses. */
+const freshDaysFlag = (v) => (v === 'default' ? null : /^[0-9]+$/.test(v) ? Number(v) : v);
+
+/** `note`: research notes, facts from outside sources kept with their source and when they were last verified (#320). */
+commands.note = ({ _, flags }) => {
+  const [action, ...words] = _;
+  if (!Object.hasOwn(NOTE_FLAGS, action)) fail(NOTE_USAGE);
+  if (words.length !== (action === 'add' || action === 'list' ? 0 : 1)) fail(NOTE_USAGE);
+  const given = Object.keys(flags);
+  const stray = given.find((f) => !NOTE_FLAGS[action].includes(f));
+  if (stray) fail(`note ${action} does not take --${stray}.`);
+  const bare = given.find((f) => flags[f] === true);
+  if (bare) fail(`--${bare} needs a value.`);
+  if (action === 'update' && !given.length) fail(NOTE_USAGE);
+  const job = flags.job === undefined ? undefined : loadJob(flags.job).id;
+  const now = new Date().toISOString();
+  const [ref] = words;
+  const until = (note) => noteFreshness(note, now, cfg).staleAt.slice(0, 10);
+  if (action === 'list') return say(renderNoteList(readNoteStore(), now, cfg));
+  if (action === 'show') {
+    const found = findNotes(readNoteStore(), ref, now, cfg);
+    if (!found.length) fail(`No research note matches "${ref}". Run: ${SELF} note list`);
+    return say(found.map((n) => renderNote(n, now, cfg)).join('\n\n'));
+  }
+  if (action === 'remove') {
+    const note = changeNoteStore((notes) => removeNote(notes, ref));
+    return say(`Removed note ${note.id}. It stays in git history if factory/memory/notes.json was committed with it.`);
+  }
+  if (action === 'add') {
+    const input = { topic: flags.topic, fact: flags.fact, source: flags.source, freshDays: flags['fresh-days'] === undefined ? undefined : freshDaysFlag(flags['fresh-days']), job };
+    const note = changeNoteStore((notes) => addNote(notes, input, now, cfg));
+    return say(`Added note ${note.id} (fresh until ${until(note)}).`);
+  }
+  const changes = {};
+  if (flags.fact !== undefined) changes.fact = flags.fact;
+  if (flags.source !== undefined) changes.source = flags.source;
+  if (flags['fresh-days'] !== undefined) changes.freshDays = freshDaysFlag(flags['fresh-days']);
+  const note = changeNoteStore((notes) => updateNote(notes, ref, changes, now, cfg));
+  return say(`${action === 'verify' ? 'Verified' : 'Updated'} note ${note.id} (fresh until ${until(note)}).`);
+};
+
 const csv = (v) => (v && v !== true ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : []);
 
 const LESSON_USAGE = `Usage: lesson add --text "<what to do differently>" [--agents ${LESSON_AGENTS.join(',')}] [--types ${TYPES.join(',')}] [--surfaces <csv>] [--kind <k>] [--draft "<the check>"] [--job <job>]
@@ -2804,6 +2882,7 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   note-check <job>                        Check build-<round>.md as the gate will, against the worktree's HEAD; exits 1 on any problem
   brief <job> [--role <role>]             Print the job's brief, or one stage's (intake, design, spec, grill, builder, reviewers)
   atlas                                   Build the repo atlas of the main checkout into .factory/atlas.json
+  note add|update|verify|remove|list|show Research notes: facts from outside sources, with their source and when they were last verified
   stats [--split <date>]                  Totals across jobs as JSON, with overspent jobs and their causes ranked under overspend (a cause's excess is its jobs' whole excess, so it does not add up across causes); --split adds input tokens and cache-read share for jobs finished before <date> (YYYY-MM-DD or a UTC time) and on or after it
   status <job>                            One job's state, time and spend, and whether it cost over 1.5x the median of merged jobs like it, with the causes
   next <job> | status [job] | list`);
