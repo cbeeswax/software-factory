@@ -16580,6 +16580,20 @@ test('research notes: secrets and personal data are refused by field and rule, n
   quietly({ ...NOTE_VALID, fact: long, source: NOTE_TOKEN }, 'fact is 1001 characters; the cap is 1000; source: github-token');
 });
 
+test('research notes: a source holding an absolute local path is refused, a repository path is kept (#320 privacy review)', () => {
+  const bs = String.fromCharCode(92);
+  const absolute = 'source is an absolute path; give a path inside the repository';
+  const refused = ['/opt/build/x.txt', '/var/lib/x', `D:${bs}proj${bs}a.md`, 'C:/Projects/x', `${bs}${bs}host${bs}share${bs}x`, '//host/share/x', '~/notes/a', `~${bs}notes`, 'cat /opt/ci/agent/work/x.md', 'see "/mnt/c/clients"'];
+  for (const source of refused) refusesNote({ ...NOTE_VALID, source }, absolute);
+  // A home folder is both: the shape problem first, then the personal-data rule (AC12's order).
+  refusesNote({ ...NOTE_VALID, source: '/home/bob/x' }, `${absolute}; source: home-path`);
+  const kept = ['https://x.com/home/page', 'HTTPS://Example.com/opt/x', 'docs/copilot.md', './docs/x.md', 'npm view node versions', 'node --test test/a.test.mjs', 'git log -- factory/lib', 'RFC 9110 section 5 / 6', 'a~/b'];
+  for (const source of kept) assert.equal(roundTrips(addNote([], { ...NOTE_VALID, source }, NOTE_NOW, DEFAULT_CONFIG)).note.source, source);
+  // A fact may name a system path, which is often the fact itself; a home folder in a fact is still refused.
+  assert.equal(addNote([], { ...NOTE_VALID, fact: 'Linux reads host names from /etc/hosts first.' }, NOTE_NOW, DEFAULT_CONFIG).note.fact, 'Linux reads host names from /etc/hosts first.');
+  refusesNote({ ...NOTE_VALID, fact: 'The cache lives under /home/bob/.npm by default.' }, 'fact: home-path');
+});
+
 test('research notes: at most one fresh note per topic, checked after every other problem (#320 AC15)', () => {
   const notes = storeNotes();
   const onN1 = { ...NOTE_VALID, topic: 'node/test-runner/only-flag' };

@@ -7025,6 +7025,9 @@ const NOTE_ID = /^N[1-9][0-9]*$/;
 const NOTE_TOPIC = /^[a-z0-9]+(?:[-._/][a-z0-9]+)*$/;
 const NOTE_CONTROL = new RegExp(LINE_BREAKERS.source);
 const NOTE_SCHEME = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//;
+// An absolute local path in a source (a drive, a UNC or root slash, or ~), where a path or word may start, as personalData's
+// home-path rule reads it: it names the machine's layout, so a source must be a URL, a command or a repository path.
+const NOTE_ABSOLUTE_PATH = /(?<![^\s"'(<=])(?:[a-z]:[\x5c/]|~[\x5c/]|[\x5c/]\S)/i;
 // Length bounds in code points, after cleaning. topic, fact and source are required; job is optional.
 const NOTE_BOUNDS = { topic: [3, 80], fact: [20, 1000], source: [3, 500], job: [1, 200] };
 const NOTE_FACT_SHOWN = 100;
@@ -7151,6 +7154,7 @@ function noteTextProblems(field, value) {
   const scheme = field === 'source' ? NOTE_SCHEME.exec(value)?.[1].toLowerCase() : undefined;
   if (scheme && scheme !== 'http' && scheme !== 'https') problems.push(`source is a ${scheme} URL; only http and https are allowed`);
   else if (scheme && !URL.canParse(value)) problems.push('source is not a valid URL');
+  else if (field === 'source' && !scheme && NOTE_ABSOLUTE_PATH.test(value)) problems.push('source is an absolute path; give a path inside the repository');
   const secrets = [...new Set(scanSecrets(value).map((h) => h.rule))];
   return [...problems, ...[...secrets, ...personalData(value)].map((rule) => `${field}: ${rule}`)];
 }
