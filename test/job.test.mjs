@@ -15,6 +15,7 @@ import {
   CODE_DECISION_TITLE,
   DEFAULT_CONFIG,
   afterGrill,
+  buildAtlas,
   isCodeDecision,
   lessonSet,
   parseGrill,
@@ -25,7 +26,7 @@ import {
   waitingLessonsFor,
 } from '../factory/lib/core.mjs';
 import { readCommitted, staleProblems } from '../bench/bench.mjs';
-import { FX_PACK, FX_SPEC, FX_SRC } from './context-pack-fixtures.mjs';
+import { FX_PACK, FX_SPEC, FX_SRC, lf } from './context-pack-fixtures.mjs';
 
 const SHARDS = 4;
 const rawShard = new URL(import.meta.url).searchParams.get('shard');
@@ -7017,5 +7018,133 @@ test('a settled round whose grill file cannot be read is skipped (#247 AC22)', (
     assert.equal(out.code, 0, out.out);
     assert.equal(r.state(id).stage, 'needs-human');
     assert.deepEqual(sloppyOf(r, id), []);
+  } finally { r.cleanup(); }
+});
+
+// ---------------------------------------------------------------- repo atlas (#319)
+
+const ATLAS_COUNTS = 'Entries: 6, read as JavaScript or TypeScript: 3, names: 1.';
+/** A test repository with src/a.mjs and src/b.mjs, which imports and calls it, committed. */
+function atlasRepo(config) {
+  const r = makeRepo(config);
+  mkdirSync(join(r.root, 'src'));
+  writeFileSync(join(r.root, 'src', 'a.mjs'), lf('export function a() {}'));
+  writeFileSync(join(r.root, 'src', 'b.mjs'), lf("import { a } from './a.mjs';", 'a();'));
+  r.g('add', '-A');
+  r.g('commit', '-q', '-m', 'atlas sources');
+  return r;
+}
+const atlasPath = (r) => join(r.root, '.factory', 'atlas.json');
+/** buildAtlas's text over the repository's tracked files, read here as the command should read them. */
+function expectedAtlas(r) {
+  const files = r.g('ls-files', '-z').split(String.fromCharCode(0)).filter(Boolean);
+  const sources = files.filter((f) => existsSync(join(r.root, f))).map((path) => ({ path, bytes: readFileSync(join(r.root, path)) }));
+  return buildAtlas({ files, sources }, DEFAULT_CONFIG).text;
+}
+
+test('atlas writes the repo atlas of the main checkout and reports its counts (#319 AC24, AC26)', () => {
+  const r = atlasRepo();
+  try {
+    const out = r.job('atlas');
+    assert.deepEqual(out, { code: 0, out: lf(`Atlas written: .factory/atlas.json. ${ATLAS_COUNTS}`) });
+    const text = readFileSync(atlasPath(r), 'utf8');
+    assert.equal(text, expectedAtlas(r));
+    const { entries } = JSON.parse(text);
+    assert.deepEqual(entries.map((e) => e.path), ['.gitignore', 'README.md', 'check.js', 'factory/factory.config.json', 'src/a.mjs', 'src/b.mjs']);
+    assert.deepEqual(entries.find((e) => e.path === 'src/a.mjs').names, [{ name: 'a', line: 1, exported: true, callers: ['src/b.mjs'] }]);
+    assert.ok(!text.includes(String.fromCharCode(13)));
+    assert.equal(existsSync(join(r.root, 'factory', 'jobs')), false);
+    assert.equal(r.g('status', '--porcelain'), '');
+  } finally { r.cleanup(); }
+});
+
+test('atlas leaves the file alone when nothing changed (#319 AC25)', () => {
+  const r = atlasRepo();
+  try {
+    assert.equal(r.job('atlas').code, 0);
+    const first = readFileSync(atlasPath(r));
+    const written = statSync(atlasPath(r)).mtimeMs;
+    utimesSync(atlasPath(r), new Date(0), new Date(0));
+    assert.deepEqual(r.job('atlas'), { code: 0, out: lf(`Atlas unchanged: .factory/atlas.json. ${ATLAS_COUNTS}`) });
+    assert.deepEqual(readFileSync(atlasPath(r)), first);
+    assert.equal(statSync(atlasPath(r)).mtimeMs, 0, `not rewritten (was ${written})`);
+  } finally { r.cleanup(); }
+});
+
+test('atlas.maxBytes 0 turns the command off before git is asked anything (#319 AC27)', () => {
+  const r = atlasRepo({ atlas: { maxBytes: 0 } });
+  try {
+    const off = { code: 0, out: lf('The atlas is off (atlas.maxBytes is 0): nothing was built or written.') };
+    assert.deepEqual(r.job('atlas'), off);
+    assert.equal(existsSync(atlasPath(r)), false);
+    mkdirSync(join(r.root, '.factory'));
+    writeFileSync(atlasPath(r), 'old');
+    rmSync(join(r.root, '.git'), { recursive: true, force: true, maxRetries: 5 });
+    r.env.GIT_CEILING_DIRECTORIES = dirname(r.root);
+    assert.deepEqual(r.job('atlas'), off);
+    assert.equal(readFileSync(atlasPath(r), 'utf8'), 'old');
+  } finally { r.cleanup(); }
+});
+
+test('atlas skips a tracked path deleted from disk and counts it (#319 AC28)', () => {
+  const r = atlasRepo();
+  try {
+    rmSync(join(r.root, 'src', 'b.mjs'));
+    assert.deepEqual(r.job('atlas'), { code: 0, out: lf(
+      'Atlas written: .factory/atlas.json. Entries: 5, read as JavaScript or TypeScript: 2, names: 1.',
+      'Skipped tracked paths that are not regular files or could not be read: 1.') });
+    assert.deepEqual(JSON.parse(readFileSync(atlasPath(r), 'utf8')).entries.find((e) => e.path === 'src/a.mjs').names[0].callers, []);
+  } finally { r.cleanup(); }
+});
+
+test('atlas names a file the secrets scan withheld by its rules, never its text (#319 AC29)', () => {
+  const r = atlasRepo();
+  try {
+    const ghp = 'ghp' + '_' + 'x1Y2'.repeat(9);
+    const akia = 'AK' + 'IA' + 'Q7R2'.repeat(4);
+    writeFileSync(join(r.root, 'src', 'k.mjs'), lf('// Token ' + ghp + ' here.', 'const ' + akia + ' = 1;', "import { add } from './m.mjs';", 'add();'));
+    r.g('add', '-A');
+    r.g('commit', '-q', '-m', 'withheld');
+    const { code, out } = r.job('atlas');
+    assert.equal(code, 0, out);
+    assert.equal(out, lf('Atlas written: .factory/atlas.json. Entries: 7, read as JavaScript or TypeScript: 4, names: 1.',
+      'Withheld by the secrets scan: src/k.mjs (aws-access-key, github-token).'));
+    const text = readFileSync(atlasPath(r), 'utf8');
+    for (const secret of [ghp, akia]) {
+      for (let i = 0; i + 8 <= secret.length; i++) assert.ok(!out.includes(secret.slice(i, i + 8)) && !text.includes(secret.slice(i, i + 8)), secret.slice(i, i + 8));
+    }
+  } finally { r.cleanup(); }
+});
+
+test('atlas leaves the old atlas when the write fails, and removes its temp file (#319 AC30)', () => {
+  const r = atlasRepo();
+  try {
+    mkdirSync(atlasPath(r), { recursive: true });
+    const { code, out } = r.job('atlas');
+    assert.equal(code, 1);
+    assert.match(out, /^ERROR: Could not write \.factory\/atlas\.json \([A-Za-z0-9_]+\); the atlas on disk was not changed\.\n$/);
+    assert.ok(statSync(atlasPath(r)).isDirectory());
+    assert.deepEqual(readdirSync(join(r.root, '.factory')).filter((f) => f.endsWith('.tmp')), []);
+  } finally { r.cleanup(); }
+});
+
+test('atlas writes nothing when git cannot list the tracked files (#319 AC31)', () => {
+  const r = atlasRepo();
+  try {
+    rmSync(join(r.root, '.git'), { recursive: true, force: true, maxRetries: 5 });
+    r.env.GIT_CEILING_DIRECTORIES = dirname(r.root);
+    const { code, out } = r.job('atlas');
+    assert.equal(code, 1);
+    assert.ok(out.startsWith('ERROR: '), out);
+    assert.equal(existsSync(atlasPath(r)), false);
+  } finally { r.cleanup(); }
+});
+
+test('help lists atlas directly after brief (#319 AC32)', () => {
+  const r = makeRepo();
+  try {
+    const lines = r.job('help').out.split(/\r?\n/);
+    const brief = lines.findIndex((l) => l.startsWith('  brief <job> [--role <role>]'));
+    assert.equal(lines[brief + 1], '  atlas'.padEnd(42) + 'Build the repo atlas of the main checkout into .factory/atlas.json');
   } finally { r.cleanup(); }
 });

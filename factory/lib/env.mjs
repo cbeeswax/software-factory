@@ -1,6 +1,6 @@
 // Everything that touches the outside world: the filesystem, git, gh, and shell commands.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -98,13 +98,48 @@ export function sh(cmd, cwd) {
  */
 export function worktreeSources(worktree, pick) {
   if (!worktree || !existsSync(worktree)) return { files: [], sources: [] };
-  const files = git(['ls-files', '-z'], worktree).split('\0').filter(Boolean);
+  return readTracked(worktree, pick, (file) => ({ text: readFileSync(file, 'utf8') }));
+}
+
+/**
+ * The tracked files under `root` and the bytes of those `pick(files)` returns: `{ files, sources }`, sources
+ * `[{ path, bytes }]`, bytes a Buffer. A path that is not a regular file, or cannot be read, is skipped.
+ */
+export function trackedFileBytes(root, pick) {
+  return readTracked(root, pick, (file) => ({ bytes: readFileSync(file) }));
+}
+
+/** `git ls-files -z` under `root`, and `{ path, ...read(file) }` for each picked path that is a regular file and reads. */
+function readTracked(root, pick, read) {
+  const files = git(['ls-files', '-z'], root).split('\0').filter(Boolean);
   const sources = [];
   for (const path of pick(files)) {
-    const file = join(worktree, path);
-    try { if (lstatSync(file).isFile()) sources.push({ path, text: readFileSync(file, 'utf8') }); } catch { /* deleted or unreadable */ }
+    const file = join(root, path);
+    try { if (lstatSync(file).isFile()) sources.push({ path, ...read(file) }); } catch { /* deleted or unreadable */ }
   }
   return { files, sources };
+}
+
+// The repo atlas (#319): a cache of the main checkout, in the folder install.mjs keeps out of git.
+export const ATLAS_FILE = join(ROOT, '.factory', 'atlas.json');
+
+/**
+ * Writes the atlas text to ATLAS_FILE through a temp file named for this process, renamed into place: 'unchanged'
+ * when the file already holds these bytes, else 'written'. On a failure the temp file is removed and the error thrown.
+ */
+export function saveAtlas(text) {
+  const bytes = Buffer.from(text, 'utf8');
+  try { if (lstatSync(ATLAS_FILE).isFile() && readFileSync(ATLAS_FILE).equals(bytes)) return 'unchanged'; } catch { /* missing or unreadable: write it */ }
+  const tmp = `${ATLAS_FILE}.${process.pid}.tmp`;
+  try {
+    mkdirSync(dirname(ATLAS_FILE), { recursive: true });
+    writeFileSync(tmp, bytes);
+    renameSync(tmp, ATLAS_FILE);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch { /* never written */ }
+    throw e;
+  }
+  return 'written';
 }
 
 export function jobDir(id) { return join(JOBS_DIR, id); }

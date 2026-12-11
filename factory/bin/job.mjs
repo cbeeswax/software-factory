@@ -33,8 +33,11 @@ import {
   afterReviews,
   archiveLessons,
   archivedDay,
+  atlasLimit,
+  atlasModulePaths,
   benchFailure,
   blankRoots,
+  buildAtlas,
   callerSourcePaths,
   changePromotion,
   changedLines,
@@ -181,9 +184,11 @@ import {
   loadJob,
   loadLessons,
   readConfigAt,
+  saveAtlas,
   saveJob,
   saveLessons,
   sh,
+  trackedFileBytes,
   worktreeSources,
   writeJobFile,
 } from '../lib/env.mjs';
@@ -2486,6 +2491,25 @@ commands.brief = ({ _, flags }) => {
   say(renderBrief(job, read.lessons, cfg, baseCharter(job), role, earlierFor(job), scopeFor(job)));
 };
 
+/** `atlas`: build the repo atlas of the main checkout's tracked files and write it to .factory/atlas.json. Touches no job. */
+commands.atlas = () => {
+  if (atlasLimit(cfg) === 0) return say('The atlas is off (atlas.maxBytes is 0): nothing was built or written.');
+  let picked = [];
+  const tracked = trackedFileBytes(ROOT, (files) => (picked = atlasModulePaths(files, cfg)));
+  const built = buildAtlas(tracked, cfg);
+  if (built.reason === 'error') fail('The atlas could not be built; nothing was written.');
+  let saved;
+  try { saved = saveAtlas(built.text); } catch (e) { fail(`Could not write .factory/atlas.json (${errorCode(e)}); the atlas on disk was not changed.`); }
+  const { entries } = built.atlas;
+  // An entry is read as JavaScript or TypeScript exactly when buildAtlas gave it names or withheld them.
+  const sources = entries.filter((e) => e.names || e.withheld).length;
+  const names = entries.reduce((sum, e) => sum + (e.names?.length ?? 0), 0);
+  say(`Atlas ${saved}: .factory/atlas.json. Entries: ${entries.length}, read as JavaScript or TypeScript: ${sources}, names: ${names}.`);
+  const skipped = picked.length - entries.length;
+  if (skipped > 0) say(`Skipped tracked paths that are not regular files or could not be read: ${skipped}.`);
+  for (const w of built.withheld) say(`Withheld by the secrets scan: ${w.path} (${w.rules.join(', ')}).`);
+};
+
 const csv = (v) => (v && v !== true ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : []);
 
 const LESSON_USAGE = `Usage: lesson add --text "<what to do differently>" [--agents ${LESSON_AGENTS.join(',')}] [--types ${TYPES.join(',')}] [--surfaces <csv>] [--kind <k>] [--draft "<the check>"] [--job <job>]
@@ -2779,6 +2803,7 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   pr-preview <job>                        Check pr.md and print the pull request description as it will be posted
   note-check <job>                        Check build-<round>.md as the gate will, against the worktree's HEAD; exits 1 on any problem
   brief <job> [--role <role>]             Print the job's brief, or one stage's (intake, design, spec, grill, builder, reviewers)
+  atlas                                   Build the repo atlas of the main checkout into .factory/atlas.json
   stats [--split <date>]                  Totals across jobs as JSON, with overspent jobs and their causes ranked under overspend (a cause's excess is its jobs' whole excess, so it does not add up across causes); --split adds input tokens and cache-read share for jobs finished before <date> (YYYY-MM-DD or a UTC time) and on or after it
   status <job>                            One job's state, time and spend, and whether it cost over 1.5x the median of merged jobs like it, with the causes
   next <job> | status [job] | list`);
