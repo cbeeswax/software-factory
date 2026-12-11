@@ -193,6 +193,24 @@ function readTracked(root, pick, read) {
 export const ATLAS_FILE = join(ROOT, '.factory', 'atlas.json');
 
 /**
+ * The parsed ATLAS_FILE: undefined when lstat finds no file there (ENOENT); null when the path is not a regular file
+ * (a directory, a symbolic link, which is not followed), lstat fails any other way, the read fails or the text is not
+ * JSON. Never throws.
+ */
+export function readAtlas() {
+  try {
+    if (!lstatSync(ATLAS_FILE).isFile()) return null;
+  } catch (e) {
+    return e?.code === 'ENOENT' ? undefined : null;
+  }
+  try {
+    return JSON.parse(readFileSync(ATLAS_FILE, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Writes the atlas text to ATLAS_FILE through a temp file named for this process, renamed into place: 'unchanged'
  * when the file already holds these bytes, else 'written'. On a failure the temp file is removed and the error thrown.
  */
