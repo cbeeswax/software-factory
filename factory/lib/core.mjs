@@ -1386,7 +1386,7 @@ export function mergeLockHeld(text, now, alive) {
   return lockHeld(text, now, alive, MERGE_LOCK_MAX_MS);
 }
 
-/** Does a live `note` command hold factory/memory/notes.json.lock (taken under NOTES_LOCK_MAX_MS ago)? Never throws. */
+/** Does a live `note` or `prose` command hold the memory file lock whose text this is (taken under NOTES_LOCK_MAX_MS ago)? Never throws. */
 export function notesLockHeld(text, now, alive) {
   try { return lockHeld(text, now, alive, NOTES_LOCK_MAX_MS); } catch { return false; }
 }
@@ -7028,18 +7028,24 @@ export function atlasLimit(cfg) {
   return byteCap(cfg, 'atlas', ATLAS_BYTES).limit;
 }
 
-/** One readable atlas entry as the renderer shows it: `{ path, other, lines }`, other true for an "Other files" line. */
-function atlasBlock(entry) {
+/**
+ * One readable atlas entry and its module prose record (or none) as the renderer shows it: `{ path, other, lines }`,
+ * other true for an "Other files" line, which an entry that is not a source has only when it has no record.
+ */
+function atlasBlock(entry, record) {
   const { path } = entry;
+  const prose = proseLines(record, entry.sha256);
   const rules = cleanList(entry.withheld);
-  if (rules.length) return { path, other: false, lines: [`## ${path}`, '', `The secrets scan withheld this file's text (${rules.join(', ')}).`] };
+  if (rules.length) return { path, other: false, lines: [`## ${path}`, '', `The secrets scan withheld this file's text (${rules.join(', ')}).`, ...prose] };
   if (!Array.isArray(entry.names)) {
-    const size = Number.isSafeInteger(entry.bytes) && entry.bytes >= 0 ? ` (${entry.bytes} bytes)` : '';
-    return { path, other: true, lines: [`- ${path}${size}`] };
+    const sized = Number.isSafeInteger(entry.bytes) && entry.bytes >= 0;
+    if (!record) return { path, other: true, lines: [`- ${path}${sized ? ` (${entry.bytes} bytes)` : ''}`] };
+    return { path, other: false, lines: [`## ${path}`, '', ...(sized ? [`Size: ${entry.bytes} bytes.`] : []), ...prose] };
   }
   const lines = [`## ${path}`, ''];
   const purpose = typeof entry.purpose === 'string' ? entry.purpose.replace(/\s+/g, ' ').trim() : '';
   if (purpose) lines.push(purpose);
+  lines.push(...prose);
   const shown = entry.names.filter((n) => isPlain(n) && typeof n.name === 'string' && NAME_RUN.test(n.name) && n.exported === true);
   for (const n of shown) {
     const at = Number.isSafeInteger(n.line) && n.line >= 1 ? ` (line ${n.line})` : '';
@@ -7055,6 +7061,10 @@ function atlasBlock(entry) {
  * The repo atlas as Markdown, capped by cfg.atlas.maxBytes: the header, then each entry in render order (the
  * readable entries, or `options.paths` when it is an array) kept greedily while the header and kept entries fit.
  * options.changed, when an array, names paths whose entries are left out even when options.paths names them, listed by path under "Changed since the atlas was built"; that list, like "Not in the atlas", is not counted against the cap.
+ * options.prose, when an array, holds module prose records, each read in its own try (a record whose read throws is
+ * skipped): the first record per path that passes the record check is shown with its entry, as current text when
+ * atlasProseState gives current and as the other-version line otherwise, and an entry that is not a source with such
+ * a record gets a full block. Prose counts against the cap as part of its entry's block.
  * Returns `{ text, reason, secrets, dropped, limit }`: text null with reason 'off' (a cap of 0), 'unreadable',
  * 'secret' (secrets `[{ rule, path }]`, never the text) or 'error'. Pure; never throws.
  */
@@ -7073,6 +7083,7 @@ export function renderAtlas(atlas, cfg = DEFAULT_CONFIG, options) {
     const leftOut = new Set(changed);
     const order = (wanted ? wanted.filter((p) => byPath.has(p)).map((p) => byPath.get(p)) : [...byPath.values()]).filter((e) => !leftOut.has(e.path));
     const unknown = wanted ? wanted.filter((p) => !byPath.has(p) && !leftOut.has(p)) : [];
+    const prose = proseByPath(options);
 
     // Each line with the path of the entry it belongs to (null: the renderer's own line), for the secrets report.
     const own = (text, path = null) => ({ text, path });
@@ -7081,7 +7092,7 @@ export function renderAtlas(atlas, cfg = DEFAULT_CONFIG, options) {
     let total = size(header);
     const kept = [];
     const dropped = [];
-    for (const block of order.map(atlasBlock)) {
+    for (const block of order.map((e) => atlasBlock(e, prose.get(e.path)))) {
       const bytes = size(block.lines);
       if (total + bytes <= limit) { total += bytes; kept.push(block); } else dropped.push(block.path);
     }
@@ -7117,9 +7128,11 @@ export function renderAtlas(atlas, cfg = DEFAULT_CONFIG, options) {
  * limit }`: atlasStaleness's lists and renderAtlas's text, reason, dropped, secrets and limit; text null with reason
  * 'off' (a cap of 0, decided first), 'absent' (stored undefined), 'error' (either argument cannot be copied with
  * structuredClone, or current is not an array), 'unreadable', 'secret' or renderAtlas's 'error'. Both arguments
- * are read once, through structuredClone, and every later step reads the copies. Pure; never throws.
+ * are read once, through structuredClone, and every later step reads the copies. `prose`, module prose records, is
+ * copied once with structuredClone in its own try and passed to renderAtlas; one that cannot be copied gives no prose,
+ * never 'error'. Pure; never throws.
  */
-export function jobAtlas(stored, current, cfg = DEFAULT_CONFIG) {
+export function jobAtlas(stored, current, cfg = DEFAULT_CONFIG, prose = null) {
   const nothing = (reason, limit) => ({ text: null, reason, stale: [], gone: [], missing: [], dropped: [], secrets: [], limit });
   try {
     const limit = atlasLimit(cfg);
@@ -7135,13 +7148,15 @@ export function jobAtlas(stored, current, cfg = DEFAULT_CONFIG) {
     }
     if (!isReadableAtlas(atlas)) return nothing('unreadable', limit);
     if (!Array.isArray(items)) return nothing('error', null);
+    let records = null;
+    try { records = structuredClone(prose); } catch { /* no prose */ }
     const { stale, gone, missing } = atlasStaleness(atlas, items);
     const was = atlasHashes(atlas.entries);
     const now = atlasHashes(items);
     const isCurrent = (p) => now.has(p) && was.get(p) === now.get(p);
     const entries = atlas.entries.filter((e) => isPlain(e) && isCurrent(e.path) && e.sha256 === now.get(e.path));
     const paths = [...[...now.keys()].filter(isCurrent).sort(byCodeUnit), ...missing];
-    const shown = renderAtlas({ version: atlas.version, entries }, cfg, { paths, changed: [...stale, ...gone].sort(byCodeUnit) });
+    const shown = renderAtlas({ version: atlas.version, entries }, cfg, { paths, changed: [...stale, ...gone].sort(byCodeUnit), prose: records });
     return { text: shown.text, reason: shown.reason, stale, gone, missing, dropped: shown.dropped, secrets: shown.secrets, limit: shown.limit };
   } catch {
     return nothing('error', null);
@@ -7502,6 +7517,175 @@ export function renderNote(note, now, cfg) {
     `fresh for: ${freshFor}`,
     `job: ${note.job ?? 'none'}`,
   ]);
+}
+
+// ---------------------------------------------------------------- module prose (#323)
+
+// factory/memory/atlas-prose.json: a purpose line and conventions an agent recorded for one atlas module, stamped
+// with the atlasHash of the file it describes, kept beside the atlas and never inside it. job.mjs prose is the only
+// writer; everything it decides is here.
+const PROSE_VERSION = 1;
+// Each purpose and convention is at most this many code points; a record holds at most PROSE_CONVENTIONS conventions.
+const PROSE_CAP = 200;
+const PROSE_CONVENTIONS = 5;
+// A record's keys, in the order the file writes them and the record check reads them.
+const PROSE_KEYS = ['path', 'sha256', 'purpose', 'conventions', 'job', 'recordedAt'];
+const PROSE_NOT_LIST = 'The store is not a list of module prose.';
+const PROSE_OTHER_VERSION = 'The recorded purpose and conventions are for another version of this file, so they are not shown.';
+
+const noControl = (s) => s === '' || isClean(s);
+/** A repository path: no control character, no backslash, each `/`-separated segment non-empty and neither `.` nor `..`. */
+const isRepoPath = (p) => isClean(p) && !p.includes('\x5c') && p.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
+const byProsePath = (a, b) => byCodeUnit(a?.path, b?.path);
+
+/** The problems of one purpose or convention labelled `label`: not text, empty or over the cap alone; else shape, secrets, personal data. */
+function proseTextProblems(label, value) {
+  if (typeof value !== 'string') return [`${label} is not text`];
+  if (!value.trim()) return [`${label} is empty`];
+  const length = codePoints(value);
+  if (length > PROSE_CAP) return [`${label} is ${length} characters; the cap is ${PROSE_CAP}`];
+  const shape = NOTE_CONTROL.test(value) ? [`${label} holds a line break or control character`] : [];
+  const rules = [...new Set(scanSecrets(value).map((h) => h.rule)), ...personalData(value)];
+  return [...shape, ...rules.map((rule) => `${label}: ${rule}`)];
+}
+
+/** The record check: each problem of one record, its fields read once in the order of PROSE_KEYS. Lazy, so the reader stops at the first. */
+function* proseRecordProblems(record) {
+  if (!isPlain(record)) { yield 'not an object'; return; }
+  const { path, sha256, purpose, conventions, job, recordedAt } = record;
+  if (!isRepoPath(path)) yield 'path is not a repository path';
+  if (typeof sha256 !== 'string' || !SHA256_HEX.test(sha256)) yield 'sha256 is not 64 lower-case hex digits';
+  yield* proseTextProblems('purpose', purpose);
+  if (!Array.isArray(conventions)) yield 'conventions is not a list';
+  else {
+    if (conventions.length > PROSE_CONVENTIONS) yield `there are ${conventions.length} conventions; at most ${PROSE_CONVENTIONS}`;
+    for (let k = 0; k < conventions.length; k++) yield* proseTextProblems(`convention ${k + 1}`, conventions[k]);
+  }
+  if (job !== null && !isClean(job)) yield 'job is neither null nor text';
+  if (typeof recordedAt !== 'string' || !Number.isFinite(Date.parse(recordedAt))) yield 'recordedAt is not a date';
+}
+
+/**
+ * How a refusal names a path: the path itself when it has no control character, the secrets scan finds nothing in it
+ * and it is at most 200 code points, else the words "the path given". Never throws.
+ */
+export function prosePathShown(path) {
+  try {
+    return typeof path === 'string' && noControl(path) && codePoints(path) <= PROSE_CAP && !scanSecrets(path).length ? path : 'the path given';
+  } catch {
+    return 'the path given';
+  }
+}
+
+/**
+ * Reads atlas-prose.json's text: `{ ok: true, modules }`, or `{ ok: false, problem }` for the first problem found, the
+ * whole store refused. null (no file) is an empty store. A problem never quotes the file. Never throws.
+ */
+export function readAtlasProse(text) {
+  const refuse = (problem) => ({ ok: false, problem });
+  try {
+    if (text === null) return { ok: true, modules: [] };
+    if (typeof text !== 'string') return refuse('the store is not text');
+    let store;
+    try { store = JSON.parse(text); } catch { return refuse('not valid JSON'); }
+    if (!isPlain(store)) return refuse('the top level is not an object');
+    const { version, modules } = store;
+    if (version !== PROSE_VERSION) {
+      return refuse(Number.isSafeInteger(version) && version > PROSE_VERSION ? `version ${version} was written by a newer factory; this one reads version ${PROSE_VERSION}` : `version is not ${PROSE_VERSION}`);
+    }
+    if (!Array.isArray(modules)) return refuse('modules is not a list');
+    const positions = new Map();
+    for (const [index, record] of modules.entries()) {
+      const { value: problem } = proseRecordProblems(record).next();
+      if (problem) return refuse(`module ${index + 1}: ${problem}`);
+      if (positions.has(record.path)) return refuse(`module ${index + 1}: the path is already module ${positions.get(record.path)}`);
+      positions.set(record.path, index + 1);
+    }
+    return { ok: true, modules };
+  } catch {
+    return refuse('the store cannot be read');
+  }
+}
+
+/** atlas-prose.json's text: 2-space JSON and a trailing newline, the records sorted by path, each with only the keys of PROSE_KEYS in that order. */
+export function atlasProseText(modules) {
+  const records = [...modules].sort(byProsePath).map((r) => Object.fromEntries(PROSE_KEYS.map((k) => [k, r[k]])));
+  return `${JSON.stringify({ version: PROSE_VERSION, modules: records }, null, 2)}\n`;
+}
+
+/**
+ * Records module prose at `now` (an ISO string): `{ modules, record }`, the new record replacing any earlier one for
+ * its path, sorted by path; the given array is not changed. input `{ path, sha256, purpose, conventions, job,
+ * modulePaths }`, modulePaths the atlas modules of the tree that was hashed. Each text is trimmed and nothing else.
+ * Throws its refusal, the first that applies: a store that is not a list, a path modulePaths does not hold, a time
+ * that is not a date, then every problem of the record check, by field and rule and never by the text.
+ */
+export function setAtlasProse(modules, input, now) {
+  if (!Array.isArray(modules)) throw new Error(PROSE_NOT_LIST);
+  const given = isPlain(input) ? input : {};
+  const { path } = given;
+  if (typeof path !== 'string' || !Array.isArray(given.modulePaths) || !given.modulePaths.includes(path)) {
+    throw new Error(`The prose was not recorded: the atlas does not hold ${prosePathShown(path)}.`);
+  }
+  if (typeof now !== 'string' || !Number.isFinite(Date.parse(now))) throw new Error('The prose was not recorded: the time is not a date.');
+  const trim = (v) => (typeof v === 'string' ? v.trim() : v);
+  const { conventions } = given;
+  const record = {
+    path,
+    sha256: given.sha256,
+    purpose: trim(given.purpose),
+    conventions: conventions === undefined ? [] : Array.isArray(conventions) ? Array.from(conventions, trim) : conventions,
+    job: given.job ?? null,
+    recordedAt: now,
+  };
+  const problems = [...proseRecordProblems(record)];
+  if (problems.length) throw new Error(`The prose was not recorded: ${problems.join('; ')}.`);
+  return { modules: [...modules.filter((m) => !(isPlain(m) && m.path === path)), record].sort(byProsePath), record };
+}
+
+/** The store without the record for `path`: `{ modules, record }`, the others kept in order. The path need not be a module. */
+export function removeAtlasProse(modules, path) {
+  if (!Array.isArray(modules)) throw new Error(PROSE_NOT_LIST);
+  const record = modules.find((m) => isPlain(m) && m.path === path);
+  if (!record) throw new Error(`No module prose for ${prosePathShown(path)}.`);
+  return { modules: modules.filter((m) => m !== record), record };
+}
+
+/**
+ * The staleness rule: 'current' exactly when record is a plain object, entrySha256 is 64 lower-case hex digits and the
+ * record's sha256 equals it; else 'stale'. recordedAt is never read. Never throws.
+ */
+export function atlasProseState(record, entrySha256) {
+  try {
+    return isPlain(record) && typeof entrySha256 === 'string' && SHA256_HEX.test(entrySha256) && record.sha256 === entrySha256 ? 'current' : 'stale';
+  } catch {
+    return 'stale';
+  }
+}
+
+/**
+ * options.prose's records by path, when it is an array: each read once in its own try into a copy of its six fields, a
+ * record whose read throws skipped, and kept only when it passes the record check and is the first such for its path.
+ */
+function proseByPath(options) {
+  const out = new Map();
+  if (!isPlain(options) || !Array.isArray(options.prose)) return out;
+  for (const item of options.prose) {
+    try {
+      if (!isPlain(item)) continue;
+      const record = Object.fromEntries(PROSE_KEYS.map((k) => [k, item[k]]));
+      if (Array.isArray(record.conventions)) record.conventions = [...record.conventions];
+      if (!out.has(record.path) && proseRecordProblems(record).next().done) out.set(record.path, record);
+    } catch { /* a record whose read throws is skipped */ }
+  }
+  return out;
+}
+
+/** The lines a module prose record adds to its entry's block: none without one, the text when current, else the other-version line. */
+function proseLines(record, entrySha256) {
+  if (!record) return [];
+  if (atlasProseState(record, entrySha256) !== 'current') return [PROSE_OTHER_VERSION];
+  return [`Purpose (recorded by an agent): ${record.purpose}`, ...record.conventions.map((c) => `- Convention: ${c}`)];
 }
 
 // ---------------------------------------------------------------- Self-check (lesson L39)
