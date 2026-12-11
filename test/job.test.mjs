@@ -2951,6 +2951,65 @@ test('Never throws: a project that does not opt in moves on with the same claim 
   } finally { r.cleanup(); }
 });
 
+// The message missingDocImpact gives a spec whose Plan names job.mjs and that has no Docs that change section.
+const DOCS_CHANGE_MISSING = 'Lesson L51: the Plan names job.mjs, whose behaviour the documentation describes line by line. Add a "## Docs that change" section: a table with the header | Name | Where | New text |, then |---|---|---|, one row with Where search and, in a code span in New text, the search you ran over the documentation for what the Plan changes, and one row per documentation line that changes (its file in a code span, then the line\'s new text). See "Docs that change" in .claude/agents/factory-spec.md.';
+const DOCS_PLAN = ['# Spec', '', '## Plan', 'Change a refusal in `factory/bin/job.mjs`.'];
+// The check is off by default; a project opts in through probes.docAnchors, as this repository does.
+const DOCS_ON = { probes: { docAnchors: ['job.mjs', 'decideLoopStall', 'decideFastLane'] } };
+
+test('Docs that change: spec-done refuses a Plan naming job.mjs without the section, writes probes-1.md, and a spec with a search row moves on (#215 AC11)', () => {
+  const r = makeRepo(DOCS_ON);
+  try {
+    const id = toBuild(r, 'Undocumented change', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const before = readFileSync(join(dir, 'job.json'), 'utf8');
+    r.jobFile(id, 'spec.md', `${DOCS_PLAN.join('\n')}${CRITERIA}`);
+    const refused = r.job('spec-done', id);
+    assert.deepEqual([refused.code, unrecorded(dir)], [1, unrecorded(before)], 'refused, no state change but the record');
+    assert.equal(r.state(id).stage, 'spec');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L51']]);
+    assert.ok(refused.out.includes(`spec.md does not pass the Docs that change check (lesson L51). Fix these, listed in probes-1.md:\n- ${DOCS_CHANGE_MISSING}`), refused.out);
+    assert.equal(readFileSync(join(dir, 'probes-1.md'), 'utf8'), [
+      '# Docs that change, spec round 1: FAIL', '', 'Anchors that fired: job.mjs.', '', '## Problems', '',
+      `- ${DOCS_CHANGE_MISSING}`, '', 'The format is under "Docs that change" in `.claude/agents/factory-spec.md`.', '',
+    ].join('\n'));
+    const section = ['', '## Docs that change', '', '| Name | Where | New text |', '|---|---|---|', '| `spec-done` | search | `grep -rn spec-done README.md docs` |'];
+    r.jobFile(id, 'spec.md', `${[...DOCS_PLAN, ...section].join('\n')}${CRITERIA}`);
+    assert.equal(r.job('spec-done', id).code, 0);
+    assert.equal(r.state(id).stage, 'grill', 'moves on as today');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L51']], 'a passing spec-done records nothing');
+  } finally { r.cleanup(); }
+});
+
+test('Docs that change: spec-done names all five failed checks in one sentence and one probes file (#215 AC12)', () => {
+  const r = makeRepo(DOCS_ON);
+  try {
+    const id = toBuild(r, 'Five failed checks', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const trace = DEFAULT_CONFIG.probes.traceAnchors[0];
+    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`${trace}\` and \`afterGrill\` in \`job.mjs\`, and list it in \`probes.anchors\`.\n${BARE_CRITERIA}`);
+    const five = r.job('spec-done', id);
+    assert.equal(five.code, 1);
+    assert.ok(five.out.includes('spec.md does not pass the Boundary probes check (lesson L10), the I/O trace check (lesson L14), the Self-check check (lesson L39), the Tests that change check (lesson L91) and the Docs that change check (lesson L51). Fix these, listed in probes-1.md:'), five.out);
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L10, L14, L39, L91, L51']]);
+    const blocks = readFileSync(join(dir, 'probes-1.md'), 'utf8').split(/\n(?=# )/);
+    assert.deepEqual(blocks.map((b) => b.split('\n')[0]), ['# Boundary probes, spec round 1: FAIL', '# I/O trace, spec round 1: FAIL', '# Self-check, spec round 1: FAIL', '# Tests that change, spec round 1: FAIL', '# Docs that change, spec round 1: FAIL']);
+    assert.equal(blocks[4].split('\n').filter(Boolean)[1], 'Anchors that fired: job.mjs.');
+  } finally { r.cleanup(); }
+});
+
+test('Docs that change: a project that does not opt in moves on with the same Plan (#215 AC13)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Plan with the check off', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    r.jobFile(id, 'spec.md', `${DOCS_PLAN.join('\n')}${CRITERIA}`);
+    assert.equal(r.job('spec-done', id).code, 0);
+    assert.equal(r.state(id).stage, 'grill');
+    assert.deepEqual(refusals(dir), []);
+  } finally { r.cleanup(); }
+});
+
 test('spec-done still refuses when its sloppy-work record cannot be saved, and leaves job.json as it was', () => {
   const r = makeRepo();
   try {

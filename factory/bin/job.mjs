@@ -102,6 +102,7 @@ import {
   markSeen,
   mergeLockHeld,
   missingBoundaryProbes,
+  missingDocImpact,
   missingIoTrace,
   missingLessonRows,
   missingNullSafety,
@@ -955,6 +956,7 @@ commands['spec-done'] = ({ _ }) => {
     { title: 'Self-check', lesson: 'L39', scope: 'every spec with acceptance criteria', ...missingSelfCheck(spec) },
     { title: 'Tests that change', lesson: 'L91', ...missingTestImpact(spec, cfg) },
     { title: 'Never throws', lesson: 'L78', ...missingNullSafety(spec, cfg) },
+    { title: 'Docs that change', lesson: 'L51', ...missingDocImpact(spec, cfg) },
   ].filter((c) => c.problems.length);
   if (failed.length) {
     const file = writeProbes(job, failed);
@@ -999,7 +1001,7 @@ function callerSources(job) {
   return worktreeSources(job.worktree, (files) => callerSourcePaths(files, cfg)).sources;
 }
 
-/** probes-<specRound>.md: one block per check that stops the spec (Boundary probes, I/O trace, Self-check, Tests that change, Never throws). Returns the file name. */
+/** probes-<specRound>.md: one block per check that stops the spec (Boundary probes, I/O trace, Self-check, Tests that change, Never throws, Docs that change). Returns the file name. */
 function writeProbes(job, checks) {
   const round = job.specRound || 1;
   const file = `probes-${round}.md`;
