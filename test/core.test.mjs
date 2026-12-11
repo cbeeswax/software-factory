@@ -2609,6 +2609,16 @@ const L30_ALLOWLIST = [
     reason: 'CALL_FORM: each name repeat ends with a dot, which a name cannot hold, and each keyword repeat needs white space between keywords.',
     hostile: (size) => `${'a.'.repeat(size / 2)}!`,
   },
+  {
+    re: /^[a-z0-9]+(?:[-._/][a-z0-9]+)*$/,
+    reason: 'NOTE_TOPIC: each repeat of the group starts with a separator, which the word characters before it cannot match.',
+    hostile: (size) => `${'a-'.repeat(size / 2)}-`,
+  },
+  {
+    re: /(?<=[A-Za-z0-9._%+-])@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])/,
+    reason: 'personalData email-address: each repeat of the label group starts with a dot, which a label cannot match.',
+    hostile: (size) => `a@${'a.1'.repeat(size / 3)}`,
+  },
 ];
 
 test('regexLiterals finds regex literals and skips comments, strings and division', () => {
