@@ -6901,7 +6901,7 @@ function atlasBlock(entry) {
  * Returns `{ text, reason, secrets, dropped, limit }`: text null with reason 'off' (a cap of 0), 'unreadable',
  * 'secret' (secrets `[{ rule, path }]`, never the text) or 'error'. Pure; never throws.
  */
-export function renderAtlas(atlas, cfg, options) {
+export function renderAtlas(atlas, cfg = DEFAULT_CONFIG, options) {
   let limit = null;
   try {
     const cap = byteCap(cfg, 'atlas', ATLAS_BYTES);
