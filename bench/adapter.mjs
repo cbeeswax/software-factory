@@ -39,6 +39,7 @@ import {
   isFlag,
   jobAtlas,
   jobFiles,
+  jobNotes,
   jobRules,
   lessonSet,
   markSeen,
@@ -315,16 +316,22 @@ export const specSectionCount = (previous, current) => specSectionDiff(previous,
  * grillTexts: the earlier rounds' grill-<r>.md texts by round, read as job.mjs reads them for the brief; null lists none.
  * specTexts: the spec and design texts specScope reads; null gives no scope.
  * atlas: true when the job folder holds atlas.md, which adds the brief's "## Repo atlas" section.
+ * notes: true when the job folder holds notes.md, which adds the brief's "## Research notes" section to the full brief and the NOTE_ROLES briefs.
  */
-export function briefFor(job, lessons, role, cfg = BENCH_CONFIG, grillTexts = null, specTexts = null, atlas = false) {
+export function briefFor(job, lessons, role, cfg = BENCH_CONFIG, grillTexts = null, specTexts = null, atlas = false, notes = false) {
   const earlier = grillTexts === null ? null : earlierGrillItems(job, grillTexts);
   const plan = planJob(job, cfg);
-  return renderBrief({ ...job, plan }, lessons, cfg, [], BRIEF_ROLES.includes(role) ? role : null, earlier, specScope({ ...job, plan }, specTexts, cfg), atlas);
+  return renderBrief({ ...job, plan }, lessons, cfg, [], BRIEF_ROLES.includes(role) ? role : null, earlier, specScope({ ...job, plan }, specTexts, cfg), atlas, notes);
 }
 
 /** The atlas.md a job reads: the stored repo atlas checked against the worktree's `[{ path, sha256 }]`. */
 export function jobAtlasFor(stored, current, cfg = BENCH_CONFIG) {
   return jobAtlas(stored, current, cfg);
+}
+
+/** The notes.md a job reads: the research notes store ranked for the job's `{ text, now }`. */
+export function jobNotesFor(notes, job, cfg = BENCH_CONFIG) {
+  return jobNotes(notes, job, cfg);
 }
 
 /** The retire rule over a memory and a job list, the spec brief of a job planned afterwards, and whether sighting the first archived lesson puts it back in the next set. */

@@ -99,6 +99,8 @@ import {
   jobAtlas,
   jobAtlasNote,
   jobFiles as filesJobNames,
+  jobNotes,
+  jobNotesNote,
   jobOnlyFindings,
   jobRules,
   lastReviewed,
@@ -123,6 +125,7 @@ import {
   needsRegeneration,
   nextLocalId,
   noteFreshness,
+  notesLimit,
   notesText,
   parseDependencies,
   parseGrill,
@@ -623,26 +626,73 @@ function writeAtlasFile(job) {
   return [written, removed, proseNote].filter(Boolean).join(' ');
 }
 
+const NOTES_MD = 'notes.md';
+
+/** Whether the job folder holds notes.md as a regular file (lstat: a link or a directory is not). */
+function hasNotesFile(job) {
+  try { return lstatSync(join(jobDir(job.id), NOTES_MD)).isFile(); } catch { return false; }
+}
+
+/** The store's notes for notes.md: { ok: true, notes }, or { ok: false, why }, why being " (<code>)" or ": <problem>". */
+function notesForBrief() {
+  let text;
+  try { text = readNotesFile(); } catch (e) { return { ok: false, why: ` (${errorCode(e)})` }; }
+  const read = readNotes(text);
+  return read.ok ? read : { ok: false, why: `: ${read.problem}` };
+}
+
+/**
+ * Writes notes.md, the fresh research notes of factory/memory/notes.json ranked for this job (jobNotes), after removing
+ * any earlier one. The store is read without the lock, and not at all when notes.maxBytes is 0. Never throws: returns
+ * '' when it wrote notes.md or there is nothing to write, else the report's line: the read problem, the write failure
+ * or jobNotesNote's sentence first, then the removal sentence, joined by one space, either alone when the other is empty.
+ */
+function writeNotesFile(job) {
+  let result = { text: null, reason: 'off' };
+  let problem = '';
+  try {
+    if (notesLimit(cfg) !== 0) {
+      const read = notesForBrief();
+      const issue = jobText(job, 'issue.md');
+      if (read.ok) result = jobNotes(read.notes, { text: `${job.title}\n${typeof issue === 'string' ? issue : ''}`, now: new Date().toISOString() }, cfg);
+      else problem = `notes.md not written: factory/memory/notes.json cannot be read${read.why}.`;
+    }
+  } catch {
+    result = { text: null, reason: 'error' };
+  }
+  let removed = '';
+  try { unlinkSync(join(jobDir(job.id), NOTES_MD)); } catch (e) { if (e?.code !== 'ENOENT') removed = `An earlier notes.md could not be removed (${errorCode(e)}).`; }
+  let written = problem || jobNotesNote(result);
+  if (typeof result.text === 'string') {
+    try { writeJobFile(job, NOTES_MD, result.text); } catch (e) { written = `notes.md not written: it could not be written (${errorCode(e)}).`; }
+  }
+  return [written, removed].filter(Boolean).join(' ');
+}
+
 /**
  * Writes the full brief.md and one brief-<role>.md per stage, while the job is not finished, from the job's lessons
  * (lessonsForJob). In stage grill from spec round 2 the full and grill briefs also carry scopeFor's spec scope. It
- * writes or removes atlas.md first (writeAtlasFile) and passes hasAtlasFile(job) to the briefs, which then carry the
- * "## Repo atlas" section. Returns { problem, atlas }: problem null, or the message saying why the job's lesson set
- * cannot be read, in which case both atlas.md and the brief files are left as they are; atlas writeAtlasFile's line or ''.
+ * writes or removes atlas.md first (writeAtlasFile), then notes.md (writeNotesFile), and passes hasAtlasFile(job) and
+ * hasNotesFile(job) to the briefs, which then carry the "## Repo atlas" and "## Research notes" sections. Returns
+ * { problem, atlas, notes }: problem null, or the message saying why the job's lesson set cannot be read, in which case
+ * atlas.md, notes.md and the brief files are left as they are; atlas writeAtlasFile's line or ''; notes writeNotesFile's
+ * line or ''.
  */
 function writeBrief(job) {
-  if (TERMINAL.includes(job.stage)) return { problem: null, atlas: '' };
+  if (TERMINAL.includes(job.stage)) return { problem: null, atlas: '', notes: '' };
   const read = lessonsForJob(job);
-  if (!read.ok) return { problem: read.problem, atlas: '' };
+  if (!read.ok) return { problem: read.problem, atlas: '', notes: '' };
   const atlas = writeAtlasFile(job);
-  for (const [name, text] of Object.entries(renderBriefs(job, read.lessons, cfg, baseCharter(job), earlierFor(job), scopeFor(job), hasAtlasFile(job)))) writeJobFile(job, name, text);
-  return { problem: null, atlas };
+  const notes = writeNotesFile(job);
+  const briefs = renderBriefs(job, read.lessons, cfg, baseCharter(job), earlierFor(job), scopeFor(job), hasAtlasFile(job), hasNotesFile(job));
+  for (const [name, text] of Object.entries(briefs)) writeJobFile(job, name, text);
+  return { problem: null, atlas, notes };
 }
 
 function report(job, headline) {
   saveJob(job);
-  const { problem, atlas } = writeBrief(job);
-  say(`${headline}\n${problem ? `Briefs not rewritten. ${problem}\n` : ''}${atlas ? `${atlas}\n` : ''}[${job.id}] stage=${job.stage} round=${job.round}\n${nextHint(job)}`);
+  const { problem, atlas, notes } = writeBrief(job);
+  say(`${headline}\n${problem ? `Briefs not rewritten. ${problem}\n` : ''}${atlas ? `${atlas}\n` : ''}${notes ? `${notes}\n` : ''}[${job.id}] stage=${job.stage} round=${job.round}\n${nextHint(job)}`);
 }
 
 // ---------------------------------------------------------------- commands
@@ -2560,7 +2610,7 @@ commands.brief = ({ _, flags }) => {
   const job = loadJob(_[0]);
   const read = lessonsForJob(job);
   if (!read.ok) fail(read.problem);
-  say(renderBrief(job, read.lessons, cfg, baseCharter(job), role, earlierFor(job), scopeFor(job), hasAtlasFile(job)));
+  say(renderBrief(job, read.lessons, cfg, baseCharter(job), role, earlierFor(job), scopeFor(job), hasAtlasFile(job), hasNotesFile(job)));
 };
 
 /** `atlas [--full]`: refresh the repo atlas of the main checkout's tracked files in .factory/atlas.json, or rebuild it whole with --full. Touches no job. */

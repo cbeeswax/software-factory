@@ -7577,6 +7577,169 @@ test('help lists the note command after atlas (#320 AC29)', () => {
   } finally { r.cleanup(); }
 });
 
+// ---------------------------------------------------------------- research notes delivery (#324)
+
+// Verified at the test's start is fresh and in 2000 is stale under any run date.
+const NOTES_NOW = new Date().toISOString();
+const NOTES_OLD = '2000-01-01T00:00:00.000Z';
+const NOTES_BRIEFS = ['brief.md', 'brief-design.md', 'brief-spec.md', 'brief-grill.md', 'brief-builder.md'];
+const deliveredNote = (id, topic, verifiedAt, fact = `A fact about ${topic} that a later job can reuse.`) => ({ id, topic, fact, source: 'https://example.com/docs', recordedAt: verifiedAt, verifiedAt, freshDays: null, job: null });
+const notesStore = (...notes) => lf(JSON.stringify({ version: 1, notes }, null, 2));
+const FRESH_X = deliveredNote('N1', 'tool/x', NOTES_NOW);
+const STALE_Y = deliveredNote('N2', 'tool/y', NOTES_OLD);
+/** The brief files of job `id` that carry the "## Research notes" section. */
+const notesPointing = (r, id) => BRIEF_FILES.filter((f) => linesOf(readFileSync(jobPath(r, id, f), 'utf8')).includes('## Research notes'));
+const notesReport = (out) => linesOf(out).filter((l) => l.startsWith('notes.md not written') || l.startsWith('An earlier notes.md') || l.startsWith('Research notes withheld'));
+const notesMd = (r, id) => linesOf(readFileSync(jobPath(r, id, 'notes.md'), 'utf8'));
+/** Creates a job in `r` and returns its id and create's output. */
+function notesJob(r, ...extra) {
+  const created = r.job('create', '--title', 'Notes delivery', ...extra, '--no-setup');
+  assert.equal(created.code, 0, created.out);
+  return { id: JSON.parse(r.job('list', '--json').out).at(-1).id, out: created.out };
+}
+
+test('create writes notes.md with the fresh notes and points the four role briefs and brief.md to it (#324 AC17)', () => {
+  const r = makeRepo();
+  try {
+    writeNotes(r, notesStore(FRESH_X, STALE_Y));
+    const { id, out } = notesJob(r);
+    assert.ok(lstatSync(jobPath(r, id, 'notes.md')).isFile());
+    const notes = notesMd(r, id);
+    assert.ok(notes.includes('## N1 `tool/x`'));
+    assert.ok(notes.includes(`Fact: ${FRESH_X.fact}`));
+    assert.ok(notes.includes('## Stale, not shown'));
+    assert.ok(notes.includes('- N2 `tool/y`'));
+    assert.ok(!notes.join('\n').includes(STALE_Y.fact));
+    assert.deepEqual(notesPointing(r, id), NOTES_BRIEFS);
+    for (const role of ['spec', 'grill']) assert.equal(r.job('brief', id, '--role', role).out, `${jobText(r, id, `brief-${role}.md`)}\n`, role);
+    assert.ok(!linesOf(r.job('brief', id, '--role', 'intake').out).includes('## Research notes'));
+    assert.ok(linesOf(r.job('brief', id).out).includes('## Research notes'));
+    assert.deepEqual(notesReport(out), []);
+  } finally { r.cleanup(); }
+});
+
+test('notes.md ranks the notes whose topic words are in the title and issue first (#324 AC18)', () => {
+  const r = makeRepo();
+  try {
+    const dayEarlier = new Date(Date.parse(NOTES_NOW) - 86_400_000).toISOString();
+    writeNotes(r, notesStore(deliveredNote('N1', 'git/log', NOTES_NOW), deliveredNote('N2', 'mermaid/edge-text', dayEarlier)));
+    const created = r.job('create', '--title', 'Diagram fix', '--body', 'The mermaid edge text is cut', '--no-setup');
+    assert.equal(created.code, 0, created.out);
+    const id = JSON.parse(r.job('list', '--json').out).at(-1).id;
+    const notes = notesMd(r, id);
+    const [n2, n1] = [notes.indexOf('## N2 `mermaid/edge-text`'), notes.indexOf('## N1 `git/log`')];
+    assert.ok(n2 > 0 && n1 > n2, notes.join('\n'));
+  } finally { r.cleanup(); }
+});
+
+test('no store, only stale notes, or notes.maxBytes 0 give no notes.md, no section and no line (#324 AC19)', () => {
+  for (const [config, store] of [[undefined, null], [undefined, notesStore(STALE_Y)], [{ notes: { maxBytes: 0 } }, notesStore(FRESH_X)]]) {
+    const r = makeRepo(config);
+    try {
+      if (store) writeNotes(r, store);
+      const { id, out } = notesJob(r);
+      assert.equal(existsSync(jobPath(r, id, 'notes.md')), false);
+      assert.deepEqual(notesPointing(r, id), []);
+      assert.deepEqual(notesReport(out), []);
+    } finally { r.cleanup(); }
+  }
+});
+
+test('deleting the store removes notes.md and the section on the next command (#324 AC20)', () => {
+  const r = makeRepo();
+  try {
+    writeNotes(r, notesStore(FRESH_X, STALE_Y));
+    const { id } = notesJob(r);
+    assert.ok(existsSync(jobPath(r, id, 'notes.md')));
+    rmSync(notesPath(r));
+    const intake = atlasIntake(r, id);
+    assert.equal(intake.code, 0, intake.out);
+    assert.equal(existsSync(jobPath(r, id, 'notes.md')), false);
+    assert.deepEqual(notesPointing(r, id), []);
+    assert.deepEqual(notesReport(intake.out), []);
+  } finally { r.cleanup(); }
+});
+
+test('a store that cannot be read gives one line and no notes.md, and the job goes on (#324 AC21)', () => {
+  for (const [make, pattern] of [
+    [(r) => writeNotes(r, '{'), /^notes\.md not written: factory\/memory\/notes\.json cannot be read: not valid JSON\.$/],
+    [(r) => mkdirSync(notesPath(r), { recursive: true }), /^notes\.md not written: factory\/memory\/notes\.json cannot be read \([A-Z]+\)\.$/],
+  ]) {
+    const r = makeRepo();
+    try {
+      make(r);
+      const { id, out } = notesJob(r);
+      const lines = notesReport(out);
+      assert.equal(lines.length, 1, out);
+      assert.match(lines[0], pattern);
+      assert.equal(existsSync(jobPath(r, id, 'notes.md')), false);
+      assert.deepEqual(notesPointing(r, id), []);
+      assert.equal(r.state(id).stage, 'intake');
+    } finally { r.cleanup(); }
+  }
+});
+
+test('a notes.md that is a directory is reported, never pointed to (#324 AC22)', () => {
+  for (const stored of [true, false]) {
+    const r = makeRepo();
+    try {
+      const { id } = notesJob(r);
+      mkdirSync(jobPath(r, id, 'notes.md'));
+      if (stored) writeNotes(r, notesStore(FRESH_X));
+      const intake = atlasIntake(r, id);
+      assert.equal(intake.code, 0, intake.out);
+      const pattern = stored
+        ? /^notes\.md not written: it could not be written \([A-Z]+\)\. An earlier notes\.md could not be removed \([A-Z]+\)\.$/
+        : /^An earlier notes\.md could not be removed \([A-Z]+\)\.$/;
+      const lines = notesReport(intake.out);
+      assert.equal(lines.length, 1, intake.out);
+      assert.match(lines[0], pattern);
+      assert.deepEqual(notesPointing(r, id), []);
+    } finally { r.cleanup(); }
+  }
+});
+
+test('a fresh note holding a token is withheld by rule and named in the report, never quoted (#324 AC23)', () => {
+  const r = makeRepo();
+  try {
+    const token = 'gh' + 'p_' + 'A'.repeat(36);
+    writeNotes(r, notesStore(FRESH_X, deliveredNote('N2', 'tool/z', NOTES_NOW, `The token ${token} opens the API.`)));
+    const { id, out } = notesJob(r);
+    assert.ok(linesOf(out).includes('Research notes withheld from notes.md by the secrets scan or the personal-data check: N2 (github-token).'), out);
+    const notes = notesMd(r, id);
+    assert.ok(notes.includes('## N1 `tool/x`'));
+    assert.ok(!out.includes(token));
+    assert.ok(!notes.join('\n').includes(token));
+  } finally { r.cleanup(); }
+});
+
+test('a note recorded mid-job reaches the next command (#324 AC24)', () => {
+  const r = makeRepo();
+  try {
+    const { id } = notesJob(r);
+    assert.equal(existsSync(jobPath(r, id, 'notes.md')), false);
+    assert.equal(r.job(...NOTE_ADD).code, 0);
+    const intake = atlasIntake(r, id);
+    assert.equal(intake.code, 0, intake.out);
+    assert.ok(notesMd(r, id).includes('## N1 `node/fetch/keepalive`'));
+    assert.deepEqual(notesPointing(r, id), NOTES_BRIEFS);
+  } finally { r.cleanup(); }
+});
+
+test('the report prints the atlas line, then the notes line, before the stage line (#324 AC25)', () => {
+  const r = atlasRepo();
+  try {
+    mkdirSync(atlasPath(r), { recursive: true });
+    writeNotes(r, '{');
+    const { code, out } = r.job('create', '--title', 'Notes order', '--no-setup');
+    assert.equal(code, 0, out);
+    const lines = linesOf(out);
+    assert.equal(lines[1], 'atlas.md not written: .factory/atlas.json could not be read. Run job.mjs atlas --full to rebuild it.');
+    assert.equal(lines[2], 'notes.md not written: factory/memory/notes.json cannot be read: not valid JSON.');
+    assert.match(lines[3], /^\[\S+\] stage=intake round=1$/);
+  } finally { r.cleanup(); }
+});
+
 // ---------------------------------------------------------------- module prose (#323)
 
 const prosePath = (r) => join(notesDir(r), 'atlas-prose.json');
