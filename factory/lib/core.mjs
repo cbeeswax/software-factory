@@ -31,7 +31,7 @@ export const DEFAULT_CONFIG = {
   grill: { fullReadAbove: 0.4 },
   // When a job comes back to the spec writer or the builder, NEXT: names the earlier run to continue (resumeDecision).
   resume: { enabled: true, maxIdleMinutes: 4, maxContextTokens: 120000 },
-  // The context pack spec-done writes for the spec check: its size cap in UTF-8 bytes; 0 turns it off.
+  // The context pack spec-done writes for the spec check, the builder, the reviewers and the approver: its size cap in UTF-8 bytes; 0 turns it off.
   contextPack: { maxBytes: 40000 },
   models: {
     intake: 'fable',
