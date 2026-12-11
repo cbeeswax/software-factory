@@ -41,6 +41,7 @@ import {
   jobFiles,
   jobNotes,
   jobRules,
+  knownGapsPath,
   lessonSet,
   markSeen,
   mergeConfig,
@@ -48,6 +49,7 @@ import {
   missingDecisionTables,
   missingDocImpact,
   missingIoTrace,
+  missingKnownGaps,
   missingLessonRows,
   missingNullSafety,
   missingSectionsChecked,
@@ -73,14 +75,15 @@ import {
 
 /**
  * Cases are judged as the factory ships, with auto-merge on so a `human` outcome means something, and with the
- * Never throws check (lesson L78) and the Docs that change check (lesson L51) on as this repository turns them on:
- * the phrases and names its factory/factory.config.json lists (test/bench.test.mjs keeps them in step).
+ * Never throws check (lesson L78), the Docs that change check (lesson L51) and the Known gaps check (lesson L119) on as this repository turns them on: the phrases, names and path its factory/factory.config.json lists
+ * (test/bench.test.mjs keeps them in step).
  */
 export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, {
   approval: { autoMerge: true, auditRate: 0 },
   probes: {
     throwClaims: ['never throw', 'does not throw', "doesn't throw", 'must not throw', 'cannot throw', 'nothing throws', 'without throwing'],
     docAnchors: ['job.mjs', 'decideLoopStall', 'decideFastLane'],
+    knownGaps: 'factory/DESIGN.md',
   },
 });
 const UNSUPPORTED = [];
@@ -112,6 +115,12 @@ function callerSources(blobs, cfg) {
   return callerSourcePaths(Object.keys(blobs), cfg).filter((path) => typeof blobs[path] === 'string').map((path) => ({ path, text: blobs[path] }));
 }
 
+/** The text a fixture's `blobs` holds at the Known gaps document's path, as knownGapsText reads the worktree; else null. */
+function knownGapsBlob(blobs, cfg) {
+  const path = knownGapsPath(cfg);
+  return path !== null && blobs && typeof blobs === 'object' && Object.hasOwn(blobs, path) && typeof blobs[path] === 'string' ? blobs[path] : null;
+}
+
 /** Every signal the factory gives for one fixture: `{ probe, outcome, rule }`. A probe that throws is reported, not thrown. */
 export function evaluate(fixture, cfg = BENCH_CONFIG) {
   const signals = [];
@@ -128,7 +137,7 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
       : [];
     const evidence = [...noteProblems];
     if (fixture.spec !== undefined) {
-      for (const p of [...missingBoundaryProbes(fixture.spec, cfg, callerSources(fixture.blobs, cfg)).problems, ...missingIoTrace(fixture.spec, cfg).problems, ...missingSelfCheck(fixture.spec).problems, ...missingTestImpact(fixture.spec, cfg).problems, ...missingNullSafety(fixture.spec, cfg).problems, ...missingDocImpact(fixture.spec, cfg).problems, ...missingDecisionTables(fixture.spec).problems]) signals.push({ probe: 'spec', outcome: 'block', rule: p.rule });
+      for (const p of [...missingBoundaryProbes(fixture.spec, cfg, callerSources(fixture.blobs, cfg)).problems, ...missingIoTrace(fixture.spec, cfg).problems, ...missingSelfCheck(fixture.spec).problems, ...missingTestImpact(fixture.spec, cfg).problems, ...missingNullSafety(fixture.spec, cfg).problems, ...missingDocImpact(fixture.spec, cfg).problems, ...missingDecisionTables(fixture.spec).problems, ...missingKnownGaps({ spec: fixture.spec, design: knownGapsBlob(fixture.blobs, cfg) }, cfg).problems]) signals.push({ probe: 'spec', outcome: 'block', rule: p.rule });
     }
     // The pull request description, as the gate and pr-preview check pr.md: every problem blocks.
     if (fixture.pr !== undefined) signals.push(...validatePrDescription(fixture.pr).map(() => ({ probe: 'pr', outcome: 'block', rule: 'pr-description' })));
