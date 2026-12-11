@@ -126,6 +126,22 @@ test('each null-unsafe-claim case blocks only for its Never throws rules, and th
   for (const id of ['clean-no-claim', 'clean-not-a-function', 'clean-both-calls', 'clean-out-of-scope', 'clean-quoted-phrase', 'clean-io-trace']) assert.deepEqual(fired(id), [], id);
 });
 
+test('each undocumented-change case blocks only for its Docs that change rules, and the clean twins fire nothing', () => {
+  const fired = (id) => evaluate(cases.find((c) => c.id === `undocumented-change/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  assert.deepEqual(fired('no-section'), ['spec:block:docs-change-missing']);
+  assert.deepEqual(fired('wrong-header'), ['spec:block:docs-change-table-unreadable']);
+  assert.deepEqual(fired('no-search-row'), ['spec:block:docs-change-search-missing']);
+  assert.deepEqual(fired('search-without-span'), ['spec:block:docs-change-row-unreadable', 'spec:block:docs-change-search-missing']);
+  assert.deepEqual(fired('empty-new-text'), ['spec:block:docs-change-row-unreadable']);
+  for (const id of ['clean-search-row', 'clean-search-and-line', 'clean-outside-plan']) assert.deepEqual(fired(id), [], id);
+});
+
+test('the bench turns the Docs that change check on with the names this repository lists, which no default turns on', () => {
+  assert.deepEqual(DEFAULT_CONFIG.probes.docAnchors, []);
+  const own = JSON.parse(readFileSync(join(root, 'factory', 'factory.config.json'), 'utf8'));
+  assert.deepEqual(BENCH_CONFIG.probes.docAnchors, own.probes.docAnchors);
+});
+
 test('each prescoped-ticket case blocks only for an invalid classification, and the clean twins fire nothing', () => {
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `prescoped-ticket/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   for (const id of ['no-pain', 'unknown-surface', 'unknown-risk', 'surfaces-string', 'extra-key']) assert.deepEqual(fired(id), ['prescope:block:invalid-classification'], id);

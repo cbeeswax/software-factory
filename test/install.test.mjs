@@ -45,6 +45,16 @@ test('a new install leaves the Never throws check off, though this repository op
   });
 });
 
+test('a new install leaves the Docs that change check off, though this repository opts in (lesson L51)', () => {
+  const own = JSON.parse(readFileSync(configPath(root), 'utf8'));
+  assert.deepEqual(own.probes.docAnchors, ['job.mjs', 'decideLoopStall', 'decideFastLane']);
+  withRepo((dir) => {
+    install(dir);
+    const cfg = JSON.parse(readFileSync(configPath(dir), 'utf8'));
+    assert.equal(cfg.probes, undefined);
+  });
+});
+
 test('an existing config is left byte for byte as it was', () => {
   withRepo((dir) => {
     mkdirSync(join(dir, 'factory'), { recursive: true });

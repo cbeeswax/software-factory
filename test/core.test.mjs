@@ -137,6 +137,7 @@ import {
   mergeLockHeld,
   missingBoundaryProbes,
   missingDecisionTables,
+  missingDocImpact,
   missingIoTrace,
   missingLessonRows,
   missingNullSafety,
@@ -6159,6 +6160,7 @@ const REQUIRED_ANCHORS = [
   'sectionTable',
   'missingTestImpact',
   'missingNullSafety',
+  'missingDocImpact',
   'missingDecisionTables',
   'decideFastLane',
   'fastLane',
@@ -7364,7 +7366,7 @@ test('ruleAnchors: the spec side, the config, and the default list', () => {
 });
 
 test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', () => {
-  const READERS = ['specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription', 'missingIoTrace', 'missingSelfCheck', 'sectionTable', 'missingTestImpact', 'missingNullSafety', 'missingDecisionTables'];
+  const READERS = ['specCriteria', 'noteItems', 'itemEvidence', 'sectionLines', 'sectionBody', 'fenced', 'checkReview', 'validatePrDescription', 'missingIoTrace', 'missingSelfCheck', 'sectionTable', 'missingTestImpact', 'missingNullSafety', 'missingDocImpact', 'missingDecisionTables'];
   // Rule anchors added after the readers (#276) follow them.
   const LATER = ['decideFastLane', 'fastLane', 'decideTrackerChildIntake', 'lessonSet', 'extendLessonSet', 'readLessonSet', 'planCallers', 'callerSourcePaths', 'ioTraceSteps', 'frontPage', 'frontPageGlobs', 'frontPageFiles', 'isArchived', 'archiveLessons'];
   const anchors = DEFAULT_CONFIG.probes.anchors;
@@ -7407,6 +7409,248 @@ test('boundary probes: the Markdown readers are anchors (lesson L8 retired)', ()
   assert.deepEqual(diff(gd(CORE, [' function fenced(text, anyIndent = false) {'])), ['fenced']);
   assert.deepEqual(diff(gd('test/core.test.mjs', ['+  fenced(x);'])), []);
   assert.deepEqual(diff(gd('README.md', ['+Use `fenced`.'])), []);
+});
+
+// ---------------------------------------------------------------- Docs that change (lesson L51, job 215)
+// Fixture D of job 215's spec, one array entry per line; labels name the criterion or the Boundary probes row.
+
+const D_LINES = [
+  '# Spec: fixture',
+  '',
+  '## Acceptance criteria',
+  '- [ ] AC1: spec-done refuses more.',
+  '',
+  '## Plan',
+  "1. Change `commands['spec-done']` in `factory/bin/job.mjs`.",
+  '',
+  '## Docs that change',
+  '',
+  '| Name | Where | New text |',
+  '|---|---|---|',
+  '| `spec-done` | search | `grep -rn "spec-done" README.md docs .claude` |',
+  '| `spec-done` | `.claude/skills/factory/SKILL.md` | step 4 names the new check |',
+];
+// Where D's Plan, section heading, header, separator and rows sit in D_LINES (lines 6, 9, 11, 12, 13 and 14).
+const [DL_PLAN, DL_HEADING, DL_HEADER, DL_SEPARATOR, DL_R13, DL_R14] = [5, 8, 10, 11, 12, 13];
+const DA = { probes: { docAnchors: ['job.mjs', 'decideLoopStall', 'decideFastLane'] } };
+const DOC_D = md(...D_LINES);
+/** D after `change` edits a copy of its lines in place. */
+const dWith = (change) => { const lines = [...D_LINES]; change(lines); return md(...lines); };
+const dRow = (name, where, text) => `| ${name} | ${where} | ${text} |`;
+const D_NAME = '`spec-done`';
+const D_SEARCH = '`grep -rn "spec-done" README.md docs .claude`';
+const D_FILE = '`.claude/skills/factory/SKILL.md`';
+const D_TEXT = 'step 4 names the new check';
+const d13 = (name, where, text) => dWith((l) => { l[DL_R13] = dRow(name, where, text); });
+const d14 = (name, where, text) => dWith((l) => { l[DL_R14] = dRow(name, where, text); });
+const D0 = dWith((l) => l.splice(DL_HEADING));
+const docImpact = (spec, cfg = DA) => rules(missingDocImpact(spec, cfg));
+const D_SEE = 'See "Docs that change" in .claude/agents/factory-spec.md.';
+const dPrefix = (names) => `Lesson L51: the Plan names ${names}, whose behaviour the documentation describes line by line. `;
+const D_MISSING = `Add a "## Docs that change" section: a table with the header | Name | Where | New text |, then |---|---|---|, one row with Where search and, in a code span in New text, the search you ran over the documentation for what the Plan changes, and one row per documentation line that changes (its file in a code span, then the line's new text). ${D_SEE}`;
+const dTable = (reason) => `The "## Docs that change" section needs a table with the header | Name | Where | New text |, then a three-cell separator such as |---|---|---|, but ${reason}. ${D_SEE}`;
+const dUnreadable = (line) => `The Docs that change row ${line} cannot be read: it needs exactly three cells, a Name cell with a code span naming the command, key or behaviour whose description changes, a Where cell holding the word search or a file in a code span, and a New text cell holding, on a search row, the search you ran in a code span, or else the line's new text or why it keeps its text. Escape a pipe inside a cell as ${BACKSLASH}|. ${D_SEE}`;
+const D_SEARCH_MISSING = `The "## Docs that change" table has no readable search row. Add one with Where search and, in a code span in New text, the search you ran over the documentation for what the Plan changes. ${D_SEE}`;
+const D_ROW_LOST = ['docs-change-row-unreadable', 'docs-change-search-missing'];
+const D_TWO_NAMES = md('# Spec', '', '## Plan', '1. Change `decideFastLane`.', '2. Change `job.mjs`.');
+const D_GOAL = md('# Spec', '', '## Goal', 'Run `job.mjs spec-done` less often.', '', '## Acceptance criteria', '- [ ] AC1: `job.mjs spec-done` passes.', '', '## Plan', '1. Change `quote` in `src/export.js`.');
+
+test('Docs that change: the result, and inputs and configs that owe nothing (AC1)', () => {
+  assert.deepEqual(missingDocImpact(DOC_D, DA), { anchors: ['job.mjs'], problems: [] });
+  for (const input of [null, [null], undefined, 42, {}, '', dWith((l) => l.splice(DL_PLAN, 3))]) {
+    assert.deepEqual(missingDocImpact(input, DA), { anchors: [], problems: [] }, String(input));
+  }
+  const configs = [null, [null], undefined, [], 42, 'job.mjs', true, {}, { probes: null }, { probes: [] }, { probes: {} }, { probes: { docAnchors: [] } },
+    { probes: { docAnchors: 'job.mjs' } }, { probes: { docAnchors: [7, null, ''] } }];
+  for (const cfg of configs) assert.deepEqual(missingDocImpact(D0, cfg), { anchors: [], problems: [] }, JSON.stringify(cfg));
+  assert.deepEqual(missingDocImpact(D0), { anchors: [], problems: [] }, 'cfg left out');
+  const listed = missingDocImpact(D0, { probes: { docAnchors: [7, null, '', 'job.mjs'] } });
+  assert.deepEqual([listed.anchors, rules(listed)], [['job.mjs'], ['docs-change-missing']]);
+});
+
+test('Docs that change: the names the first Plan section names, in list order (AC2)', () => {
+  const anchors = (spec, cfg = DA) => missingDocImpact(spec, cfg).anchors;
+  const plan = (...lines) => md('# Spec', '', '## Plan', ...lines);
+  assert.deepEqual(anchors(plan('1. Change `myjob.mjs` and `job.mjsx`.')), [], 'whole names only');
+  assert.deepEqual(anchors(plan('1. Change factory/bin/job.mjs.')), ['job.mjs'], 'prose counts for a name that is not lower-case only');
+  assert.deepEqual(anchors(plan(TICKS, 'node factory/bin/job.mjs spec-done 7', TICKS)), ['job.mjs'], 'a fence line');
+  assert.deepEqual(anchors(D_TWO_NAMES), ['job.mjs', 'decideFastLane'], 'list order');
+  assert.deepEqual(anchors(D0, { probes: { docAnchors: ['job.mjs', 'job.mjs'] } }), ['job.mjs'], 'a name listed twice');
+  const gate = { probes: { docAnchors: ['gate'] } };
+  assert.deepEqual(anchors(plan('1. The gate runs.'), gate), [], 'a lower-case name in prose');
+  assert.deepEqual(anchors(plan('1. The `gate` runs.'), gate), ['gate'], 'a lower-case name in a span');
+});
+
+test('Docs that change: only the Plan, where the whole-spec scope disagrees (AC2, lesson L52)', () => {
+  assert.deepEqual([missingDocImpact(D_GOAL, DA), ruleAnchors({ spec: D_GOAL }, { probes: { anchors: DA.probes.docAnchors } }).spec],
+    [{ anchors: [], problems: [] }, ['job.mjs']]);
+});
+
+test('Docs that change: no section gives one problem (AC3)', () => {
+  assert.deepEqual(missingDocImpact(D0, DA), { anchors: ['job.mjs'], problems: [{ rule: 'docs-change-missing', message: dPrefix('job.mjs') + D_MISSING }] });
+  assert.equal(missingDocImpact(D0, DA).problems[0].message, 'Lesson L51: the Plan names job.mjs, whose behaviour the documentation describes line by line. Add a "## Docs that change" section: a table with the header | Name | Where | New text |, then |---|---|---|, one row with Where search and, in a code span in New text, the search you ran over the documentation for what the Plan changes, and one row per documentation line that changes (its file in a code span, then the line\'s new text). See "Docs that change" in .claude/agents/factory-spec.md.');
+});
+
+test('Docs that change: a section whose table cannot be read gives its reason (AC4)', () => {
+  const table = (spec) => missingDocImpact(spec, DA).problems;
+  const expect = (reason) => [{ rule: 'docs-change-table-unreadable', message: dPrefix('job.mjs') + dTable(reason) }];
+  assert.deepEqual(table(dWith((l) => l.splice(DL_HEADER))), expect('it has no table outside a code block or HTML comment'));
+  assert.deepEqual(table(dWith((l) => { l[DL_HEADER] = '| Name | Where | Change |'; })), expect('its first table line is | Name | Where | Change |'));
+  assert.deepEqual(table(dWith((l) => l.splice(DL_HEADER, 1))), expect('its first table line is |---|---|---|'));
+  assert.deepEqual(table(dWith((l) => l.splice(DL_SEPARATOR, 1))), expect('the line under its header is not a three-cell separator'));
+  assert.deepEqual(table(dWith((l) => { l[DL_SEPARATOR] = '|---|---|'; })), expect('the line under its header is not a three-cell separator'));
+  assert.deepEqual(table(dWith((l) => { l[DL_HEADER] = '| name | where | new text |'; })), []);
+  assert.deepEqual(table(dWith((l) => l.splice(DL_HEADER, 0, 'Each row was found by grep.', ''))), []);
+});
+
+test('Docs that change: every row is read in table order by the decision table (AC5)', () => {
+  const cases = [
+    ['not 3 cells', d13(D_NAME, 'search', `${D_SEARCH} | extra`), D_ROW_LOST],
+    ['no qualifying Name span', d13('spec-done', 'search', D_SEARCH), D_ROW_LOST],
+    ['readable search row', d13(D_NAME, 'search', D_SEARCH), []],
+    ['search row without a span', d13(D_NAME, 'search', 'searched the docs'), D_ROW_LOST],
+    ['line row with prose', d14(D_NAME, D_FILE, 'the list gains one check'), []],
+    ['line row, empty New text', d14(D_NAME, D_FILE, ''), ['docs-change-row-unreadable']],
+    ['line row, dash New text', d14(D_NAME, D_FILE, '-'), ['docs-change-row-unreadable']],
+    ['line row, TBD. New text', d14(D_NAME, D_FILE, 'TBD.'), ['docs-change-row-unreadable']],
+    ['line row, no qualifying Where span', d14(D_NAME, 'the skill', D_TEXT), ['docs-change-row-unreadable']],
+  ];
+  for (const [label, spec, want] of cases) assert.deepEqual(docImpact(spec), want, label);
+  for (const where of ['**Search.**', '`search`', 'Search', `search${String.fromCharCode(0xa0)}`, 's_e_a_r_c_h']) assert.deepEqual(docImpact(d13(D_NAME, where, D_SEARCH)), [], where);
+  for (const where of ['searched', 'none']) assert.deepEqual(docImpact(d13(D_NAME, where, D_SEARCH)), D_ROW_LOST, where);
+  assert.deepEqual(missingDocImpact(d14(D_NAME, D_FILE, ''), DA).problems, [{ rule: 'docs-change-row-unreadable', message: dPrefix('job.mjs') + dUnreadable(dRow(D_NAME, D_FILE, '')) }]);
+  assert.ok(missingDocImpact(d14(D_NAME, D_FILE, ''), DA).problems[0].message.includes(`as ${BACKSLASH}|. See`), 'the message names the escape as backslash and pipe');
+  assert.deepEqual(docImpact(d13('`toCsv`', 'search', D_SEARCH)), [], 'a row need not name a fired anchor');
+});
+
+test('Docs that change: the search row is owed even when lines change, unlike the L91 shape (AC6, lesson L52)', () => {
+  const tests = (lines) => { const l = [...lines]; l[DL_HEADING] = '## Tests that change'; l[DL_HEADER] = '| Name | Where | Change |'; return md(...l); };
+  const without13 = [...D_LINES];
+  without13.splice(DL_R13, 1);
+  const noneOnly = D_LINES.slice(0, DL_R14);
+  noneOnly[DL_R13] = dRow(D_NAME, 'none', D_SEARCH);
+  const l91 = { probes: { testAnchors: ['spec-done'] } };
+  assert.deepEqual([docImpact(md(...without13)), missingTestImpact(tests(without13), l91), docImpact(md(...noneOnly)), missingTestImpact(tests(noneOnly), l91)],
+    [['docs-change-search-missing'], { anchors: ['spec-done'], problems: [] }, D_ROW_LOST, { anchors: ['spec-done'], problems: [] }]);
+  assert.deepEqual(missingDocImpact(md(...without13), DA).problems, [{ rule: 'docs-change-search-missing', message: dPrefix('job.mjs') + D_SEARCH_MISSING }]);
+});
+
+test('Docs that change: problem order and the L51 prefix on the first problem (AC7)', () => {
+  const two = missingDocImpact(D_TWO_NAMES, DA);
+  assert.deepEqual(rules(two), ['docs-change-missing']);
+  assert.ok(two.problems[0].message.startsWith('Lesson L51: the Plan names job.mjs, decideFastLane, whose'), two.problems[0].message);
+  const prose = missingDocImpact(d13(D_NAME, 'search', 'searched the docs'), DA);
+  assert.deepEqual(rules(prose), D_ROW_LOST);
+  assert.ok(prose.problems[0].message.startsWith('Lesson L51: the Plan names job.mjs, whose behaviour the documentation describes line by line. The Docs that change row | '), prose.problems[0].message);
+  assert.equal(prose.problems[1].message, D_SEARCH_MISSING);
+  const mixed = missingDocImpact(dWith((l) => l.splice(DL_R13, 2, dRow('`a`', D_FILE, ''), dRow('`b`', 'x', 'y'))), DA);
+  assert.deepEqual(mixed.problems.map((p) => [p.rule, p.message.match(/\| `[ab]`/)?.[0] ?? null]),
+    [['docs-change-row-unreadable', '| `a`'], ['docs-change-row-unreadable', '| `b`'], ['docs-change-search-missing', null]]);
+});
+
+test('Docs that change: missingDocImpact runs in linear time (AC8)', () => {
+  const runs = (size) => { let s = ''; for (let k = 1; s.length < size; k++) s += `${'`'.repeat(k)}a`; return s; };
+  const section = D_LINES.slice(DL_HEADING);
+  const shapes = {
+    '(a) unclosed backtick runs in the Plan': (size) => md('## Plan', `\`job.mjs\` ${runs(size)}`, '', ...section),
+    '(b) repeated search rows': (size) => dWith((l) => { while (l.join('\n').length < size) l.push(...Array(100).fill(l[DL_R13])); }),
+    '(c) near-miss names': (size) => md('## Plan', `${'xjob.mjs '.repeat(size / 9)}\`job.mjs\``, '', ...section),
+    '(d) unclosed comment above the heading': (size) => dWith((l) => { l.splice(DL_HEADING, 0, '<!--'); l.push('a'.repeat(size)); }),
+    '(e) one long row of a| pairs': (size) => dWith((l) => { l[DL_R13] = `|${'a|'.repeat(size / 2)}`; }),
+    '(f) every row unreadable': (size) => { const l = D_LINES.slice(0, DL_R13); for (let i = 0; l.join('\n').length < size; i++) l.push(`| \`n${i}\` | \`f\` |  |`); return md(...l); },
+    '(g) unclosed backtick runs in a New text cell': (size) => d13(D_NAME, 'search', runs(size)),
+  };
+  for (const [label, make] of Object.entries(shapes)) assertLinear(`Docs that change: ${label}`, (size) => { const spec = make(size); return () => missingDocImpact(spec, DA); });
+});
+
+test('Docs that change: probes.docAnchors is off by default, its own key, merged as arrays are (AC9)', () => {
+  assert.deepEqual(DEFAULT_CONFIG.probes.docAnchors, []);
+  assert.deepEqual(Object.keys(DEFAULT_CONFIG.probes), ['anchors', 'traceAnchors', 'testAnchors', 'throwClaims', 'docAnchors']);
+  for (const key of ['anchors', 'testAnchors', 'throwClaims']) assert.deepEqual(mergeConfig(DEFAULT_CONFIG, { probes: { [key]: [] } }).probes.docAnchors, [], key);
+  const own = mergeConfig(DEFAULT_CONFIG, { probes: { docAnchors: ['x'] } }).probes;
+  assert.deepEqual([own.anchors, own.traceAnchors, own.testAnchors, own.throwClaims, own.docAnchors],
+    [DEFAULT_CONFIG.probes.anchors, DEFAULT_CONFIG.probes.traceAnchors, DEFAULT_CONFIG.probes.testAnchors, DEFAULT_CONFIG.probes.throwClaims, ['x']]);
+  const repo = mergeConfig(DEFAULT_CONFIG, JSON.parse(readFileSync(new URL('../factory/factory.config.json', import.meta.url), 'utf8')));
+  assert.deepEqual(repo.probes.docAnchors, DA.probes.docAnchors, 'this repository opts in');
+  assert.deepEqual(docImpact(D0, repo), ['docs-change-missing']);
+});
+
+// Job 215's Boundary probes table: [Probe, input, the rules missingDocImpact gives, anchors when not job.mjs, cfg].
+const GATE = { probes: { docAnchors: ['gate'] } };
+const DOCS_CHANGE_PROBES = [
+  ['S1 missing', D0, ['docs-change-missing']],
+  ['S1 twice', md(DOC_D, '', '## Docs that change', '', D_LINES[DL_HEADER], D_LINES[DL_SEPARATOR]), []],
+  ['S1 stray (colon)', dWith((l) => { l[DL_HEADING] = '## Docs that change:'; }), ['docs-change-missing']],
+  ['S1 stray (upper case)', dWith((l) => { l[DL_HEADING] = '## DOCS THAT CHANGE'; }), []],
+  ['S1 stray (level three)', dWith((l) => { l[DL_HEADING] = '### Docs that change'; }), ['docs-change-missing']],
+  ['S1 stray (in a fence)', dWith((l) => { l.splice(DL_HEADING, 0, TICKS); l.push(TICKS); }), ['docs-change-missing']],
+  ['S1 stray (in a comment)', dWith((l) => { l.splice(DL_HEADING, 0, '<!--'); l.push('-->'); }), ['docs-change-missing']],
+  ['S1 stray (above the criteria)', dWith((l) => l.splice(2, 0, ...l.splice(DL_HEADING), '')), []],
+  ['S2 missing', dWith((l) => l.splice(DL_HEADER, 1)), ['docs-change-table-unreadable']],
+  ['S2 twice', dWith((l) => l.splice(DL_R13, 0, l[DL_HEADER])), ['docs-change-row-unreadable']],
+  ['S2 stray (lower case)', dWith((l) => { l[DL_HEADER] = l[DL_HEADER].toLowerCase(); }), []],
+  ['S2 stray (Change)', dWith((l) => { l[DL_HEADER] = '| Name | Where | Change |'; }), ['docs-change-table-unreadable']],
+  ['S2 stray (prose before)', dWith((l) => l.splice(DL_HEADER, 0, 'Each row was found by grep.', '')), []],
+  ['S3 missing', dWith((l) => l.splice(DL_SEPARATOR, 1)), ['docs-change-table-unreadable']],
+  ['S3 twice', dWith((l) => l.splice(DL_SEPARATOR, 0, l[DL_SEPARATOR])), ['docs-change-row-unreadable']],
+  ['S3 stray (alignment colons)', dWith((l) => { l[DL_SEPARATOR] = '|:---|---:|:---:|'; }), []],
+  ['S3 stray (two cells)', dWith((l) => { l[DL_SEPARATOR] = '|---|---|'; }), ['docs-change-table-unreadable']],
+  ['S4 missing', dWith((l) => l.splice(DL_R13, 1)), ['docs-change-search-missing']],
+  ['S4 twice', dWith((l) => l.splice(DL_R13, 0, l[DL_R13])), []],
+  ['S4 stray (fourth cell)', dWith((l) => { l[DL_R13] += ' extra |'; }), D_ROW_LOST],
+  ['S4 stray (blank line)', dWith((l) => l.splice(DL_R13, 0, '')), ['docs-change-search-missing']],
+  ['S4 stray (indented)', dWith((l) => { l[DL_R13] = `  ${l[DL_R13]}`; }), ['docs-change-search-missing']],
+  ['S4 stray (unescaped pipe)', d13(D_NAME, 'search', '`a|b`'), D_ROW_LOST],
+  ['S4 stray (escaped pipe)', d13(D_NAME, 'search', `\`a${BACKSLASH}|b\``), []],
+  ['S4 stray (bold Search.)', d13(D_NAME, '**Search.**', D_SEARCH), []],
+  ['S4 stray (search in a span)', d13(D_NAME, '`search`', D_SEARCH), []],
+  ['S4 stray (Search)', d13(D_NAME, 'Search', D_SEARCH), []],
+  ['S4 stray (no-break space)', d13(D_NAME, `search${String.fromCharCode(0xa0)}`, D_SEARCH), []],
+  ['S4 stray (s_e_a_r_c_h)', d13(D_NAME, 's_e_a_r_c_h', D_SEARCH), []],
+  ['S4 stray (searched)', d13(D_NAME, 'searched', D_SEARCH), D_ROW_LOST],
+  ['S4 stray (none)', d13(D_NAME, 'none', D_SEARCH), D_ROW_LOST],
+  ['name bare', d13('spec-done', 'search', D_SEARCH), D_ROW_LOST],
+  ['name tbd', d13('`TBD`', 'search', D_SEARCH), D_ROW_LOST],
+  ['name bold', d13(`**${D_NAME}**`, 'search', D_SEARCH), []],
+  ['name invisible', d13(`\`spec${String.fromCharCode(0x200b)}-done\``, 'search', D_SEARCH), []],
+  ['name other', d13('`toCsv`', 'search', D_SEARCH), []],
+  ['search prose', d13(D_NAME, 'search', 'searched the docs'), D_ROW_LOST],
+  ['search tbd', d13(D_NAME, 'search', '`TBD`'), D_ROW_LOST],
+  ['search placeholder', d13(D_NAME, 'search', '`<search>`'), D_ROW_LOST],
+  ['search empty', d13(D_NAME, 'search', ''), D_ROW_LOST],
+  ['S5 missing', dWith((l) => l.splice(DL_R14, 1)), []],
+  ['S5 twice', dWith((l) => l.push(l[DL_R14])), []],
+  ['S5 stray', dWith((l) => { l[DL_R14] += ' extra |'; }), ['docs-change-row-unreadable']],
+  ['subject bare', d14('spec-done', D_FILE, D_TEXT), ['docs-change-row-unreadable']],
+  ['subject placeholder', d14('`<subject>`', D_FILE, D_TEXT), ['docs-change-row-unreadable']],
+  ['file line', d14(D_NAME, '`.claude/skills/factory/SKILL.md:115`', D_TEXT), []],
+  ['file bare', d14(D_NAME, '.claude/skills/factory/SKILL.md', D_TEXT), ['docs-change-row-unreadable']],
+  ['file placeholder', d14(D_NAME, '`<file>`', D_TEXT), ['docs-change-row-unreadable']],
+  ['text empty', d14(D_NAME, D_FILE, ''), ['docs-change-row-unreadable']],
+  ['text dash', d14(D_NAME, D_FILE, '-'), ['docs-change-row-unreadable']],
+  ['text tbd', d14(D_NAME, D_FILE, 'TBD.'), ['docs-change-row-unreadable']],
+  ['text keeps', d14(D_NAME, D_FILE, 'keeps its text: it names no check'), []],
+  ['name goal', D_GOAL, [], []],
+  ['name outside', md('## Plan', '1. Change `quote`.', '', '## Out of scope', '', '- `job.mjs`'), [], []],
+  ['name heading', md('## Plan (ordered)', '1. Change `job.mjs`.'), [], []],
+  ['name later', md('## Plan', '1. Change `quote`.', '', '## Plan', '1. Change `job.mjs`.'), [], []],
+  ['name fence', md('## Plan', TICKS, 'node factory/bin/job.mjs spec-done 7', TICKS), ['docs-change-missing']],
+  ['name prose', md('## Plan', '1. Change factory/bin/job.mjs.'), ['docs-change-missing']],
+  ['name near', md('## Plan', '1. Change `myjob.mjs` and `job.mjsx`.'), [], []],
+  ['name order', D_TWO_NAMES, ['docs-change-missing'], ['job.mjs', 'decideFastLane']],
+  ['name comment', md('## Plan', '1. <!-- `job.mjs` -->'), ['docs-change-missing']],
+  ['name unclosed', md('## Plan', TICKS, 'x', '', '## Out of scope', '', '- `job.mjs`'), ['docs-change-missing']],
+  ['name lower', md('## Plan', '1. The gate runs.'), [], [], GATE],
+  ['name lowerspan', md('## Plan', '1. The `gate` runs.'), ['docs-change-missing'], ['gate'], GATE],
+  ['name off', D0, [], [], DEFAULT_CONFIG],
+  ['name unfired', md('## Plan', '1. Change `quote`.', '', '## Docs that change', '', '| Name | File | New text |', '|---|---|---|'), [], []],
+];
+
+test('Docs that change: every row of the Boundary probes table', () => {
+  for (const [label, input, expected, anchors = ['job.mjs'], cfg = DA] of DOCS_CHANGE_PROBES) {
+    const r = missingDocImpact(input, cfg);
+    assert.deepEqual([rules(r), r.anchors], [expected, anchors], label);
+  }
 });
 
 // ---------------------------------------------------------------- Plan callers (#221)

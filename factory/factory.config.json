@@ -125,7 +125,8 @@
     ]
   },
   "probes": {
-    "throwClaims": ["never throw", "does not throw", "doesn't throw", "must not throw", "cannot throw", "nothing throws", "without throwing"]
+    "throwClaims": ["never throw", "does not throw", "doesn't throw", "must not throw", "cannot throw", "nothing throws", "without throwing"],
+    "docAnchors": ["job.mjs", "decideLoopStall", "decideFastLane"]
   },
   "pricing": {},
   "dashboard": {
