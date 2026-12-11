@@ -9164,6 +9164,42 @@ test('repo atlas delivery: every stage that opens code reads atlas.md first, and
   for (const file of ['.claude/agents/factory-scout.md', '.claude/agents/factory-retro.md']) assert.ok(!read(file).includes('atlas.md'), file);
 });
 
+// Research notes readers and recorders (#324): the Inputs bullet and the paragraph on recording a note.
+const NOTES_BULLET = '- `<job dir>/notes.md`, when present: research notes, facts earlier jobs found outside this repository, each with its source, the day it was last verified and the day until which it stays fresh. Before you research how a library, tool, platform or standard behaves, read it: use a note shown there instead of researching its fact again, and cite its id where you rely on it. A note listed under "Stale, not shown" is past its day: check its source before you rely on it. When it is absent (no fresh note could be shown, `notes.maxBytes` is 0, the secrets scan or the personal-data check stopped it, or the store could not be read), research as before.';
+const NOTES_RECORD = 'Optionally, after you research a fact outside this repository that took real effort and that another job is likely to need (how a library, tool, platform or standard behaves), record it as a research note. First run `node factory/bin/job.mjs note show <topic>`: if it shows a fresh note on that topic, the fact is already recorded; if it shows only stale ones, check the source again and run `node factory/bin/job.mjs note verify <id>` when the fact still holds, or `node factory/bin/job.mjs note update <id> --fact "<fact>" --source "<source>"` when it changed; if it finds none, run `node factory/bin/job.mjs note add --topic <topic> --fact "<one fact>" --source "<source>" --job <job id>`. The topic is 3 to 80 lower-case letters and digits in words joined by `-`, `.`, `_` or `/`; the fact is 20 to 1000 characters; the source is 3 to 500 characters: an http or https URL, a command, or a path inside the repository. The command refuses a field outside those bounds, a fact or source holding a control character (line breaks in a fact are read as spaces), a source that is another kind of URL, not a valid URL, or an absolute path, a second fresh note on one topic, and text holding a likely secret, an email address, a home-folder path or a URL with a user name or password; it names the field and the rule, never your text. A fact or source that starts with `--` must be given as `--fact=...` or `--source=...`. Recording is never required: if it refuses twice, skip it, because a skipped note costs nothing and the job does not wait for it.';
+
+test('research notes delivery: design, spec, spec check and builder read notes.md and may record a note (#324 AC26, AC27)', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  for (const name of ['design', 'spec', 'grill', 'builder']) {
+    const file = `.claude/agents/factory-${name}.md`;
+    const text = read(file);
+    const inputs = inputsSection(text, file).split('\n');
+    const at = inputs.indexOf(NOTES_BULLET);
+    assert.ok(at > 0, `${file}: the notes.md bullet`);
+    assert.ok(inputs[at - 1].startsWith('- `<job dir>/atlas.md`'), `${file}: directly after the atlas.md bullet`);
+    assert.equal(text.split(NOTES_BULLET).length, 2, `${file}: the bullet once`);
+    assert.equal(text.split(NOTES_RECORD).length, 2, `${file}: the paragraph once`);
+    const lines = text.split(/\r?\n/);
+    if (name === 'builder') {
+      const step = lines.indexOf(`8. ${NOTES_RECORD}`);
+      assert.ok(step > 0, `${file}: step 8`);
+      assert.ok(lines[step - 1].startsWith('7. Optionally, record what you learned about'), `${file}: directly after step 7`);
+    } else {
+      const at = lines.indexOf(NOTES_RECORD);
+      const skills = lines.indexOf('## Skills');
+      const next = lines.findIndex((l, i) => i > skills && l.startsWith('## '));
+      assert.ok(skills < at && at < next, `${file}: in ## Skills`);
+      assert.equal(lines[at - 1], '', `${file}: a blank line before`);
+      assert.notEqual(lines[at - 2], '', `${file}: after the section's last line`);
+      assert.deepEqual([lines[at + 1], next], ['', at + 2], `${file}: one blank line, then the next heading`);
+    }
+  }
+  const agents = new URL('../.claude/agents/', import.meta.url);
+  const others = readdirSync(agents).filter((f) => /^factory-.*\.md$/.test(f) && !['factory-design.md', 'factory-spec.md', 'factory-grill.md', 'factory-builder.md'].includes(f));
+  assert.ok(others.length > 0);
+  for (const file of others) assert.ok(!readFileSync(new URL(file, agents), 'utf8').includes('notes.md'), file);
+});
+
 test('repo atlas delivery: DESIGN.md names atlas.md in the Tasks rows of every stage that reads it (#322 AC21)', () => {
   const rows = readFileSync(new URL('../factory/DESIGN.md', import.meta.url), 'utf8').split(/\r?\n/).filter((l) => l.startsWith('| **'));
   const rowOf = (task) => rows.find((l) => l.startsWith(`| **${task}** (`));
@@ -9174,6 +9210,28 @@ test('repo atlas delivery: DESIGN.md names atlas.md in the Tasks rows of every s
   for (const task of ['Spec check', 'Implement', 'Automated review', 'Rework', 'Approve']) {
     assert.ok(rowOf(task).includes('Reads `context.md` first for what the spec names and `atlas.md` first for the rest, each when present.'), task);
   }
+});
+
+test('research notes delivery: DESIGN.md and the docs say which stages read notes.md (#324 AC29, AC30, AC31)', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  const design = read('factory/DESIGN.md');
+  const rows = design.split(/\r?\n/).filter((l) => l.startsWith('| **'));
+  const rowOf = (task) => rows.find((l) => l.startsWith(`| **${task}** (`));
+  const reads = 'when present. Reads `notes.md`, when present, before it researches a fact outside the repository, and may record a research note through `job.mjs note`. Writes ';
+  for (const task of ['Design', 'Spec', 'Spec check', 'Implement', 'Rework']) assert.equal(rowOf(task).split(' | ')[3].split(reads).length, 2, task);
+  for (const task of ['Design', 'Spec']) assert.ok(rowOf(task).split(' | ')[3].startsWith('Reads `atlas.md` first when present. '), task);
+  assert.equal(rows.filter((l) => l.includes('notes.md')).length, 5);
+  assert.ok(design.includes('Stale notes are kept and listed as stale. Jobs read the fresh ones through `notes.md` (Research notes delivery, below).'));
+  assert.ok(!design.includes('Nothing reads notes during a job yet.'));
+  assert.ok(design.includes('\n- **Research notes delivery (#324):** whenever `job.mjs` rewrites a job\'s briefs, it first writes `notes.md`'));
+  assert.ok(design.includes('\n- **Research notes reach four stages, ranked by a word match, and stay local until someone commits them.**'));
+  assert.ok(!design.includes('Research notes are not delivered yet.'));
+  for (const file of ['CLAUDE.md', 'AGENTS.md']) assert.ok(read(file).includes('Changed only through `node factory/bin/job.mjs note`; each job gets the fresh ones in `notes.md`, which the design, spec, spec check and builder agents read before they research a fact.'), file);
+  assert.ok(read('docs/learning.md').includes('Each job gets the fresh ones in `notes.md` in its folder'));
+  const config = read('docs/configuration.md').split(/\r?\n/);
+  const fresh = config.findIndex((l) => l.startsWith('| `notes.freshDays` |'));
+  assert.ok(config[fresh + 1].startsWith('| `notes.maxBytes` | `8000` | The size cap, in UTF-8 bytes, of the fresh notes each job\'s `notes.md` shows;'));
+  assert.ok(read('.claude/skills/factory/SKILL.md').includes('read before opening files by every stage but the scout and the retro), `notes.md` (the fresh research notes,'));
 });
 
 test('context pack: inputsSection reads only the one ## Inputs section (#283)', () => {
