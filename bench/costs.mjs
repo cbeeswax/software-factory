@@ -93,3 +93,14 @@ export const NODE_TEST_OUTPUT = [
   ...Array.from({ length: 992 }, (_, i) => `ok ${i + 2} - noise test ${i + 2} passed`),
   '# tests 993', '# pass 992', '# fail 1',
 ].join('\n');
+
+// The repo atlas a job reads (#322): four stored entries; in the worktree src/c.mjs changed and src/e.mjs is new.
+const atlasEntry = (path, sha256) => ({ path, sha256, bytes: 10, purpose: null, names: [{ name: 'x', line: 1, exported: true, callers: [] }] });
+export const ATLAS_STORED = { version: 1, entries: ['a', 'b', 'c', 'd'].map((c) => atlasEntry(`src/${c}.mjs`, c.repeat(64))) };
+export const ATLAS_CURRENT = [
+  { path: 'src/a.mjs', sha256: 'a'.repeat(64) },
+  { path: 'src/b.mjs', sha256: 'b'.repeat(64) },
+  { path: 'src/c.mjs', sha256: 'e'.repeat(64) },
+  { path: 'src/d.mjs', sha256: 'd'.repeat(64) },
+  { path: 'src/e.mjs', sha256: 'f'.repeat(64) },
+];

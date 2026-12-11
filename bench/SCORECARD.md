@@ -70,5 +70,6 @@ Planted problems detected: 169 of 171; false positives: 0 of 119; replay finding
 | Failing test named from 1,000 lines of node --test output | kept (gate file holds 3921 bytes) |
 | Oldest seen-2 lesson matching both of a job's two surfaces, among 15 for a 12-lesson brief | kept |
 | Lessons no job sighted in 30 counted jobs, among 15 (one waiting, one landed, two sighted since) | 11 archived; 0 of them in the next spec brief; a sighting brings one back: yes |
+| Repo atlas in a job: 4 stored entries, one changed in the worktree, one new file | 3 of 4 entries shown; the changed one left out: yes, listed as changed: yes; atlas.md 612 bytes; 411 bytes added to each brief; atlas off: nothing written |
 
 This measures how well the factory's brakes catch bad work and what agents are made to read. It does not measure the quality of the software the factory builds.
