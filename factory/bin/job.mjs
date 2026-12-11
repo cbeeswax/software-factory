@@ -37,6 +37,7 @@ import {
   atlasHash,
   atlasLimit,
   atlasModulePaths,
+  atlasProseText,
   benchFailure,
   blankRoots,
   buildAtlas,
@@ -132,9 +133,12 @@ import {
   planStarts,
   promotionOf,
   promotionTicket,
+  prosePathShown,
+  readAtlasProse,
   readLessonSet,
   readNotes,
   refreshAtlas,
+  removeAtlasProse,
   removeNote,
   renderBrief,
   renderBriefs,
@@ -158,6 +162,7 @@ import {
   reviewRange,
   roundReviewers,
   scanDiff,
+  setAtlasProse,
   skippedCheckRows,
   sliceAfterMark,
   sloppyEntry,
@@ -183,6 +188,7 @@ import {
 import {
   GH_ENABLED,
   JOBS_DIR,
+  PROSE_FILE,
   ROOT,
   errorCode,
   gh,
@@ -198,14 +204,17 @@ import {
   loadJob,
   loadLessons,
   readAtlas,
+  readAtlasProseFile,
   readConfigAt,
   readNotesFile,
   saveAtlas,
+  saveAtlasProse,
   saveJob,
   saveLessons,
   saveNotes,
   sh,
   trackedFileBytes,
+  withFileLock,
   withNotesLock,
   worktreeSources,
   writeJobFile,
@@ -215,15 +224,17 @@ import { detectSetup, resolveChecks, runChecks, tail } from '../lib/checks.mjs';
 const cfg = loadConfig();
 const SELF = 'node factory/bin/job.mjs';
 
+/** `{ _, flags, repeated }`: the words, each flag's last value (true when bare), and every flag occurrence as a `[flag, value]` pair in command-line order. */
 function parseArgs(argv) {
-  const out = { _: [], flags: {} };
+  const out = { _: [], flags: {}, repeated: [] };
+  const set = (flag, value) => { out.flags[flag] = value; out.repeated.push([flag, value]); };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
-      if (eq > 0) out.flags[a.slice(2, eq)] = a.slice(eq + 1);
-      else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) out.flags[a.slice(2)] = argv[++i];
-      else out.flags[a.slice(2)] = true;
+      if (eq > 0) set(a.slice(2, eq), a.slice(eq + 1));
+      else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) set(a.slice(2), argv[++i]);
+      else set(a.slice(2), true);
     } else out._.push(a);
   }
   return out;
@@ -582,17 +593,24 @@ function hasAtlasFile(job) {
  * Nothing is read when atlas.maxBytes is 0, and the worktree is not read when there is no .factory/atlas.json. Never
  * throws: returns '' when it wrote atlas.md or there is nothing to write, else the report's line: the write or
  * jobAtlasNote sentence first, then the removal sentence, joined by one space, either alone when the other is empty.
+ * It also reads factory/memory/atlas-prose.json when it reads the atlas; a store that cannot be read gives atlas.md
+ * without prose and one more sentence in the line, after the others.
  */
 function writeAtlasFile(job) {
   let result;
+  let proseNote = '';
   try {
     const stored = atlasLimit(cfg) === 0 ? undefined : readAtlas();
     let current = [];
+    let prose = null;
     if (stored !== undefined) {
+      const read = proseStore();
+      if (read.modules) prose = read.modules;
+      else proseNote = `Recorded module prose was left out of atlas.md: factory/memory/atlas-prose.json cannot be read (${read.code ?? read.problem}).`;
       if (!job.worktree) throw new Error('The job has no worktree.');
       current = trackedFileBytes(job.worktree, (files) => atlasModulePaths(files, cfg)).sources.map((s) => ({ path: s.path, sha256: atlasHash(s.bytes) }));
     }
-    result = jobAtlas(stored, current, cfg);
+    result = jobAtlas(stored, current, cfg, prose);
   } catch {
     result = { text: null, reason: 'error' };
   }
@@ -602,7 +620,7 @@ function writeAtlasFile(job) {
   if (typeof result.text === 'string') {
     try { writeJobFile(job, ATLAS_MD, result.text); } catch (e) { written = `atlas.md not written: it could not be written (${errorCode(e)}).`; }
   }
-  return [written, removed].filter(Boolean).join(' ');
+  return [written, removed, proseNote].filter(Boolean).join(' ');
 }
 
 /**
@@ -2657,6 +2675,89 @@ commands.note = ({ _, flags }) => {
   return say(`${action === 'verify' ? 'Verified' : 'Updated'} note ${note.id} (fresh until ${until(note)}).`);
 };
 
+const PROSE_USAGE = `Usage: prose set <path> --purpose "<one line>" [--convention "<one line>"]... [--job <job>]
+       prose remove <path>`;
+// The flags each prose action takes; an action not listed here is not one.
+const PROSE_FLAGS = { set: ['purpose', 'convention', 'job'], remove: [] };
+const PROSE_NAME = 'factory/memory/atlas-prose.json';
+
+/** The module prose records, or `{ modules: null, code }` when the file cannot be read, or `{ modules: null, problem }` when readAtlasProse refuses it. Never throws. */
+function proseStore() {
+  let text;
+  try { text = readAtlasProseFile(); } catch (e) { return { modules: null, code: errorCode(e) }; }
+  const read = readAtlasProse(text);
+  return read.ok ? { modules: read.modules } : { modules: null, problem: read.problem };
+}
+
+/** The tracked atlas modules under `root` (`git ls-files -z`), or an Error naming `where` and git's exit status, never its stderr. */
+function proseModules(root, where) {
+  let files;
+  try {
+    files = git(['ls-files', '-z'], root).split('\0').filter(Boolean);
+  } catch (e) {
+    const why = typeof e?.status === 'number' ? `git exited with ${e.status}` : errorCode(e);
+    throw new Error(`Could not list the tracked files of ${where} (${why}); nothing was recorded.`);
+  }
+  return atlasModulePaths(files, cfg);
+}
+
+/** The atlasHash of the module at `path` under `root`, or an Error saying it is not a regular file or cannot be read. */
+function proseStamp(root, path) {
+  const file = join(root, path);
+  const shown = prosePathShown(path);
+  let regular = false;
+  try { regular = lstatSync(file).isFile(); } catch { /* missing or unreadable: not a regular file */ }
+  if (!regular) throw new Error(`${shown} is not a regular file; nothing was recorded.`);
+  try { return atlasHash(readFileSync(file)); } catch (e) { throw new Error(`${shown} cannot be read (${errorCode(e)}); nothing was recorded.`); }
+}
+
+/**
+ * Reads the prose store, applies change(modules) (a core operation returning { modules, record }) and saves the
+ * result, all under the store's lock. Every refusal is thrown, never passed to fail, whose exit would skip the lock's release.
+ */
+function changeProseStore(change) {
+  return withFileLock(PROSE_FILE, 'prose', () => {
+    const read = proseStore();
+    if (read.code) throw new Error(`${PROSE_NAME} cannot be read (${read.code}). Nothing was changed.`);
+    if (read.problem) throw new Error(`${PROSE_NAME} cannot be read: ${read.problem}. Nothing was changed. Fix the file by hand, or restore it with git checkout ${PROSE_NAME}.`);
+    const result = change(read.modules);
+    try { saveAtlasProse(atlasProseText(result.modules)); } catch (e) { throw new Error(`Could not write ${PROSE_NAME} (${errorCode(e)}); the store was not changed.`); }
+    return result.record;
+  });
+}
+
+/** `prose`: module prose, a purpose line and conventions for one atlas module, stamped with its file's hash (#323). Touches no job state. */
+commands.prose = ({ _, flags, repeated = [] }) => {
+  const [action, ...words] = _;
+  if (!Object.hasOwn(PROSE_FLAGS, action) || words.length !== 1) fail(PROSE_USAGE);
+  const [path] = words;
+  const stray = repeated.find(([flag]) => !PROSE_FLAGS[action].includes(flag));
+  if (stray) fail(`prose ${action} does not take --${stray[0]}.`);
+  const bare = repeated.find(([, value]) => value === true);
+  if (bare) fail(`--${bare[0]} needs a value.`);
+  const twice = ['purpose', 'job'].find((flag) => repeated.filter(([f]) => f === flag).length > 1);
+  if (twice) fail(`--${twice} may be given once.`);
+  if (action === 'remove') {
+    changeProseStore((modules) => removeAtlasProse(modules, path));
+    return say(`Removed the prose for ${path}. It stays in git history if ${PROSE_NAME} was committed with it.`);
+  }
+  if (flags.purpose === undefined) fail('prose set needs --purpose.');
+  const job = flags.job === undefined ? null : loadJob(flags.job);
+  if (job) {
+    let folder = false;
+    try { folder = typeof job.worktree === 'string' && job.worktree !== '' && lstatSync(job.worktree).isDirectory(); } catch { /* gone */ }
+    if (!folder) fail(`Job ${job.id} has no worktree; run prose set without --job to describe the main checkout's file.`);
+  }
+  const root = job ? job.worktree : ROOT;
+  const record = changeProseStore((modules) => {
+    const modulePaths = proseModules(root, job ? `job ${job.id}'s worktree` : 'the main checkout');
+    const sha256 = modulePaths.includes(path) ? proseStamp(root, path) : null;
+    const conventions = repeated.filter(([flag]) => flag === 'convention').map(([, value]) => value);
+    return setAtlasProse(modules, { path, sha256, purpose: flags.purpose, conventions, job: job?.id ?? null, modulePaths }, new Date().toISOString());
+  });
+  return say(`Recorded prose for ${path} (stamped ${record.sha256.slice(0, 12)}).`);
+};
+
 const csv = (v) => (v && v !== true ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : []);
 
 const LESSON_USAGE = `Usage: lesson add --text "<what to do differently>" [--agents ${LESSON_AGENTS.join(',')}] [--types ${TYPES.join(',')}] [--surfaces <csv>] [--kind <k>] [--draft "<the check>"] [--job <job>]
@@ -2952,6 +3053,7 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   brief <job> [--role <role>]             Print the job's brief, or one stage's (intake, design, spec, grill, builder, reviewers)
   atlas [--full]                          Refresh the repo atlas of the main checkout in .factory/atlas.json; --full rebuilds it whole
   note add|update|verify|remove|list|show Research notes: facts from outside sources, with their source and when they were last verified
+  prose set|remove                        Module prose: a purpose line and conventions for one atlas module, stamped with its file's hash
   stats [--split <date>]                  Totals across jobs as JSON, with overspent jobs and their causes ranked under overspend (a cause's excess is its jobs' whole excess, so it does not add up across causes); --split adds input tokens and cache-read share for jobs finished before <date> (YYYY-MM-DD or a UTC time) and on or after it
   status <job>                            One job's state, time and spend, and whether it cost over 1.5x the median of merged jobs like it, with the causes
   next <job> | status [job] | list`);
