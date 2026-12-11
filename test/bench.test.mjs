@@ -328,7 +328,7 @@ test('reasked items: each planted case gives its one settled count, each clean c
 });
 
 test('cost measures show what agents read today', () => {
-  const { brief, round2Review, round2Grill, round2GrillScope, round2GrillOpening, failureLine, failingTest, lessonRanking } = measureCosts();
+  const { brief, round2Review, round2Grill, round2GrillScope, round2GrillOpening, failureLine, failingTest, lessonRanking, lessonRetirement } = measureCosts();
   assert.deepEqual(Object.keys(brief), ['approver', 'builder', 'design', 'grill', 'intake', 'reviewers', 'spec']);
   for (const [role, size] of Object.entries(brief)) if (role !== 'approver') assert.ok(size.bytes < brief.approver.bytes, `${role} reads as much as the approver`);
   assert.equal(round2Review.toldToRead, round2Review.round2Delta);
@@ -342,6 +342,7 @@ test('cost measures show what agents read today', () => {
   assert.deepEqual([failureLine.outputLines, failureLine.kept], [1000, true]);
   assert.deepEqual([failingTest.outputLines, failingTest.kept], [1000, true]);
   assert.deepEqual([lessonRanking.lessons, lessonRanking.cap, lessonRanking.kept], [15, 12, true], 'a lesson matching both surfaces survives the cut');
+  assert.deepEqual(lessonRetirement, { lessons: 15, archived: 11, inBrief: 0, restored: true }, 'T5 to T15 are archived, none reaches the next brief, and a sighting brings one back');
 });
 
 test('replay is skipped, not thrown, for a commit that does not exist', () => {

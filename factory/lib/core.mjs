@@ -31,7 +31,7 @@ export const DEFAULT_CONFIG = {
   grill: { fullReadAbove: 0.4 },
   // When a job comes back to the spec writer or the builder, NEXT: names the earlier run to continue (resumeDecision).
   resume: { enabled: true, maxIdleMinutes: 4, maxContextTokens: 120000 },
-  // The context pack spec-done writes for the spec check: its size cap in UTF-8 bytes; 0 turns it off.
+  // The context pack spec-done writes for the spec check, the builder, the reviewers and the approver: its size cap in UTF-8 bytes; 0 turns it off.
   contextPack: { maxBytes: 40000 },
   models: {
     intake: 'fable',
@@ -120,7 +120,7 @@ export const DEFAULT_CONFIG = {
       skills: { builder: ['prototype', 'research'] },
     },
   },
-  memory: { maxLessonsInBrief: 12, promoteAfter: 3, sampleCleanJobs: 0.1, retroBatch: 10 },
+  memory: { maxLessonsInBrief: 12, promoteAfter: 3, sampleCleanJobs: 0.1, retroBatch: 10, retireAfterJobs: 30 },
   // The ticket tracker is the human interface: a trusted person can answer a waiting job in a ticket comment.
   tracker: { commandPrefix: '/factory', trusted: ['OWNER', 'MEMBER', 'COLLABORATOR'] },
   approval: {
@@ -314,6 +314,8 @@ export const DEFAULT_CONFIG = {
       'frontPage',
       'frontPageGlobs',
       'frontPageFiles',
+      'isArchived',
+      'archiveLessons',
     ],
     // Steps of the job.mjs merge and gate flow (lesson L14). A spec naming one needs a "## I/O trace" step naming it.
     traceAnchors: [
@@ -3999,27 +4001,39 @@ function lessonText({ text, agents, types, surfaces }) {
   return clean;
 }
 
-/** Adds a lesson, or strengthens the existing one if this is the same lesson again. */
-export function addLesson(lessons, { text, agents = ['all'], types = [], surfaces = [], job }, now = new Date().toISOString()) {
+/**
+ * Adds a lesson, or strengthens the existing one if this is the same lesson again (markSeen, which brings an archived one
+ * back). A new lesson's seenAt is its createdAt. unarchived: whether the existing lesson read as archived (isArchived) before.
+ */
+export function addLesson(lessons, { text, agents = ['all'], types = [], surfaces = [], job }, now = new Date().toISOString(), cfg = DEFAULT_CONFIG) {
   const clean = lessonText({ text, agents, types, surfaces });
   const existing = lessons.find((l) => norm(l.text) === norm(clean));
-  if (existing) return { lessons: markSeen(lessons, existing.id, job, now).lessons, lesson: existing, duplicate: true };
+  if (existing) {
+    const sighted = markSeen(lessons, existing.id, job, now, cfg);
+    return { lessons: sighted.lessons, lesson: existing, duplicate: true, unarchived: sighted.unarchived };
+  }
   const id = `L${lessons.reduce((m, l) => Math.max(m, Number(String(l.id).slice(1)) || 0), 0) + 1}`;
-  const lesson = { id, text: clean, agents, types, surfaces, jobs: job ? [job] : [], seen: 1, createdAt: now, updatedAt: now };
-  return { lessons: [...lessons, lesson], lesson, duplicate: false };
+  const lesson = { id, text: clean, agents, types, surfaces, jobs: job ? [job] : [], seen: 1, createdAt: now, updatedAt: now, seenAt: now };
+  return { lessons: [...lessons, lesson], lesson, duplicate: false, unarchived: false };
 }
 
-/** The same mistake happened again even though this lesson existed. */
-export function markSeen(lessons, id, job, now = new Date().toISOString()) {
-  if (!lessons.some((l) => l.id === id)) throw new Error(`No lesson ${id}`);
-  return { lessons: lessons.map((l) => (l.id !== id ? l : { ...l, seen: l.seen + 1, jobs: job && !l.jobs.includes(job) ? [...l.jobs, job] : l.jobs, updatedAt: now })) };
+/**
+ * The same mistake happened again even though this lesson existed: seen + 1, the job added once, updatedAt and seenAt
+ * set to now, archivedAt removed. unarchived: whether isArchived read it as archived before.
+ */
+export function markSeen(lessons, id, job, now = new Date().toISOString(), cfg = DEFAULT_CONFIG) {
+  const old = lessons.find((l) => l.id === id);
+  if (!old) throw new Error(`No lesson ${id}`);
+  const sighted = ({ archivedAt, ...l }) => ({ ...l, seen: l.seen + 1, jobs: job && !l.jobs.includes(job) ? [...l.jobs, job] : l.jobs, updatedAt: now, seenAt: now });
+  return { lessons: lessons.map((l) => (l.id !== id ? l : sighted(l))), unarchived: isArchived(old, cfg) };
 }
 
 const LESSON_TAGS = ['agents', 'types', 'surfaces'];
 
 /**
  * Rewords or retags a lesson. Only `text`, `agents`, `types` and `surfaces` are read from `changes`; a missing key or
- * `undefined` keeps the old value. The seen count, jobs and place in the list never change, so an edit is not a sighting.
+ * `undefined` keeps the old value. The seen count, jobs, seenAt, archivedAt and place in the list never change, so an edit
+ * is not a sighting and does not unarchive.
  */
 export function editLesson(lessons, id, changes, now = new Date().toISOString()) {
   const old = lessons.find((l) => l.id === id);
@@ -4272,6 +4286,114 @@ export function waitingLessonsFor(job, lessons, cfg = DEFAULT_CONFIG) {
   return lessonsToPromote(lessons, cfg).filter((l) => appliesTo(l, facts));
 }
 
+// ------------------------------------------------ archive: a lesson no job sighted for a while leaves new briefs
+
+/** Counted jobs after which a lesson nobody sighted is archived: memory.retireAfterJobs when it is a whole number of 1 or more, else 30. */
+const retireAfter = (cfg) => {
+  try {
+    const n = isPlain(cfg) && isPlain(cfg.memory) ? cfg.memory.retireAfterJobs : undefined;
+    return Number.isSafeInteger(n) && n >= 1 ? n : 30;
+  } catch {
+    return 30;
+  }
+};
+
+/** isArchived's test with no try of its own, so a throwing read reaches the caller (archiveLessons archives nothing then). */
+const archivedMark = (lesson, cfg) => isPlain(lesson) && !Number.isNaN(timeOf(lesson.archivedAt)) && promotionOf(lesson, cfg) === null;
+
+/**
+ * Is this lesson archived? True only for a plain object whose `archivedAt` parses and that has no promotion: a lesson
+ * waiting for a check or whose check landed never reads as archived, so a stale marker on it is ignored. Never throws.
+ */
+export function isArchived(lesson, cfg = DEFAULT_CONFIG) {
+  try {
+    return archivedMark(lesson, cfg);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * When a lesson's clock started, in ms: the later of its last sighting (the first of seenAt, updatedAt, createdAt that
+ * parses; updatedAt is never earlier than the true last sighting, so it is a safe fallback for old lessons) and its
+ * hand restore (restoredAt). Null when neither parses. No try: a throwing read reaches archiveLessons.
+ */
+function clockStart(lesson) {
+  const sighting = ['seenAt', 'updatedAt', 'createdAt'].map((key) => timeOf(lesson[key])).find((t) => !Number.isNaN(t));
+  const times = [sighting, timeOf(lesson.restoredAt)].filter((t) => t !== undefined && !Number.isNaN(t));
+  return times.length ? Math.max(...times) : null;
+}
+
+/**
+ * The jobs that can have sighted a lesson, as `{ finish, facts }`: the first entry of each non-empty string id, finished
+ * (finishedAtOf), not waiting to be learned, and merged or learned. A rejected or split job nobody learned from could
+ * not have sighted a lesson. No try: a throwing read reaches archiveLessons.
+ */
+function countedJobs(jobs) {
+  const ids = new Set();
+  const counted = [];
+  for (const job of jobs) {
+    if (!isPlain(job) || typeof job.id !== 'string' || !job.id || ids.has(job.id)) continue;
+    ids.add(job.id);
+    const finished = finishedAtOf(job.history);
+    if (finished === null || job.learn === 'pending' || (job.stage !== 'merged' && job.learn !== 'done')) continue;
+    counted.push({ finish: timeOf(finished), facts: jobFacts(job) });
+  }
+  return counted;
+}
+
+/**
+ * The retire rule `learned` applies. A lesson is archived when it is the first entry of its id, not archived already,
+ * has no promotion (waiting or landed), has a clock start (clockStart), and at least memory.retireAfterJobs counted
+ * jobs (countedJobs) it applies to by type and surfaces finished strictly after that start. Returns `{ lessons,
+ * archived, after }`: a new list in the same order where each archived lesson is a copy with `archivedAt: now` and
+ * every other entry is the object given; `archived` is `{ id, unseenFor }` per archived lesson in memory order, with
+ * its whole count of counted jobs; `after` is the threshold used. It never unarchives: only a sighting or
+ * unarchiveLesson does, so two checkouts with different job folders never flip a lesson back and forth. A `now` that
+ * does not parse archives nothing. Never throws: input that is not a list, or any read that throws, archives nothing
+ * and returns the lessons given.
+ */
+export function archiveLessons(lessons, jobs, cfg = DEFAULT_CONFIG, now = new Date().toISOString()) {
+  const unchanged = () => ({ lessons, archived: [], after: retireAfter(cfg) });
+  try {
+    // Read first, outside any helper that catches, so a throwing cfg archives nothing.
+    if (isPlain(cfg)) void cfg.memory;
+    if (!Array.isArray(lessons) || !Array.isArray(jobs) || Number.isNaN(timeOf(now))) return unchanged();
+    const after = retireAfter(cfg);
+    const counted = countedJobs(jobs);
+    const judged = new Set();
+    const archived = [];
+    const next = lessons.map((lesson) => {
+      if (!isPlain(lesson) || typeof lesson.id !== 'string' || !lesson.id || judged.has(lesson.id)) return lesson;
+      judged.add(lesson.id);
+      if (archivedMark(lesson, cfg) || promotionOf(lesson, cfg) !== null) return lesson;
+      const start = clockStart(lesson);
+      if (start === null) return lesson;
+      const unseenFor = counted.filter((j) => j.finish > start && appliesTo(lesson, j.facts)).length;
+      if (unseenFor < after) return lesson;
+      archived.push({ id: lesson.id, unseenFor });
+      return { ...lesson, archivedAt: now };
+    });
+    return { lessons: next, archived, after };
+  } catch {
+    return unchanged();
+  }
+}
+
+/**
+ * Brings an archived lesson back by hand: a copy without `archivedAt` and with `restoredAt: now`, which restarts its
+ * clock without claiming a sighting (seen, jobs, updatedAt and seenAt are unchanged). Returns `{ lessons, lesson }`.
+ * Throws `No lesson <id>` for an unknown id and `Lesson <id> is not archived.` when isArchived reads it as not archived.
+ */
+export function unarchiveLesson(lessons, id, now = new Date().toISOString(), cfg = DEFAULT_CONFIG) {
+  const old = Array.isArray(lessons) ? lessons.find((l) => isPlain(l) && l.id === id) : undefined;
+  if (!old) throw new Error(`No lesson ${id}`);
+  if (!isArchived(old, cfg)) throw new Error(`Lesson ${id} is not archived.`);
+  const { archivedAt, ...rest } = old;
+  const lesson = { ...rest, restoredAt: now };
+  return { lessons: lessons.map((l) => (l === old ? lesson : l)), lesson };
+}
+
 // ------------------------------------------------ lesson sets: the lessons a job reads, fixed when it is planned
 
 /** Why readLessonSet refuses a set, by problem, in the order it checks them. */
@@ -4294,9 +4416,9 @@ function distinctRecords(list) {
   return kept;
 }
 
-/** A memory lesson as a set holds it: `jobs` dropped, `promotion` resolved by promotionOf and absent when that is null. */
+/** A memory lesson as a set holds it: jobs, seenAt, restoredAt and archivedAt dropped, promotion resolved by promotionOf and absent when that is null. */
 function setRecord(lesson, cfg) {
-  const { jobs, promotion, ...record } = lesson;
+  const { jobs, promotion, seenAt, restoredAt, archivedAt, ...record } = lesson;
   const p = promotionOf(lesson, cfg);
   return p ? { ...record, promotion: p } : record;
 }
@@ -4308,25 +4430,25 @@ function setFile(records) {
 }
 
 /**
- * The job's lesson set: every lesson in the memory that applies to the job's type and surfaces (`facts`), in memory
- * order, made into a record (setRecord). Returns `{ text, sha256, count }`: lessons.json's exact text and its digest.
+ * The job's lesson set: every lesson in the memory that applies to the job's type and surfaces (`facts`) and is not
+ * archived (isArchived), in memory order, made into a record (setRecord). Returns `{ text, sha256, count }`: lessons.json's exact text and its digest.
  * Never throws.
  */
 export function lessonSet(lessons, facts, cfg = DEFAULT_CONFIG) {
   const want = jobFacts(facts);
-  return setFile(distinctRecords(lessons).filter((l) => appliesTo(l, want)).map((l) => setRecord(l, cfg)));
+  return setFile(distinctRecords(lessons).filter((l) => appliesTo(l, want) && !isArchived(l, cfg)).map((l) => setRecord(l, cfg)));
 }
 
 /**
  * The set after the job's surfaces grew: each record readLessonSet returned, unchanged and in place, then each lesson in
- * the memory that applies to `facts` and is not in the set yet, made as lessonSet makes it, in memory order. `added` is
+ * the memory that applies to `facts`, is not archived and is not in the set yet, made as lessonSet makes it, in memory order. `added` is
  * their ids. Never throws.
  */
 export function extendLessonSet(records, lessons, facts, cfg = DEFAULT_CONFIG) {
   const kept = distinctRecords(records);
   const have = new Set(kept.map((r) => r.id));
   const want = jobFacts(facts);
-  const added = distinctRecords(lessons).filter((l) => !have.has(l.id) && appliesTo(l, want)).map((l) => setRecord(l, cfg));
+  const added = distinctRecords(lessons).filter((l) => !have.has(l.id) && appliesTo(l, want) && !isArchived(l, cfg)).map((l) => setRecord(l, cfg));
   return { ...setFile([...kept, ...added]), added: added.map((r) => r.id) };
 }
 
@@ -4545,6 +4667,7 @@ function scopeLines(scope) {
  * role: null for the full brief, or one of BRIEF_ROLES for a copy with only that stage's skills and the lessons for it and for everyone.
  * earlier: earlierGrillItems' result, listed in the full and grill briefs; null, or nothing listable, adds nothing.
  * scope: decideSpecScope's result, shown in the full and grill briefs; null adds nothing.
+ * lessons: the job's lesson set, or the live memory for a job planned before sets; a lesson isArchived reads as archived is left out.
  */
 export function renderBrief(job, lessons, cfg = DEFAULT_CONFIG, charter = [], role = null, earlier = null, scope = null) {
   if (role != null && !BRIEF_ROLES.includes(role)) throw new Error(`Unknown brief role ${JSON.stringify(role)}: expected one of ${BRIEF_ROLES.join(', ')}`);
@@ -4560,7 +4683,7 @@ export function renderBrief(job, lessons, cfg = DEFAULT_CONFIG, charter = [], ro
     if (skills.length) lines.push('## Skills that fit this job', '', 'Load the ones for your stage if your harness has them, in addition to the ones in your own instructions.', '', ...skills.map(([agent, list]) => `- **${agent}:** ${list.map((s) => `\`${s}\``).join(', ')}`), '');
   } else lines.push('This job has not been through intake yet.', '');
   lines.push(...charterLines(charter, cfg));
-  const readable = (role ? lessons.filter((l) => l.agents.includes(role) || l.agents.includes('all')) : lessons).filter((l) => !waiting.includes(l));
+  const readable = (role ? lessons.filter((l) => l.agents.includes(role) || l.agents.includes('all')) : lessons).filter((l) => !waiting.includes(l) && !isArchived(l, cfg));
   const picked = selectLessons(readable, { type: job.type, surfaces: job.surfaces }, cfg.memory.maxLessonsInBrief);
   lines.push('## Lessons from earlier jobs', '');
   if (!picked.length) lines.push(waiting.length ? 'None besides the ones waiting for a check below.' : 'None recorded yet that apply here.', '');
@@ -4578,7 +4701,15 @@ export function renderBriefs(job, lessons, cfg = DEFAULT_CONFIG, charter = [], e
   return files;
 }
 
-/** The human-readable view of the factory's memory. Generated; the source is lessons.json. */
+/** The day a lesson was archived, YYYY-MM-DD; only for a lesson isArchived reads as archived. */
+export const archivedDay = (lesson) => new Date(timeOf(lesson.archivedAt)).toISOString().slice(0, 10);
+
+const ARCHIVED_NOTE = 'These lessons are left out of the briefs of jobs planned from now on: no job sighted them in `memory.retireAfterJobs` counted jobs they apply to. A sighting or `node factory/bin/job.mjs lesson unarchive <id>` brings one back.';
+
+/**
+ * The human-readable view of the factory's memory: lessons waiting for a check, checks that landed, every lesson not
+ * archived, then the archived ones. Generated; the source is lessons.json.
+ */
 export function renderLessons(lessons, cfg = DEFAULT_CONFIG) {
   const lines = ['# Factory lessons', '', 'What this factory has learned from its own mistakes on this codebase. Generated from `factory/memory/lessons.json`; change it with `node factory/bin/job.mjs lesson`, not by hand.', ''];
   if (!lessons.length) lines.push('Nothing recorded yet.');
@@ -4591,7 +4722,14 @@ export function renderLessons(lessons, cfg = DEFAULT_CONFIG) {
   }
   const landed = lessons.map((l) => [l, promotionOf(l, cfg)]).filter(([, p]) => p?.state === 'landed');
   if (landed.length) lines.push('## Checks that landed', '', ...landed.map(([l, p]) => `- [${l.id}] ${p.check} (landed ${p.landedAt.slice(0, 10)})`), '');
-  if (lessons.length) lines.push('## All lessons', '', ...lessonLines([...lessons].sort((a, b) => b.seen - a.seen)));
+  const archived = lessons.filter((l) => isArchived(l, cfg));
+  const live = lessons.filter((l) => !archived.includes(l));
+  if (live.length) lines.push('## All lessons', '', ...lessonLines(live.sort((a, b) => b.seen - a.seen)));
+  if (archived.length) {
+    const newestFirst = archived.sort((a, b) => timeOf(b.archivedAt) - timeOf(a.archivedAt));
+    const line = (l) => `- [${l.id}] ${l.text} (archived ${archivedDay(l)}; seen ${l.seen} time${l.seen === 1 ? '' : 's'})`;
+    lines.push('## Archived', '', ARCHIVED_NOTE, '', ...newestFirst.map(line), '');
+  }
   return lines.join('\n').trimEnd() + '\n';
 }
 

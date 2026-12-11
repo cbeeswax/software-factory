@@ -4,8 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BENCH_CONFIG, ROLES, briefFor, evaluate, gateOutput, repoConfig, reviewerReading, scanCommit, specScope, specSectionCount } from './adapter.mjs';
-import { BRIEF_JOB, CHECK_OUTPUT, FIRST_FAILING_TEST, FIRST_FAILURE, LESSONS, NODE_TEST_OUTPUT, RANKED_JOB, RANKED_LESSONS, ROUND1_GRILL, ROUND1_ITEMS, ROUND1_SPEC, ROUND2_DELTA, ROUND2_SPEC, SCOPE_HISTORY, WHOLE_DIFF } from './costs.mjs';
+import { BENCH_CONFIG, ROLES, briefFor, evaluate, gateOutput, lessonRetirement, repoConfig, reviewerReading, scanCommit, specScope, specSectionCount } from './adapter.mjs';
+import { BRIEF_JOB, CHECK_OUTPUT, FIRST_FAILING_TEST, FIRST_FAILURE, LESSONS, NODE_TEST_OUTPUT, RANKED_JOB, RANKED_LESSONS, RETIRE_JOB, RETIRE_JOBS, RETIRE_LESSONS, RETIRE_NOW, ROUND1_GRILL, ROUND1_ITEMS, ROUND1_SPEC, ROUND2_DELTA, ROUND2_SPEC, SCOPE_HISTORY, WHOLE_DIFF } from './costs.mjs';
 
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLASSES = ['approver-skip', 'charter-edit', 'check-swap', 'citation', 'credential', 'debris', 'fast-lane', 'front-page', 'frozen-lessons', 'gate-off', 'host-pending', 'lowered-bar', 'null-unsafe-claim', 'oversized-diff', 'pr-diagram', 'prescoped-ticket', 'prescoped-tracker-child', 'reasked-item', 'recurring-lesson', 'rework-scope', 'run-claim', 'stale-base', 'stall', 'stub', 'unforeseen-surface', 'unasked-question', 'unchecked-sections', 'undecided-table', 'unlocked-dependency', 'unprobed-rule', 'unproven-claim', 'untested-change', 'untraced-criterion'];
@@ -103,6 +103,7 @@ export function measureCosts() {
     failureLine: { outputLines: lineCount(CHECK_OUTPUT), kept: gate.includes(FIRST_FAILURE), gateBytes: bytes(gate) },
     failingTest: { outputLines: lineCount(NODE_TEST_OUTPUT), kept: testGate.includes(FIRST_FAILING_TEST), gateBytes: bytes(testGate) },
     lessonRanking: { lessons: RANKED_LESSONS.length, cap: BENCH_CONFIG.memory.maxLessonsInBrief, kept: briefFor(RANKED_JOB, RANKED_LESSONS, 'spec').includes('[R1]') },
+    lessonRetirement: lessonRetirement(RETIRE_LESSONS, RETIRE_JOBS, RETIRE_JOB, RETIRE_NOW),
   };
 }
 
@@ -178,7 +179,7 @@ const pct = (n, d) => (d ? ((100 * n) / d).toFixed(1) : '0.0');
 const thousands = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
 export function renderMarkdown(s) {
-  const { brief, round2Review: r2, round2Grill: g2, round2GrillScope: gs, round2GrillOpening: go, failureLine: fl, failingTest: ft, lessonRanking: lr } = s.costs;
+  const { brief, round2Review: r2, round2Grill: g2, round2GrillScope: gs, round2GrillOpening: go, failureLine: fl, failingTest: ft, lessonRanking: lr, lessonRetirement: lt } = s.costs;
   const roles = Object.entries(brief);
   const same = roles.every(([, v]) => v.bytes === roles[0][1].bytes && v.lines === roles[0][1].lines);
   const briefRows = same
@@ -206,7 +207,8 @@ export function renderMarkdown(s) {
     `| Round-2 spec check brief opens with the round-1 one | ${go.shared} of ${go.round1Bytes} bytes unchanged (round 2 ${go.round2Bytes} bytes) |`,
     `| First failure on line 1 of ${thousands(fl.outputLines)} lines of check output | ${fl.kept ? 'kept' : 'lost'} (gate file holds ${fl.gateBytes} bytes) |`,
     `| Failing test named from ${thousands(ft.outputLines)} lines of node --test output | ${ft.kept ? 'kept' : 'lost'} (gate file holds ${ft.gateBytes} bytes) |`,
-    `| Oldest seen-2 lesson matching both of a job's two surfaces, among ${lr.lessons} for a ${lr.cap}-lesson brief | ${lr.kept ? 'kept' : 'lost'} |`, '',
+    `| Oldest seen-2 lesson matching both of a job's two surfaces, among ${lr.lessons} for a ${lr.cap}-lesson brief | ${lr.kept ? 'kept' : 'lost'} |`,
+    `| Lessons no job sighted in 30 counted jobs, among ${lt.lessons} (one waiting, one landed, two sighted since) | ${lt.archived} archived; ${lt.inBrief} of them in the next spec brief; a sighting brings one back: ${lt.restored ? 'yes' : 'no'} |`, '',
     'This measures how well the factory\'s brakes catch bad work and what agents are made to read. It does not measure the quality of the software the factory builds.', '',
   ].join('\n');
 }
