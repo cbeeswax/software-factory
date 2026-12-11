@@ -55,7 +55,8 @@
     "round2GrillOpening": { "shared": 2728, "round1Bytes": 2728, "round2Bytes": 4596 },
     "failureLine": { "outputLines": 1000, "kept": true, "gateBytes": 4132 },
     "failingTest": { "outputLines": 1000, "kept": true, "gateBytes": 3921 },
-    "lessonRanking": { "lessons": 15, "cap": 12, "kept": true }
+    "lessonRanking": { "lessons": 15, "cap": 12, "kept": true },
+    "lessonRetirement": { "lessons": 15, "archived": 11, "inBrief": 0, "restored": true }
   },
   "replay": { "through": "cc6580fe29cd301f541d474703213f0a3e4b9fdd", "commits": 8, "findings": 1, "byRule": { "diff-too-large": 1 }, "flags": 2, "flagsByRule": { "diff-too-large": 2 } },
   "results": {
