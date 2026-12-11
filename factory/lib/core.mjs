@@ -301,6 +301,7 @@ export const DEFAULT_CONFIG = {
       'sectionTable',
       'missingTestImpact',
       'missingNullSafety',
+      'missingDocImpact',
       'decideFastLane',
       'fastLane',
       'decideTrackerChildIntake',
@@ -349,6 +350,11 @@ export const DEFAULT_CONFIG = {
     // Off by default: null and [null] are JavaScript inputs, so a JavaScript or TypeScript project opts in by listing
     // phrases, as this repository's factory/factory.config.json does.
     throwClaims: [],
+    // Names whose behaviour the project's documentation describes line by line (lesson L51): a command file, or a
+    // function whose result a command refuses on or writes. A spec whose first ## Plan section names one needs a
+    // "## Docs that change" section. Off by default: the software factory lists its own in factory/factory.config.json.
+    // Hand-maintained: a name joins when a spec check finds a documentation line that a spec missed for it.
+    docAnchors: [],
   },
   collect: { label: 'factory:triage', autoQueue: false, maxPerRun: 5, sources: [] },
   skills: {
@@ -5969,6 +5975,7 @@ const stringList = (list) => (Array.isArray(list) ? list.filter((a) => typeof a 
 const anchorList = (cfg) => stringList(cfg?.probes?.anchors);
 const traceAnchorList = (cfg) => stringList(cfg?.probes?.traceAnchors);
 const testAnchorList = (cfg) => stringList(cfg?.probes?.testAnchors);
+const docAnchorList = (cfg) => stringList(cfg?.probes?.docAnchors);
 const isIdent = (c) => c !== undefined && /[A-Za-z0-9_$]/.test(c);
 
 /** `[position, anchor]` for each anchor `text` names as a whole name: no identifier character runs into it. */
@@ -6949,6 +6956,45 @@ export function missingNullSafety(spec, cfg = DEFAULT_CONFIG) {
     }
   }
   if (problems.length) problems[0] = { ...problems[0], message: `Lesson L78: the spec says each of ${anchors.join(', ')} never throws. ${problems[0].message}` };
+  return { anchors, problems };
+}
+
+// ---------------------------------------------------------------- Docs that change (lesson L51)
+
+const DOCS_FORMAT = 'See "Docs that change" in .claude/agents/factory-spec.md.';
+const DOCS_HEADER = '| Name | Where | New text |';
+// A Where cell that reads as the word search once compared (probeKey): **Search.**, `search`, s_e_a_r_c_h.
+const SEARCH_WHERE = new Set(['search', 'search.']);
+
+/** What a Docs that change row is: 'search', 'line', or null when it cannot be read. */
+function docsChangeRow(cells) {
+  if (cells.length !== 3 || !spanNamesSomething(cells[0])) return null;
+  const [, where, newText] = cells;
+  if (SEARCH_WHERE.has(probeKey(where))) return spanNamesSomething(newText) ? 'search' : null;
+  return spanNamesSomething(where) && namesSomething(newText) ? 'line' : null;
+}
+
+/** What stops this spec at spec-done for lesson L51: nothing when the first ## Plan section names no doc anchor (cfg.probes.docAnchors, empty by default). Pure; takes its arguments whole; safe for any spec and any cfg that JSON.parse can give. */
+export function missingDocImpact(spec, cfg = DEFAULT_CONFIG) {
+  const text = typeof spec === 'string' ? spec.replace(INVISIBLE, '') : '';
+  const anchors = planTestAnchors(text, docAnchorList(cfg));
+  if (!anchors.length) return { anchors, problems: [] };
+  const problems = [];
+  const { state, line, rows } = sectionTable(text, 'Docs that change', 'name|where|new text');
+  if (state === 'no-section') {
+    problems.push(probe('docs-change-missing', `Add a "## Docs that change" section: a table with the header ${DOCS_HEADER}, then |---|---|---|, one row with Where search and, in a code span in New text, the search you ran over the documentation for what the Plan changes, and one row per documentation line that changes (its file in a code span, then the line's new text). ${DOCS_FORMAT}`));
+  } else if (state !== 'ok') {
+    problems.push(probe('docs-change-table-unreadable', `The "## Docs that change" section needs a table with the header ${DOCS_HEADER}, then a three-cell separator such as |---|---|---|, but ${TABLE_REASONS[state](line)}. ${DOCS_FORMAT}`));
+  } else {
+    let searched = false;
+    for (const row of [...rows.values()].flat().sort((a, b) => a.at - b.at)) {
+      const kind = docsChangeRow(row.cells);
+      if (kind === 'search') searched = true;
+      else if (!kind) problems.push(probe('docs-change-row-unreadable', `The Docs that change row ${row.line} cannot be read: it needs exactly three cells, a Name cell with a code span naming the command, key or behaviour whose description changes, a Where cell holding the word search or a file in a code span, and a New text cell holding, on a search row, the search you ran in a code span, or else the line's new text or why it keeps its text. Escape a pipe inside a cell as \\|. ${DOCS_FORMAT}`));
+    }
+    if (!searched) problems.push(probe('docs-change-search-missing', `The "## Docs that change" table has no readable search row. Add one with Where search and, in a code span in New text, the search you ran over the documentation for what the Plan changes. ${DOCS_FORMAT}`));
+  }
+  if (problems.length) problems[0] = { ...problems[0], message: `Lesson L51: the Plan names ${anchors.join(', ')}, whose behaviour the documentation describes line by line. ${problems[0].message}` };
   return { anchors, problems };
 }
 
