@@ -1,4 +1,4 @@
-import { defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
+import { DECISION_TABLES, defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
 
 // Lesson L78: a function the spec says never throws (a phrase of probes.throwClaims on a line that names it in a code
 // span) is called with null and with [null] in the acceptance criteria, and no signature the spec writes for it
@@ -12,7 +12,7 @@ const PLAIN2 = '- [ ] AC2: Quotes fields that contain commas.';
 const PLAN = ['## Plan', '', '1. Add `toCsv(rows)` in `src/export.js`.', ''];
 const SELF_CHECK = ['## Self-check', '', '| Criterion | Traced through | Excludes |', '|---|---|---|',
   '| AC1 | `toCsv` in `src/export.js` | none |', '| AC2 | `quote` in `src/export.js` | fields without a comma |', ''];
-const spec = (ac1, ac2, rest) => ['# Spec: CSV export', '', '## Acceptance criteria', '', ac1, ac2, '', ...rest, ...SELF_CHECK].join(LF);
+const spec = (ac1, ac2, rest) => ['# Spec: CSV export', '', '## Acceptance criteria', '', ac1, ac2, '', ...rest, ...SELF_CHECK, ...DECISION_TABLES].join(LF);
 const build = ['# Build, round 1', '', '## Acceptance criteria', '- AC1: met. Proven by `test/export.test.js`.', '- AC2: met. Proven by `test/export.test.js`.', ''].join(LF);
 // The two diffs of unproven-claim.mjs: no scan rule, build-note check, run claim or citation fires on them.
 const code = d('src/export.js', { add: ["export const toCsv = (rows) => rows.map((r) => r.join(',')).join('\\n');"] });
