@@ -28,6 +28,26 @@ export const RANKED_LESSONS = Array.from({ length: 15 }, (_, i) => {
   };
 });
 
+// Lesson retirement (#237): 15 lessons for the spec writer that apply to every job, and 30 counted jobs that finished
+// on 2026-03-01 to 2026-03-30. T1 waits for a check (seen 3) and T2's check landed, so neither is archived; T3 was
+// sighted after every job; T4 on 2026-03-01T12:00, so only 29 jobs finished after it. T5 to T15 are archived.
+export const RETIRE_JOB = { title: 'Retired lessons job', type: 'feature', risk: 'medium', pain: 'high', surfaces: ['logic'] };
+const RETIRE_OLD = '2026-01-01T00:00:00.000Z';
+export const RETIRE_LESSONS = Array.from({ length: 15 }, (_, i) => {
+  const n = i + 1;
+  return {
+    id: `T${n}`, text: `Retired lesson ${n}: check the step the spec writer keeps getting wrong before handing over.`,
+    agents: ['spec'], types: [], surfaces: [], jobs: [], seen: n === 1 ? 3 : 1, createdAt: RETIRE_OLD, updatedAt: RETIRE_OLD,
+    ...(n === 2 ? { promotion: { state: 'landed', kind: 'spec-done', draft: null, issue: null, filedAt: null, check: 'a spec-done reader in factory/lib/core.mjs', landedAt: RETIRE_OLD, since: RETIRE_OLD } } : {}),
+    ...(n === 3 ? { seenAt: '2026-04-01T00:00:00.000Z' } : n === 4 ? { seenAt: '2026-03-01T12:00:00.000Z' } : {}),
+  };
+});
+export const RETIRE_JOBS = Array.from({ length: 30 }, (_, i) => ({
+  id: `r${i + 1}`, type: 'feature', surfaces: ['logic'], stage: 'merged', learn: 'none',
+  history: [{ stage: 'merged', at: `2026-03-${String(i + 1).padStart(2, '0')}T00:00:00.000Z` }],
+}));
+export const RETIRE_NOW = '2026-04-02T00:00:00.000Z';
+
 const source = (name) => Array.from({ length: 20 }, (_, i) => `export const ${name}${i} = ${i};`);
 export const WHOLE_DIFF = ['alpha', 'beta', 'gamma', 'delta'].map((name) => fileDiff(`src/${name}.js`, { status: 'A', add: source(name) }).diff).join('');
 export const ROUND2_DELTA = fileDiff('src/gamma.js', { remove: ['export const gamma3 = 3;'], add: ['export const gamma3 = 33;'] }).diff;
