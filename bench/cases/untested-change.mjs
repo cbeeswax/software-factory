@@ -1,4 +1,4 @@
-import { defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
+import { DECISION_TABLES, defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
 
 // Lesson L91: a spec whose Plan changes a name tests pin whole (probes.testAnchors) lists, under "## Tests that change",
 // each test or bench line that asserts on it with its new value, or none and the search it ran. Code checks the shape
@@ -12,7 +12,7 @@ const FILE_ROW = '| `probes.anchors` | `test/core.test.mjs` | READERS ends with 
 const NONE_ROW = '| `probes.anchors` | none | `grep -rn "probes.anchors" test bench/cases` |';
 const SELF_CHECK = ['## Self-check', '', '| Criterion | Traced through | Excludes |', '|---|---|---|',
   '| AC1 | `toCsv` in `src/export.js` | none |', '| AC2 | `quote` in `src/export.js` | fields without a comma |', ''];
-const spec = (plan, tests) => [...HEAD, ...plan, ...(tests ? [...tests, ''] : []), ...SELF_CHECK].join(LF);
+const spec = (plan, tests) => [...HEAD, ...plan, ...(tests ? [...tests, ''] : []), ...SELF_CHECK, ...DECISION_TABLES].join(LF);
 const build = ['# Build, round 1', '', '## Acceptance criteria', '- AC1: met. Proven by `test/export.test.js`.', '- AC2: met. Proven by `test/export.test.js`.', ''].join(LF);
 // The two diffs of unproven-claim.mjs: no scan rule, build-note check, run claim or citation fires on them.
 const code = d('src/export.js', { add: ["export const toCsv = (rows) => rows.map((r) => r.join(',')).join('\\n');"] });
@@ -32,5 +32,5 @@ export default [
   c('untested-change/clean-file-row', 'clean', 'One readable row gives the pinned test line its new value', changed(PLAN, [...TESTS, FILE_ROW])),
   c('untested-change/clean-none-row', 'clean', 'One readable none row names the search that found no assertion', changed(PLAN, [...TESTS, NONE_ROW])),
   c('untested-change/clean-outside-plan', 'clean', 'probes.anchors is named only in a criterion and Out of scope, so no section is owed',
-    f(code, test, { spec: [...HEAD.slice(0, 5), '- [ ] AC2: Quotes fields that contain commas, as `probes.anchors` is left alone.', '', '## Plan', '', '1. Add `quote` in `src/export.js`.', '', '## Out of scope', '', '- `probes.anchors`', '', ...SELF_CHECK].join(LF), build, files })),
+    f(code, test, { spec: [...HEAD.slice(0, 5), '- [ ] AC2: Quotes fields that contain commas, as `probes.anchors` is left alone.', '', '## Plan', '', '1. Add `quote` in `src/export.js`.', '', '## Out of scope', '', '- `probes.anchors`', '', ...SELF_CHECK, ...DECISION_TABLES].join(LF), build, files })),
 ];

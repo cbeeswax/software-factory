@@ -1,4 +1,4 @@
-import { defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
+import { DECISION_TABLES, defineCase as c, fileDiff as d, fixture as f } from '../fixture.mjs';
 
 // Lesson L51: a spec whose Plan names something whose behaviour the documentation describes line by line
 // (probes.docAnchors) records, under "## Docs that change", the search it ran over the documentation and each line
@@ -12,7 +12,7 @@ const SEARCH_ROW = '| `export` | search | `grep -rn "export" README.md docs` |';
 const LINE_ROW = '| `export` | `README.md` | the command list gains `export`, which writes CSV |';
 const SELF_CHECK = ['## Self-check', '', '| Criterion | Traced through | Excludes |', '|---|---|---|',
   '| AC1 | `toCsv` in `src/export.js` | none |', '| AC2 | `quote` in `src/export.js` | fields without a comma |', ''];
-const spec = (plan, docs) => [...HEAD, ...plan, ...(docs ? [...docs, ''] : []), ...SELF_CHECK].join(LF);
+const spec = (plan, docs) => [...HEAD, ...plan, ...(docs ? [...docs, ''] : []), ...SELF_CHECK, ...DECISION_TABLES].join(LF);
 const build = ['# Build, round 1', '', '## Acceptance criteria', '- AC1: met. Proven by `test/export.test.js`.', '- AC2: met. Proven by `test/export.test.js`.', ''].join(LF);
 // The two diffs of unproven-claim.mjs: no scan rule, build-note check, run claim or citation fires on them.
 const code = d('src/export.js', { add: ["export const toCsv = (rows) => rows.map((r) => r.join(',')).join('\\n');"] });
@@ -31,5 +31,5 @@ export default [
   c('undocumented-change/clean-search-row', 'clean', 'One readable search row that found no line to change', changed(PLAN, [...DOCS, SEARCH_ROW])),
   c('undocumented-change/clean-search-and-line', 'clean', 'A search row and the line it found, with its new text', changed(PLAN, [...DOCS, SEARCH_ROW, LINE_ROW])),
   c('undocumented-change/clean-outside-plan', 'clean', 'job.mjs is named only in the Goal and a criterion, so no section is owed',
-    f(code, test, { spec: ['# Spec: CSV export', '', '## Goal', '', 'Run `node factory/bin/job.mjs spec-done` as before.', '', ...HEAD.slice(2, 5), '- [ ] AC2: Quotes fields that contain commas; `job.mjs` is left alone.', '', '## Plan', '', '1. Add `quote` in `src/export.js`.', '', ...SELF_CHECK].join(LF), build, files })),
+    f(code, test, { spec: ['# Spec: CSV export', '', '## Goal', '', 'Run `node factory/bin/job.mjs spec-done` as before.', '', ...HEAD.slice(2, 5), '- [ ] AC2: Quotes fields that contain commas; `job.mjs` is left alone.', '', '## Plan', '', '1. Add `quote` in `src/export.js`.', '', ...SELF_CHECK, ...DECISION_TABLES].join(LF), build, files })),
 ];

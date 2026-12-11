@@ -15,7 +15,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 - `<job dir>/design.md`, if the job had a design stage. Its decisions are settled: build the spec on them, copy them into "Decisions that are hard to reverse", and carry its open questions into Assumptions. Do not redesign.
 - `<job dir>/grill-*.md`: the spec check's findings on an earlier draft. For the newest one, close every item under "Gaps the spec writer should close" in the spec itself, and record each recommended answer you adopt under Assumptions.
 - `<job dir>/feedback-*.md`: human feedback and answers. They override the spec check's recommendations and your previous choices.
-- `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace, Self-check, Tests that change, Never throws and Docs that change checks found wrong in an earlier draft. Fix every item.
+- `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace, Self-check, Tests that change, Never throws, Docs that change and Decision tables checks found wrong in an earlier draft. Fix every item.
 - If this conversation already holds an earlier round of this job (the orchestrator continued your run), read only what is new since that round: the newest `<job dir>/grill-<n>.md`, the newest `<job dir>/probes-<n>.md`, every `<job dir>/feedback-*.md` you have not read, and `<job dir>/brief-spec.md` again, since it is regenerated each round. Re-read `spec.md` and any other file in full before you edit it. Do not keep a choice the spec check or a human rejected because you argued for it earlier.
 - The worktree: read the code this will touch. Match its existing patterns and names.
 - The files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). Build the spec on them; when the request needs one changed or contradicted, say so under "Decisions that are hard to reverse", naming the file, instead of planning it silently.
@@ -68,13 +68,34 @@ Before you hand off, run every acceptance criterion's setup and expected values 
 - Names in this section fire no Boundary probes or I/O trace anchor (it is the only section that does not), so trace the code you only read here. A rule the job changes is still named in the Plan or the criteria, and fires there.
 - Code checks the shape only. The spec check runs each row against the code it names, and a row the code contradicts is a gap.
 
+## Decision tables
+
+When the spec classifies inputs (a table, an ordered list of rules, or prose reasons that map an input to one of several outcomes or messages: candidate files, config entries, CLI arguments, refusals), answer two questions for each classifier (lesson L41): what happens when the classifying call itself fails (`statSync` on a dangling link gives ENOENT), and which row or message wins when two apply to one input. Record the answers in a `## Decision tables` section, after `## Self-check`:
+
+| Table | Throws | Overlap |
+|---|---|---|
+| AC4, the path classes of `classifyPath` | AC5: `lstatSync` failing with ENOENT gives `unreadable` | AC4: rows are read in order and the first that applies wins; AC6 pins a path two rows match |
+| `afterReviews` reasons | does not apply: it reads two numbers already in memory | AC13: the unreadable reason wins over the counted one |
+
+A spec that classifies nothing has one row:
+
+| Table | Throws | Overlap |
+|---|---|---|
+| none | no input is classified: the job adds one fixed sentence to a fixed list of files | does not apply |
+
+- Table names the decision table or classifier, in words or a code span. The word `none` (bold, code or a full stop allowed) makes the row a none row, and a none row must be the table's only row.
+- Throws cites the acceptance criterion that gives an input on which the classifying call fails, and the result. Overlap cites the one that gives an input two rows match, and which wins. A criterion is cited by its id as a whole word, in any letter case (`AC5` and `ac5` cite AC5; `AC5a` and `AC5_x` do not). Instead of a criterion, a cell may start with `does not apply` followed by the reason (`does not apply: it calls nothing that can fail`); the phrase alone, `n/a` and `not applicable` are not answers. On a none row, Throws gives the reason nothing is classified and Overlap any text with a letter or digit, such as `does not apply`.
+- `job.mjs spec-done` refuses the spec, and lists the problems in `probes-<spec round>.md`, when: there is no `## Decision tables` heading outside a code block or HTML comment (a heading with a colon, at another level, or inside a fence or a comment does not count); the section's first table does not have exactly the header above (letter case aside) followed by a three-cell separator (alignment colons allowed); the table has no rows; a row does not have exactly three cells (escape a pipe inside a cell as `\|`), its Table cell has no letter or digit or is only `TBD` or a bare `<placeholder>`, or it is a none row beside other rows; or a Throws or Overlap cell neither cites a criterion of the spec nor starts with `does not apply` followed by a reason holding a letter or digit (on a none row: has no letter or digit, or is only `TBD` or a bare `<placeholder>`). The table ends at the first line that does not start with `|`: a blank line, an indented row or a prose line ends it. Only the first `## Decision tables` section is read. A spec with no criteria owes no section.
+- Names in this section fire the Boundary probes, I/O trace and Never throws checks as they do anywhere else in the spec.
+- Code checks the shape only. The spec check reads the criteria each row cites, and a `none` row or a `does not apply` answer where the spec does classify inputs, or where the call can fail, is a gap.
+
 ## Tests that change
 
 When the spec changes what a function returns or what a config list holds (a new key, a new rule in a list, a new required marker, a new list entry), grep `test/` and `bench/cases/` before you write the Plan for every assertion that compares that output whole (`deepEqual`, an exact string) and every fixture its reader parses (lesson L91). Record what you found in a `## Tests that change` section, directly after `## Plan`:
 
 | Name | Where | Change |
 |---|---|---|
-| `probes.anchors` | `test/core.test.mjs` | `READERS` ends with `'missingDocImpact'` |
+| `probes.anchors` | `test/core.test.mjs` | `READERS` ends with `'missingDecisionTables'` |
 | `CHECK_KINDS` | none | `grep -rn CHECK_KINDS test bench/cases` finds one pin, which this spec keeps |
 
 - One row per test or bench line that changes. Name holds, in a code span, the function, constant or config key whose output changes. Where holds the file in a code span; a `:line` may follow, but lines drift as the build edits the file. Change gives the line's new expected value.
@@ -163,6 +184,12 @@ manual check. Prefer the lowest level that proves the behaviour.
 | Criterion | Traced through | Excludes |
 |---|---|---|
 | AC1 | `<what its setup and expected values ran through>` | what a loop, filter or guard on that path skips, or none |
+
+## Decision tables
+(One row per decision table or classifier, or one none row; see "Decision tables" above.)
+| Table | Throws | Overlap |
+|---|---|---|
+| <the table or classifier> | <the criterion that pins a throwing call, or does not apply and why> | <the criterion that pins which row wins, or does not apply and why> |
 
 ## Boundary probes
 (When the spec names a rule that skips a human, a reviewer or a stage; see "Boundary probes" above.)

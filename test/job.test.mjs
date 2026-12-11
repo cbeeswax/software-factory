@@ -41,10 +41,15 @@ const JOB = resolve(dirname(fileURLToPath(import.meta.url)), '../factory/bin/job
 
 const PR_DESCRIPTION = "## Summary\n\n### What\nPeople can now switch the app to a dark colour scheme from the settings page.\n\n### Why\nSeveral users asked for it because the bright screen is tiring to read at night.\n\n### How\nThe settings page saves the choice through a new preferences service, and the page reads it on load.\n\n## Component diagram\n\n```mermaid\nflowchart LR\n  ui[Settings page]:::changed --> api[Preferences service]:::added\n  api --> store[(User store)]:::unchanged\n```\n\n## Sequence diagram\n\n```mermaid\nsequenceDiagram\n  actor User\n  User->>Settings page: turns on dark mode\n  Settings page-->>User: page switches to dark\n```\n\n## Tests\n- Saving and reading the preference: automated tests.\n- Switching themes in the browser: checked by hand.\n";
 
-// The one criterion every test spec has, and a build note that proves it. CRITERIA carries the Self-check row
-// spec-done asks for (lesson L39); BARE_CRITERIA is the criterion alone.
+// The one criterion every test spec has, and a build note that proves it. CRITERIA carries the Self-check row and
+// the none-row Decision tables section spec-done asks for (lessons L39 and L41); BARE_CRITERIA is the criterion
+// alone, and UNTRACED_CRITERIA and UNDECIDED_CRITERIA each leave out one of the two.
 const BARE_CRITERIA = '\n## Acceptance criteria\n- [ ] AC1: the file exists.\n';
-const CRITERIA = `${BARE_CRITERIA}\n## Self-check\n\n| Criterion | Traced through | Excludes |\n|---|---|---|\n| AC1 | \`a.txt\` | none |\n`;
+const SELF_CHECK = '\n## Self-check\n\n| Criterion | Traced through | Excludes |\n|---|---|---|\n| AC1 | `a.txt` | none |\n';
+const DECISION_TABLES = '\n## Decision tables\n\n| Table | Throws | Overlap |\n|---|---|---|\n| none | the tests classify nothing | does not apply |\n';
+const CRITERIA = `${BARE_CRITERIA}${SELF_CHECK}${DECISION_TABLES}`;
+const UNTRACED_CRITERIA = `${BARE_CRITERIA}${DECISION_TABLES}`;
+const UNDECIDED_CRITERIA = `${BARE_CRITERIA}${SELF_CHECK}`;
 const BUILD_NOTE = '# Build, round 1\n\n## Acceptance criteria\n- AC1: met. Verified by hand: the test reads the committed file back.\n';
 const review = (verdict, detail) => `# Review, round 1: ${verdict.toUpperCase()}\n\n${detail}\n\n${verdict === 'fail' ? `## Findings\n### [major] ${detail}\n- **Repeats:** no\n` : ''}## What I checked\nThe diff.\n`;
 
@@ -2697,7 +2702,7 @@ test('Self-check: spec-done refuses a spec without the section, writes probes-1.
     const id = toBuild(r, 'Untraced spec', undefined, 'feature');
     const dir = join(r.root, 'factory', 'jobs', id);
     const before = readFileSync(join(dir, 'job.json'), 'utf8');
-    r.jobFile(id, 'spec.md', `# Spec\n${BARE_CRITERIA}`);
+    r.jobFile(id, 'spec.md', `# Spec\n${UNTRACED_CRITERIA}`);
     const refused = r.job('spec-done', id);
     assert.deepEqual([refused.code, unrecorded(dir)], [1, unrecorded(before)], 'refused, no state change but the record');
     assert.equal(r.state(id).stage, 'spec');
@@ -2827,7 +2832,7 @@ test('Self-check: spec-done names two or three failed checks in one sentence and
   try {
     const id = toBuild(r, 'Three failed checks', undefined, 'feature');
     const dir = join(r.root, 'factory', 'jobs', id);
-    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`tryMerge\` and \`afterGrill\`.\n${BARE_CRITERIA}`);
+    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`tryMerge\` and \`afterGrill\`.\n${UNTRACED_CRITERIA}`);
     const three = r.job('spec-done', id);
     assert.equal(three.code, 1);
     assert.ok(three.out.includes('spec.md does not pass the Boundary probes check (lesson L10), the I/O trace check (lesson L14) and the Self-check check (lesson L39). Fix these, listed in probes-1.md:'), three.out);
@@ -2837,7 +2842,7 @@ test('Self-check: spec-done names two or three failed checks in one sentence and
     assert.ok(blocks[2].startsWith('# Self-check, spec round 1: FAIL\n\nApplies to: every spec with acceptance criteria.\n'), blocks[2]);
     assert.ok(blocks[1].endsWith('`.claude/agents/factory-spec.md`.\n'), 'blocks are joined by a blank line');
 
-    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nChange \`afterGrill\`.\n${BARE_CRITERIA}`);
+    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nChange \`afterGrill\`.\n${UNTRACED_CRITERIA}`);
     const two = r.job('spec-done', id);
     assert.ok(two.out.includes('spec.md does not pass the Boundary probes check (lesson L10) and the Self-check check (lesson L39). Fix these, listed in probes-1.md:'), two.out);
     assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L10, L14, L39'], ['spec-checks-refused', 'L10, L39']]);
@@ -2879,7 +2884,7 @@ test('Tests that change: spec-done names all four failed checks in one sentence 
     const id = toBuild(r, 'Four failed checks', undefined, 'feature');
     const dir = join(r.root, 'factory', 'jobs', id);
     const trace = DEFAULT_CONFIG.probes.traceAnchors[0];
-    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`${trace}\` and \`afterGrill\`, and list it in \`probes.anchors\`.\n${BARE_CRITERIA}`);
+    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`${trace}\` and \`afterGrill\`, and list it in \`probes.anchors\`.\n${UNTRACED_CRITERIA}`);
     const four = r.job('spec-done', id);
     assert.equal(four.code, 1);
     assert.ok(four.out.includes('spec.md does not pass the Boundary probes check (lesson L10), the I/O trace check (lesson L14), the Self-check check (lesson L39) and the Tests that change check (lesson L91). Fix these, listed in probes-1.md:'), four.out);
@@ -2915,7 +2920,8 @@ test('Never throws: spec-done refuses a claim with no null and [null] calls, wri
       `- ${NULL_CALL_MISSING}`, `- ${NULL_ARRAY_CALL_MISSING}`, '', 'The format is under "Never throws" in `.claude/agents/factory-spec.md`.', '',
     ].join('\n'));
     const fixed = [...NEVER_THROWS_PLAN, '', '## Acceptance criteria', '- [ ] AC1: `parseRow(null)` and `parseRow([null])` give [].', '',
-      '## Self-check', '', '| Criterion | Traced through | Excludes |', '|---|---|---|', '| AC1 | `a.txt` | none |'];
+      '## Self-check', '', '| Criterion | Traced through | Excludes |', '|---|---|---|', '| AC1 | `a.txt` | none |',
+      '', '## Decision tables', '', '| Table | Throws | Overlap |', '|---|---|---|', '| none | the tests classify nothing | does not apply |'];
     r.jobFile(id, 'spec.md', fixed.join('\n'));
     assert.equal(r.job('spec-done', id).code, 0);
     assert.equal(r.state(id).stage, 'grill', 'moves on as today');
@@ -2928,7 +2934,7 @@ test('Never throws: spec-done names the Self-check and Never throws checks in on
   try {
     const id = toBuild(r, 'Two failed checks', undefined, 'feature');
     const dir = join(r.root, 'factory', 'jobs', id);
-    r.jobFile(id, 'spec.md', `${NEVER_THROWS_PLAN.join('\n')}${BARE_CRITERIA}`);
+    r.jobFile(id, 'spec.md', `${NEVER_THROWS_PLAN.join('\n')}${UNTRACED_CRITERIA}`);
     const two = r.job('spec-done', id);
     assert.equal(two.code, 1);
     assert.ok(two.out.includes('spec.md does not pass the Self-check check (lesson L39) and the Never throws check (lesson L78). Fix these, listed in probes-1.md:'), two.out);
@@ -2987,7 +2993,7 @@ test('Docs that change: spec-done names all five failed checks in one sentence a
     const id = toBuild(r, 'Five failed checks', undefined, 'feature');
     const dir = join(r.root, 'factory', 'jobs', id);
     const trace = DEFAULT_CONFIG.probes.traceAnchors[0];
-    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`${trace}\` and \`afterGrill\` in \`job.mjs\`, and list it in \`probes.anchors\`.\n${BARE_CRITERIA}`);
+    r.jobFile(id, 'spec.md', `# Spec\n\n## Plan\nAdd a check to \`${trace}\` and \`afterGrill\` in \`job.mjs\`, and list it in \`probes.anchors\`.\n${UNTRACED_CRITERIA}`);
     const five = r.job('spec-done', id);
     assert.equal(five.code, 1);
     assert.ok(five.out.includes('spec.md does not pass the Boundary probes check (lesson L10), the I/O trace check (lesson L14), the Self-check check (lesson L39), the Tests that change check (lesson L91) and the Docs that change check (lesson L51). Fix these, listed in probes-1.md:'), five.out);
@@ -3007,6 +3013,50 @@ test('Docs that change: a project that does not opt in moves on with the same Pl
     assert.equal(r.job('spec-done', id).code, 0);
     assert.equal(r.state(id).stage, 'grill');
     assert.deepEqual(refusals(dir), []);
+  } finally { r.cleanup(); }
+});
+
+// The message missingDecisionTables gives a spec with criteria and no Decision tables section.
+const DECISION_TABLES_MISSING = 'Lesson L41: a spec that classifies inputs says what happens when the classifying call throws and which row wins when two apply. Add a "## Decision tables" section: a table with the header | Table | Throws | Overlap |, then |---|---|---|, and one row per decision table or classifier in the spec, citing in Throws the acceptance criterion that pins what happens when the classifying call throws and in Overlap the one that pins which row wins when two apply, or writing does not apply and the reason. A spec that classifies nothing has the one row | none | <why nothing is classified> | does not apply |. See "Decision tables" in .claude/agents/factory-spec.md.';
+
+test('Decision tables: spec-done refuses a spec without the section, writes probes-1.md, and a spec with it moves on (#216 AC10)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Undecided spec', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const before = readFileSync(join(dir, 'job.json'), 'utf8');
+    r.jobFile(id, 'spec.md', `# Spec\n${UNDECIDED_CRITERIA}`);
+    const refused = r.job('spec-done', id);
+    assert.deepEqual([refused.code, unrecorded(dir)], [1, unrecorded(before)], 'refused, no state change but the record');
+    assert.equal(r.state(id).stage, 'spec');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L41']]);
+    assert.ok(refused.out.includes(`spec.md does not pass the Decision tables check (lesson L41). Fix these, listed in probes-1.md:\n- ${DECISION_TABLES_MISSING}`), refused.out);
+    assert.equal(readFileSync(join(dir, 'probes-1.md'), 'utf8'), [
+      '# Decision tables, spec round 1: FAIL', '', 'Applies to: every spec with acceptance criteria.', '', '## Problems', '',
+      `- ${DECISION_TABLES_MISSING}`, '', 'The format is under "Decision tables" in `.claude/agents/factory-spec.md`.', '',
+    ].join('\n'));
+    r.jobFile(id, 'spec.md', `# Spec\n${CRITERIA}`);
+    assert.equal(r.job('spec-done', id).code, 0);
+    assert.equal(r.state(id).stage, 'grill', 'moves on as today');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L41']], 'a passing spec-done records nothing');
+  } finally { r.cleanup(); }
+});
+
+test('Decision tables: spec-done names all six failed checks in one sentence and one probes file, Decision tables last (#216 AC11)', () => {
+  const r = makeRepo(NEVER_THROWS_ON);
+  try {
+    const id = toBuild(r, 'Six failed checks', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const trace = DEFAULT_CONFIG.probes.traceAnchors[0];
+    const plan = [...NEVER_THROWS_PLAN.slice(0, 3), `1. Add \`parseRow(line)\`; it never throws. Call it from \`${trace}\` and \`afterGrill\`, and list it in \`probes.anchors\`.`];
+    r.jobFile(id, 'spec.md', `${plan.join('\n')}${BARE_CRITERIA}`);
+    const six = r.job('spec-done', id);
+    assert.equal(six.code, 1);
+    assert.ok(six.out.includes('spec.md does not pass the Boundary probes check (lesson L10), the I/O trace check (lesson L14), the Self-check check (lesson L39), the Tests that change check (lesson L91), the Never throws check (lesson L78) and the Decision tables check (lesson L41). Fix these, listed in probes-1.md:'), six.out);
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L10, L14, L39, L91, L78, L41']]);
+    const blocks = readFileSync(join(dir, 'probes-1.md'), 'utf8').split(/\n(?=# )/);
+    assert.deepEqual(blocks.map((b) => b.split('\n')[0]), ['Boundary probes', 'I/O trace', 'Self-check', 'Tests that change', 'Never throws', 'Decision tables'].map((t) => `# ${t}, spec round 1: FAIL`));
+    assert.equal(blocks[5].split('\n').filter(Boolean)[1], 'Applies to: every spec with acceptance criteria.');
   } finally { r.cleanup(); }
 });
 
@@ -5142,7 +5192,7 @@ const SCOPED = [
   '## Spec changes since round 1', '',
   "`spec-1.md` holds the spec as round 1's spec check read it. Raise new questions for a human, and new gaps you find by reading the spec, only in the sections listed here as changed or touched, and read the rest of the spec only to check them. The rest of the grill file is not limited by section: each item listed under \"## Earlier spec check items\" still needs its row in \"## Earlier gaps\", each row of \"## Lessons waiting for a check\" judges the whole spec and a gap it finds is raised wherever it sits, and \"## Probes beyond the spec\" and \"## Claims checked\" may cover any section.", '',
   'Changed sections:', '', '- `(before the first heading)`: changed, 1 line added, 0 removed', '', 'Touched sections: none.', '',
-  '1 of 8 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).',
+  '1 of 12 lines changed. The whole spec is read when more than 0.4 of them change (`grill.fullReadAbove`).',
 ].join('\n');
 // brief-grill.md's "## Read the whole spec" section, to the end of the brief.
 const wholeSpecSection = (r, id) => {
@@ -5216,8 +5266,8 @@ test('spec scope: a design.md that is a directory is named as unreadable and spe
 test('spec scope: a large rewrite, a design change or human feedback reads the whole spec (#254 AC15 a-d)', () => {
   const r = makeRepo();
   try {
-    const rewritten = toRound2Check(r, 'Large rewrite', (dir) => writeFileSync(join(dir, 'spec.md'), `# Spec\nA.\nB.\nC.\nD.\nE.\nF.\n${CRITERIA}`));
-    assert.equal(wholeSpecSection(r, rewritten), wholeSpecBecause('7 of 14 lines changed, more than `grill.fullReadAbove` (0.4) of the spec.'));
+    const rewritten = toRound2Check(r, 'Large rewrite', (dir) => writeFileSync(join(dir, 'spec.md'), `# Spec\nA.\nB.\nC.\nD.\nE.\nF.\nG.\nH.\n${CRITERIA}`));
+    assert.equal(wholeSpecSection(r, rewritten), wholeSpecBecause('9 of 20 lines changed, more than `grill.fullReadAbove` (0.4) of the spec.'));
 
     const uncopied = toRound2Check(r, 'Design without a copy', (dir) => writeFileSync(join(dir, 'design.md'), '# Design\n'));
     assert.equal(wholeSpecSection(r, uncopied), wholeSpecBecause(NO_DESIGN_COPY));
@@ -5262,7 +5312,7 @@ test('spec scope: a human accepting the answers still narrows the next round (#2
     reviseSpec(r, id);
     assert.equal(r.job('spec-done', id).code, 0);
     const brief = jobText(r, id, 'brief-grill.md');
-    assert.ok(brief.includes('## Spec changes since round 2\n') && brief.includes('\n1 of 9 lines changed.'), brief);
+    assert.ok(brief.includes('## Spec changes since round 2\n') && brief.includes('\n1 of 13 lines changed.'), brief);
   } finally { r.cleanup(); }
 });
 
@@ -5306,7 +5356,8 @@ test('loop brake: a spec that is only reworded after a failed spec check goes to
   try {
     const id = toBuild(r, 'Reworded spec', undefined, 'feature');
     specRound1(r, id);
-    r.jobFile(id, 'spec.md', ['# SPEC', '', '## Acceptance Criteria', '- [x] AC1: The file exists!', '', '## SELF-CHECK', '', '| Criterion | Traced through | Excludes |', '|---|---|---|', '| AC1 | `a.txt` | none |', ''].join(String.fromCharCode(10)));
+    r.jobFile(id, 'spec.md', ['# SPEC', '', '## Acceptance Criteria', '- [x] AC1: The file exists!', '', '## SELF-CHECK', '', '| Criterion | Traced through | Excludes |', '|---|---|---|', '| AC1 | `a.txt` | none |',
+      '', '## Decision tables', '', '| Table | Throws | Overlap |', '|---|---|---|', '| none | the tests classify nothing | does not apply |', ''].join(String.fromCharCode(10)));
     const out = specRound2(r, id, markedGrill(), 'revise', false);
     assert.equal(out.code, 0, out.out);
     assert.ok(out.out.includes('Spec check found the same problems again: not converging. See grill-2.md.'), out.out);
