@@ -13077,7 +13077,7 @@ test('brief order: waiting lessons alone say they are below, and close the brief
 test('renderBrief and renderBriefs document the scope (#254 AC11)', () => {
   const source = readFileSync(new URL('../factory/lib/core.mjs', import.meta.url), 'utf8');
   assert.ok(source.includes(" * scope: decideSpecScope's result, shown in the full and grill briefs; null adds nothing."));
-  assert.match(source, /\/\*\* Every brief file a job folder holds[^\n]* scope as renderBrief\. \*\/\r?\nexport function renderBriefs/);
+  assert.match(source, /\/\*\* Every brief file a job folder holds[^\n]* scope and atlas as renderBrief\. \*\/\r?\nexport function renderBriefs/);
 });
 
 test('decideSpecScope: Boundary probes (#254)', () => {
