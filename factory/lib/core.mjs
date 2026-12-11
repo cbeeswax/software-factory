@@ -3248,9 +3248,8 @@ export function jobTimeline(job, files, pricing, now) {
     if (!isPlain(job)) return emptyTimeline();
     const text = (v) => (typeof v === 'string' ? v : null);
     const int = (v) => (Number.isSafeInteger(v) ? v : null);
-    const timeOfText = (v) => (typeof v === 'string' ? Date.parse(v) : NaN);
     const history = (Array.isArray(job.history) ? job.history : []).filter((h) => isPlain(h) && typeof h.stage === 'string' && h.stage);
-    const starts = history.map((h) => timeOfText(h.at));
+    const starts = history.map((h) => timeOf(h.at));
     const openEnd = Number.isFinite(now) ? now : Date.now();
     const visits = history.map((h, i) => {
       const end = i + 1 < history.length ? starts[i + 1] : TERMINAL.includes(h.stage) ? starts[i] : openEnd;
@@ -3262,7 +3261,7 @@ export function jobTimeline(job, files, pricing, now) {
     });
     const outside = { usage: [], verdicts: [], sloppyWork: [], approval: null, files: [] };
     const place = (stage, at) => {
-      const t = timeOfText(at);
+      const t = timeOf(at);
       if (!Number.isFinite(t)) return undefined;
       return visits.findLast((v, i) => v.stage === stage && starts[i] <= t);
     };
