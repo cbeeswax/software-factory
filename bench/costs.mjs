@@ -1,5 +1,5 @@
 // Fixed inputs for the cost measures: what agents are made to read.
-import { fileDiff } from './fixture.mjs';
+import { credential, fileDiff } from './fixture.mjs';
 
 export const BRIEF_JOB = { title: 'Bench job', type: 'feature', risk: 'medium', pain: 'high', surfaces: ['logic', 'docs'] };
 
@@ -104,3 +104,14 @@ export const ATLAS_CURRENT = [
   { path: 'src/d.mjs', sha256: 'd'.repeat(64) },
   { path: 'src/e.mjs', sha256: 'f'.repeat(64) },
 ];
+
+// The research notes a job reads (#324): N2 matches the job's words, N3 is stale and N4 holds a credential.
+const storedNote = (id, topic, verifiedAt, fact, source) => ({ id, topic, fact, source, recordedAt: verifiedAt, verifiedAt, freshDays: null, job: null });
+export const NOTES_STORED = [
+  storedNote('N1', 'git/log/first-parent', '2026-12-01T00:00:00.000Z', 'git log --first-parent follows only the first parent of each merge commit.', 'https://git-scm.com/docs/git-log'),
+  storedNote('N2', 'node/test-runner/only-flag', '2026-11-01T00:00:00.000Z', 'Node 20 runs only the tests marked only when --test-only is given.', 'https://nodejs.org/docs/latest-v20.x/api/test.html'),
+  storedNote('N3', 'node/fetch/keepalive', '2026-01-01T00:00:00.000Z', 'fetch keeps connections alive by default since Node 19.', 'https://nodejs.org/api/globals.html#fetch'),
+  storedNote('N4', 'aws/cli/profile', '2026-12-01T00:00:00.000Z', `The CLI reads the key ${credential('aws')} from the profile file.`, 'https://docs.aws.amazon.com/cli/'),
+];
+export const NOTES_NOW = '2026-12-11T00:00:00.000Z';
+export const NOTES_JOB = { text: 'Run node --test only on the changed files', now: NOTES_NOW };

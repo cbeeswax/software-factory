@@ -15,8 +15,8 @@ import {
   scanSecrets,
 } from '../factory/lib/core.mjs';
 import { credential, defineCase, fileDiff, fixture, pattern } from '../bench/fixture.mjs';
-import { BENCH_CONFIG, evaluate, jobAtlasFor, scanCommit } from '../bench/adapter.mjs';
-import { ATLAS_CURRENT, ATLAS_STORED } from '../bench/costs.mjs';
+import { BENCH_CONFIG, evaluate, jobAtlasFor, jobNotesFor, scanCommit } from '../bench/adapter.mjs';
+import { ATLAS_CURRENT, ATLAS_STORED, NOTES_JOB, NOTES_STORED } from '../bench/costs.mjs';
 import { buildScorecard, compareToFloor, loadCases, measureCosts, readCommitted, renderFloor, renderJson, replayHistory, runBench, scoreCase, staleProblems, validateCases } from '../bench/bench.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -345,7 +345,7 @@ test('reasked items: each planted case gives its one settled count, each clean c
 });
 
 test('cost measures show what agents read today', () => {
-  const { brief, round2Review, round2Grill, round2GrillScope, round2GrillOpening, failureLine, failingTest, lessonRanking, lessonRetirement, atlasDelivery } = measureCosts();
+  const { brief, round2Review, round2Grill, round2GrillScope, round2GrillOpening, failureLine, failingTest, lessonRanking, lessonRetirement, atlasDelivery, notesDelivery } = measureCosts();
   assert.deepEqual(Object.keys(brief), ['approver', 'builder', 'design', 'grill', 'intake', 'reviewers', 'spec']);
   for (const [role, size] of Object.entries(brief)) if (role !== 'approver') assert.ok(size.bytes < brief.approver.bytes, `${role} reads as much as the approver`);
   assert.equal(round2Review.toldToRead, round2Review.round2Delta);
@@ -362,6 +362,8 @@ test('cost measures show what agents read today', () => {
   assert.deepEqual(lessonRetirement, { lessons: 15, archived: 11, inBrief: 0, restored: true }, 'T5 to T15 are archived, none reaches the next brief, and a sighting brings one back');
   const atlasBytes = Buffer.byteLength(jobAtlasFor(ATLAS_STORED, ATLAS_CURRENT).text);
   assert.deepEqual(atlasDelivery, { entries: 4, kept: 3, staleLeftOut: true, staleListed: true, atlasBytes, pointerBytes: 411, offGivesNothing: true }, 'atlas.md shows the three current entries and lists the changed one; the pointer adds 411 bytes');
+  const notesBytes = Buffer.byteLength(jobNotesFor(NOTES_STORED, NOTES_JOB).text);
+  assert.deepEqual(notesDelivery, { notes: 4, fresh: 3, shown: 2, relevantFirst: true, staleLeftOut: true, withheld: 1, notesBytes, pointerBytes: 388, offGivesNothing: true }, 'notes.md shows the two clean fresh notes, the matching one first; the pointer adds 388 bytes');
 });
 
 test('replay is skipped, not thrown, for a commit that does not exist', () => {
