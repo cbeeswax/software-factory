@@ -48,9 +48,14 @@ import {
   afterGrill,
   afterReviews,
   archiveLessons,
+  atlasHash,
+  atlasLimit,
+  atlasModulePaths,
+  atlasStaleness,
   autoAnswerCount,
   benchFailure,
   blankRoots,
+  buildAtlas,
   callerSourcePaths,
   changePromotion,
   changedPaths,
@@ -165,6 +170,7 @@ import {
   promotionTicket,
   readLessonSet,
   relativeLinks,
+  renderAtlas,
   renderBrief,
   renderBriefs,
   renderCheck,
@@ -16003,4 +16009,315 @@ test('context pack: contextPackNote says why no context.md was written (AC15)', 
     ` context.md not written: the secrets scan found ${hits(5).map((h) => `aws-access-key at src/s.mjs:${h.line}`).join(', ')}, and 2 more.`);
   assert.equal(contextPackNote({ text: null, reason: 'secret', secrets: [] }), ' context.md not written: the secrets scan found a likely secret.');
   for (const r of [{ text: null, reason: 'error' }, null, [null], {}, 'x', { text: 7 }]) assert.equal(contextPackNote(r), ' context.md not written: the pack could not be built.', JSON.stringify(r));
+});
+
+// ---------------------------------------------------------------- repo atlas (#319)
+
+const ATLAS_LF = String.fromCharCode(10);
+const ATLAS_CR = String.fromCharCode(13);
+const utf8 = (text) => new TextEncoder().encode(text);
+const hashOf = (x) => atlasHash(utf8(x));
+const atlasSource = (path, text) => ({ path, bytes: utf8(text) });
+const atlasOf = (sources) => buildAtlas({ files: sources.map((s) => s.path), sources }, DEFAULT_CONFIG);
+const entryOf = (result, path) => result.atlas.entries.find((e) => e.path === path);
+// Secret-shaped strings, built from pieces so no scanner flags this file.
+const ATLAS_GHP = 'ghp' + '_' + 'x1Y2'.repeat(9);
+const ATLAS_AKIA = 'AK' + 'IA' + 'Q7R2'.repeat(4);
+/** No 8-character piece of `secret` in `text`. */
+const holdsNoPiece = (text, secret) => !Array.from({ length: secret.length - 7 }, (_, i) => secret.slice(i, i + 8)).some((p) => text.includes(p));
+
+const FIX_SRC = {
+  'README.md': lf('# Demo', 'Text.'),
+  'src/lib.js': lf('#!/usr/bin/env node', '', '/**', ' * Old helpers! Not used.', ' */', 'function legacy() {}', 'module.exports = { legacy };'),
+  'src/m.mjs': lf('// Math helpers for the demo. More text here.', 'export function add(a, b) { return a + b; }', 'function hidden() { return 1; }', 'const shared = 2;', 'export const run = () => add(1, 2) + hidden() + shared;', 'export { shared };'),
+  'src/other.mjs': lf('export const total = add(1, 2);'),
+  'src/use.mjs': lf("import { add, run } from './m.mjs';", "import { legacy } from './lib';", 'export function main() { return add(1, 2) + run() + legacy(); }'),
+  'src/m.test.mjs': lf("import { add } from './m.mjs';", 'add(1, 2);'),
+  'package-lock.json': lf('{}'),
+  '.factory/atlas.json': lf('{}'),
+  'factory/jobs/1-x/job.json': lf('{}'),
+};
+const FIX_FILES = ['src/use.mjs', 'README.md', 'src/m.mjs', 'src/lib.js', 'src/other.mjs', 'src/m.test.mjs', '.factory/atlas.json', 'factory/jobs/1-x/job.json', 'package-lock.json', 'src/m.mjs'];
+const FIX = { files: FIX_FILES, sources: Object.entries(FIX_SRC).map(([path, text]) => atlasSource(path, text)) };
+/** FIX with `sources` appended, under the fixture rule: each path to the end of files, each source to the end of sources. */
+const fixWith = (...sources) => ({ files: [...FIX_FILES, ...sources.map((s) => s.path)], sources: [...FIX.sources, ...sources] });
+const name = (n, line, exported, callers = []) => ({ name: n, line, exported, callers });
+const FIX_ATLAS = { version: 1, entries: [
+  { path: 'README.md', sha256: '75ed2e06c168ed29466cde39f3dd5561e8fb96bef5b20f65fbfc51ccefe9c118', bytes: 13, purpose: null, names: null, withheld: null },
+  { path: 'src/lib.js', sha256: '0fa7408be983d577a38142a7525e8e30f821f4f2ee966df46b6b1cfe5058ba1b', bytes: 105, purpose: 'Old helpers!', names: [name('legacy', 6, true, ['src/use.mjs'])], withheld: null },
+  { path: 'src/m.mjs', sha256: '6831f49f1d5b23461781d554cc0cb8e0a58d260e72c7446f0e88484a7ebdea64', bytes: 215, purpose: 'Math helpers for the demo.',
+    names: [name('add', 2, true, ['src/use.mjs']), name('hidden', 3, false), name('shared', 4, true), name('run', 5, true, ['src/use.mjs'])], withheld: null },
+  { path: 'src/other.mjs', sha256: 'b3309a9ff2a37909ce85383192dfeb0f2304e60c247d3c898e52b2be4105d1fd', bytes: 32, purpose: null, names: [name('total', 1, true)], withheld: null },
+  { path: 'src/use.mjs', sha256: '02fbb26be11e9288cebbf6452c55195e19ccc426da5537f253d90999743a3542', bytes: 132, purpose: null, names: [name('main', 3, true)], withheld: null },
+] };
+const FIX_TEXT = `${JSON.stringify(FIX_ATLAS, null, 2)}${ATLAS_LF}`;
+const EMPTY_TEXT = lf('{', '  "version": 1,', '  "entries": []', '}');
+const EMPTY_BUILD = { atlas: { version: 1, entries: [] }, text: EMPTY_TEXT, withheld: [], reason: null };
+const ATLAS_HEADER = (cap = 'Size cap: 40000 bytes (`atlas.maxBytes`).') => ['# Repo atlas', '',
+  "Built by `job.mjs atlas` from the main checkout's tracked files. Each module lists its top-level names that are exported and the files that import and use them; open the file for anything else.",
+  '', cap];
+const RENDER_SRC_M = ['## src/m.mjs', '', 'Math helpers for the demo.', '- `add` (line 2): src/use.mjs', '- `shared` (line 4): no callers found', '- `run` (line 5): src/use.mjs'];
+const RENDER_SRC_USE = ['## src/use.mjs', '', '- `main` (line 3): no callers found'];
+const RENDER = lf(...ATLAS_HEADER(), '', '## src/lib.js', '', 'Old helpers!', '- `legacy` (line 6): src/use.mjs', '', ...RENDER_SRC_M, '',
+  '## src/other.mjs', '', '- `total` (line 1): no callers found', '', ...RENDER_SRC_USE, '', '## Other files', '', '- README.md (13 bytes)');
+const MALFORMED = { version: 1, entries: [
+  null,
+  { path: '', sha256: hashOf('e'), bytes: 1, purpose: null, names: [], withheld: null },
+  { path: 'a' + ATLAS_LF + 'b.mjs', sha256: hashOf('e'), bytes: 1, purpose: null, names: [], withheld: null },
+  { path: 'src/p.mjs', sha256: hashOf('p'), bytes: 40, purpose: '  Two' + ATLAS_LF + 'lines. ', names: [
+    { name: 'a', line: 0, exported: true, callers: 'src/q.mjs' },
+    { name: 'b', line: 2, exported: 'yes', callers: [] },
+    { name: 'c-d', line: 3, exported: true, callers: [] },
+    { name: 'e', line: 4, exported: true, callers: ['src/q.mjs', 7, 'x' + ATLAS_LF + 'y', 'src/q.mjs', 'src/r.mjs'] },
+    null,
+    { name: 'f', line: '5', exported: true, callers: [] },
+  ], withheld: [7] },
+  { path: 'src/p.mjs', sha256: hashOf('p'), bytes: 40, purpose: null, names: null, withheld: ['github-token'] },
+  { path: 'src/w.mjs', sha256: hashOf('w'), bytes: 9, purpose: null, names: null, withheld: ['github-token', 'github-token', 7] },
+  { path: 'src/v.mjs', sha256: hashOf('v'), bytes: 30, purpose: 5, names: [{ name: 'v', line: 1, exported: false, callers: [] }], withheld: null },
+  { path: 'data.bin', sha256: hashOf('d'), bytes: -1, purpose: null, names: 'x', withheld: [] },
+] };
+const RENDER_MALFORMED = lf(...ATLAS_HEADER(), '', '## src/p.mjs', '', 'Two lines.', '- `a`: no callers found', '- `e` (line 4): src/q.mjs, src/r.mjs',
+  '- `f`: no callers found', '', '## src/w.mjs', '', "The secrets scan withheld this file's text (github-token).", '', '## src/v.mjs', '', 'No exported names.',
+  '', '## Other files', '', '- data.bin');
+const WITHHELD_ATLAS = { version: 1, entries: [{ path: 'src/k.mjs', sha256: hashOf('k'), bytes: 10, purpose: null, names: null, withheld: ['aws-access-key', 'github-token'] }] };
+const SEVEN_ATLAS = { version: 1, entries: [{ path: 'src/x.mjs', sha256: hashOf('x'), bytes: 20, purpose: null,
+  names: [{ name: 'x', line: 1, exported: true, callers: ['c1.mjs', 'c2.mjs', 'c3.mjs', 'c4.mjs', 'c5.mjs', 'c6.mjs', 'c7.mjs'] }], withheld: null }] };
+const K_SOURCE = () => atlasSource('src/k.mjs', lf('// Token ' + ATLAS_GHP + ' here.', 'const ' + ATLAS_AKIA + ' = 1;', "import { add } from './m.mjs';", 'add();'));
+const FIX_PATHS = ['README.md', 'src/lib.js', 'src/m.mjs', 'src/other.mjs', 'src/use.mjs'];
+
+test('repo atlas: atlasModulePaths keeps tracked modules, sorted, minus .factory/, factory/jobs/, generated and test paths (#319 AC1)', () => {
+  assert.deepEqual(atlasModulePaths(FIX_FILES, DEFAULT_CONFIG), FIX_PATHS);
+  assert.deepEqual(atlasModulePaths(['a.mjs', 'B.mjs']), ['B.mjs', 'a.mjs']);
+  assert.deepEqual(atlasModulePaths(['src/m.mjs'], { slop: { ignorePaths: ['src/m.mjs'] } }), ['src/m.mjs']);
+  const everything = ['README.md', 'package-lock.json', 'src/lib.js', 'src/m.mjs', 'src/m.test.mjs', 'src/other.mjs', 'src/use.mjs'];
+  assert.deepEqual(atlasModulePaths(FIX_FILES, { slop: { testPaths: [], generated: [] } }), everything);
+  assert.deepEqual(atlasModulePaths(FIX_FILES, { slop: { generated: [] } }), everything);
+  assert.deepEqual(atlasModulePaths(FIX_FILES, { slop: { testPaths: 'x', generated: ['package-lock.json', 7] } }),
+    ['README.md', 'src/lib.js', 'src/m.mjs', 'src/m.test.mjs', 'src/other.mjs', 'src/use.mjs']);
+  assert.deepEqual(atlasModulePaths(['factory/jobsX/a.mjs', '.factoryrc', 'Factory/jobs/a.mjs']), ['.factoryrc', 'Factory/jobs/a.mjs', 'factory/jobsX/a.mjs']);
+});
+
+test('repo atlas: atlasModulePaths never throws (#319 AC2)', () => {
+  assert.deepEqual(atlasModulePaths(null), []);
+  assert.deepEqual(atlasModulePaths([null]), []);
+  assert.deepEqual(atlasModulePaths(['a.mjs', 7, '', null]), ['a.mjs']);
+  assert.deepEqual(atlasModulePaths(FIX_FILES, null), FIX_PATHS);
+  assert.deepEqual(atlasModulePaths(FIX_FILES, [null]), FIX_PATHS);
+});
+
+test('repo atlas: atlasHash is the sha256 of the bytes with each CR LF read as LF (#319 AC3)', () => {
+  const hash = (...b) => atlasHash(new Uint8Array(b));
+  const ab = '7e18f737311b2dc3b2f269dd78396b0351f14fb66efa879f768cb23181883c78';
+  assert.equal(hash(97, 13, 10, 98), ab);
+  assert.equal(hash(97, 10, 98), ab);
+  assert.equal(hash(97, 13, 98), 'af9081672dd5ef3247a30c2db5b0dafcc9bcf981a26aefb3c55d210d43fcc14e');
+  assert.equal(hash(13, 13, 10), '7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6');
+  assert.equal(hash(13, 13, 10), createHash('sha256').update(new Uint8Array([13, 10])).digest('hex'));
+  assert.equal(hash(13, 10), '01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b');
+  assert.notEqual(hash(13, 13, 10), hash(13, 10));
+  assert.equal(hash(239, 187, 191, 120), '84144a41283d6dc344addf4e83189d83fdd656439675abf54e6f44ccb73b4eb6');
+  assert.equal(hash(120), '2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881');
+  assert.equal(hash(), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+});
+
+test('repo atlas: atlasHash never throws (#319 AC4)', () => {
+  for (const x of [null, [null], 'ab', [97, 98]]) assert.equal(atlasHash(x), null, JSON.stringify(x));
+  assert.equal(atlasHash(Buffer.from([97, 10, 98])), '7e18f737311b2dc3b2f269dd78396b0351f14fb66efa879f768cb23181883c78');
+});
+
+test('repo atlas: buildAtlas gives the sorted, versioned atlas and its JSON text, the same every time (#319 AC5)', () => {
+  const result = buildAtlas(FIX, DEFAULT_CONFIG);
+  assert.deepEqual(result, { atlas: FIX_ATLAS, text: FIX_TEXT, withheld: [], reason: null });
+  for (const e of result.atlas.entries) {
+    assert.deepEqual(Object.keys(e), ['path', 'sha256', 'bytes', 'purpose', 'names', 'withheld']);
+    for (const n of e.names || []) assert.deepEqual(Object.keys(n), ['name', 'line', 'exported', 'callers']);
+  }
+  assert.ok(!result.text.includes(ATLAS_CR));
+  assert.equal(buildAtlas(FIX, DEFAULT_CONFIG).text, result.text);
+  assert.equal(buildAtlas({ files: FIX_FILES, sources: [...FIX.sources].reverse() }, DEFAULT_CONFIG).text, result.text);
+});
+
+test('repo atlas: CR LF sources give the same atlas, and only JS and TS paths are read (#319 AC6)', () => {
+  const sources = Object.entries(FIX_SRC).map(([path, text]) => atlasSource(path, crlf(text)));
+  assert.equal(buildAtlas({ files: FIX_FILES, sources }, DEFAULT_CONFIG).text, FIX_TEXT);
+  const upper = atlasOf([atlasSource('A.MJS', lf('// Upper case.', 'export const a = 1;'))]);
+  assert.deepEqual([entryOf(upper, 'A.MJS').purpose, entryOf(upper, 'A.MJS').names], [null, null]);
+  const bom = atlasOf([{ path: 'src/b.mjs', bytes: new Uint8Array([239, 187, 191, ...utf8(lf('// Marked.', 'export const b = 1;'))]) }]);
+  assert.deepEqual([entryOf(bom, 'src/b.mjs').purpose, entryOf(bom, 'src/b.mjs').names], ['Marked.', [name('b', 2, true)]]);
+});
+
+test('repo atlas: a caller uses the name and holds a relative specifier that resolves to its module (#319 AC7)', () => {
+  // src/other.mjs uses `add` but imports nothing: whole-token use alone would list it.
+  assert.deepEqual(entryOf(buildAtlas(FIX, DEFAULT_CONFIG), 'src/m.mjs').names.find((n) => n.name === 'add').callers, ['src/use.mjs']);
+  assert.deepEqual(entryOf(buildAtlas(FIX, DEFAULT_CONFIG), 'src/m.mjs').names.find((n) => n.name === 'hidden').callers, []);
+});
+
+test('repo atlas: the use and specifier rules (#319 AC8)', () => {
+  const result = atlasOf([
+    atlasSource('lib/m.mjs', lf('export function add() {}')),
+    atlasSource('lib/dir/index.mjs', lf('export const deep = 1;')),
+    atlasSource('index.mjs', lf('export const top = 1;')),
+    atlasSource('lib/a.mjs', lf("import './m';", 'x.add();')),
+    atlasSource('lib/b.mjs', lf("import './m';", 'xadd(); add_1;')),
+    atlasSource('lib/c.mjs', lf("import './m';", 'f(...add);')),
+    atlasSource('lib/d.mjs', lf("import './m';", 'function add() {}')),
+    atlasSource('app/e.mjs', lf("import { add } from '../lib/m.mjs';")),
+    atlasSource('lib/f.mjs', lf("import { deep } from './dir';")),
+    atlasSource('lib/g.mjs', lf("import { add } from '../../m.mjs';")),
+    atlasSource('lib/h.mjs', lf("import { add } from 'lib/m.mjs';")),
+    atlasSource('lib/i.mjs', lf("import { deep } from './dir/';")),
+    atlasSource('lib/j.mjs', lf('const s = "a\'./m\'";', 'add;')),
+    atlasSource('lib/k.mjs', lf("import { top } from '../';")),
+  ]);
+  const callers = (path, n) => entryOf(result, path).names.find((x) => x.name === n).callers;
+  assert.deepEqual(callers('lib/m.mjs', 'add'), ['app/e.mjs', 'lib/c.mjs', 'lib/j.mjs']);
+  assert.deepEqual(callers('lib/dir/index.mjs', 'deep'), ['lib/f.mjs', 'lib/i.mjs']);
+  assert.deepEqual(callers('index.mjs', 'top'), []);
+  assert.deepEqual(callers('lib/d.mjs', 'add'), []);
+});
+
+test('repo atlas: names are the column-0 heads, each once, exported by its head or an export list (#319 AC9)', () => {
+  const names = (text) => entryOf(atlasOf([atlasSource('src/n.mjs', text)]), 'src/n.mjs').names;
+  assert.deepEqual(names(lf('let x = 1;', 'export class K {}', 'let x = 2;', 'obj.y = 3;', 'export {', '  x as z,', '};')), [name('x', 1, true), name('K', 2, true)]);
+  assert.deepEqual(names(lf('const a = 1;', 'const b = 2;', 'export {', 'export {', 'a };', 'export { b };')), [name('a', 1, false), name('b', 2, true)]);
+  assert.deepEqual(names(lf('const a = 1;', 'export {', 'a,')), [name('a', 1, true)]);
+  assert.deepEqual(names(lf('const a = 1;', 'export const b = 2;')), [name('a', 1, false), name('b', 2, true)]);
+  assert.deepEqual(names(lf('call();')), []);
+});
+
+test('repo atlas: the purpose is the first sentence of the opening comment (#319 AC10)', () => {
+  const purpose = (text) => entryOf(atlasOf([atlasSource('src/p.mjs', text)]), 'src/p.mjs').purpose;
+  const rows = [
+    [lf('// Use e.g. this.'), 'Use e.g.'],
+    [lf('//// Spans', '// two lines? Yes.'), 'Spans two lines?'],
+    [lf('/* No end'), null],
+    [lf('const a = 1; // Late.'), null],
+    [lf('//'), null],
+    [lf('// v1.2 is here'), 'v1.2 is here'],
+    [lf('  /* Indented. */'), 'Indented.'],
+    [lf(String.fromCharCode(160) + '// Hi.'), 'Hi.'],
+    [lf('// One' + ATLAS_CR + 'two. Three.'), 'One two.'],
+    [lf('// ' + 'a'.repeat(250)), `${'a'.repeat(200)} ...`],
+  ];
+  for (const [text, want] of rows) assert.equal(purpose(text), want, JSON.stringify(text));
+});
+
+test('repo atlas: a file whose atlas text holds a likely secret keeps only the rule names and calls nothing (#319 AC11)', () => {
+  const result = buildAtlas(fixWith(K_SOURCE()), DEFAULT_CONFIG);
+  const rules = ['aws-access-key', 'github-token'];
+  assert.deepEqual(entryOf(result, 'src/k.mjs'), { path: 'src/k.mjs', sha256: entryOf(result, 'src/k.mjs').sha256, bytes: entryOf(result, 'src/k.mjs').bytes, purpose: null, names: null, withheld: rules });
+  assert.deepEqual(result.withheld, [{ path: 'src/k.mjs', rules }]);
+  assert.deepEqual(entryOf(result, 'src/m.mjs').names.find((n) => n.name === 'add').callers, ['src/use.mjs']);
+  for (const secret of [ATLAS_GHP, ATLAS_AKIA]) assert.ok(holdsNoPiece(result.text, secret));
+});
+
+test('repo atlas: files that are not JS or TS get a path, hash and size, and are never scanned (#319 AC12)', () => {
+  const blob = { path: 'data/blob.bin', bytes: new Uint8Array([255, 0, 13, 10]) };
+  const result = buildAtlas(fixWith(blob, atlasSource('cfg/k.json', ATLAS_GHP)), DEFAULT_CONFIG);
+  assert.deepEqual(entryOf(result, 'data/blob.bin'), { path: 'data/blob.bin', sha256: atlasHash(blob.bytes), bytes: 3, purpose: null, names: null, withheld: null });
+  assert.equal(entryOf(result, 'cfg/k.json').withheld, null);
+  assert.deepEqual(result.withheld, []);
+  assert.ok(!result.text.includes(ATLAS_GHP));
+});
+
+test('repo atlas: buildAtlas never throws and skips sources it cannot read (#319 AC13)', () => {
+  assert.deepEqual(buildAtlas(null), EMPTY_BUILD);
+  assert.deepEqual(buildAtlas([null]), EMPTY_BUILD);
+  assert.deepEqual(buildAtlas({ files: 'x', sources: [] }), EMPTY_BUILD);
+  assert.deepEqual(buildAtlas(FIX, null).atlas, FIX_ATLAS);
+  assert.deepEqual(buildAtlas(FIX, [null]).atlas, FIX_ATLAS);
+  const bad = { files: FIX_FILES, sources: [null, { path: 'src/m.mjs', bytes: 'text' }, ...FIX.sources, atlasSource('src/m.mjs', lf('export const later = 1;'))] };
+  assert.equal(buildAtlas(bad, DEFAULT_CONFIG).text, FIX_TEXT);
+  assert.deepEqual(buildAtlas({ files: FIX_FILES, sources: FIX.sources.filter((s) => s.path !== 'README.md') }, DEFAULT_CONFIG).atlas.entries.map((e) => e.path), FIX_PATHS.slice(1));
+  const throwing = { files: ['a.mjs'], get sources() { throw new Error('boom'); } };
+  assert.deepEqual(buildAtlas(throwing, DEFAULT_CONFIG), { atlas: null, text: null, withheld: [], reason: 'error' });
+});
+
+test('repo atlas: atlasStaleness lists stale, missing and gone paths (#319 AC15)', () => {
+  const unchanged = FIX_ATLAS.entries.map(({ path, sha256 }) => ({ path, sha256 }));
+  const current = [
+    ...unchanged.filter((e) => e.path !== 'src/other.mjs').map((e) => (['src/use.mjs', 'src/lib.js'].includes(e.path) ? { path: e.path, sha256: hashOf('changed') } : e)),
+    { path: 'src/n.mjs', sha256: hashOf('n') }, { path: 'src/b.mjs', sha256: hashOf('n') }, { path: 'src/m.mjs', sha256: hashOf('later') },
+  ];
+  assert.deepEqual(atlasStaleness(FIX_ATLAS, current), { readable: true, stale: ['src/lib.js', 'src/use.mjs'], missing: ['src/b.mjs', 'src/n.mjs'], gone: ['src/other.mjs'] });
+  assert.deepEqual(atlasStaleness(FIX_ATLAS, unchanged), { readable: true, stale: [], missing: [], gone: [] });
+});
+
+test('repo atlas: atlasStaleness never throws and reads an unreadable atlas as empty (#319 AC16)', () => {
+  const none = { readable: false, stale: [], missing: [], gone: [] };
+  assert.deepEqual(atlasStaleness(null, null), none);
+  assert.deepEqual(atlasStaleness([null], [null]), none);
+  const unchanged = FIX_ATLAS.entries.map(({ path, sha256 }) => ({ path, sha256 }));
+  for (const stored of [{ version: 2, entries: FIX_ATLAS.entries }, { version: '1', entries: [] }, { version: 1, entries: {} }, 'x', null]) {
+    assert.deepEqual(atlasStaleness(stored, unchanged), { readable: false, stale: [], missing: FIX_PATHS, gone: [] }, JSON.stringify(stored));
+  }
+  const upper = { version: 1, entries: [{ path: 'README.md', sha256: 'ABC' }, ...FIX_ATLAS.entries.slice(1)] };
+  assert.deepEqual(atlasStaleness(upper, unchanged), { readable: true, stale: [], missing: ['README.md'], gone: [] });
+});
+
+test('repo atlas: atlas.maxBytes defaults to 40000 after contextPack, and atlasLimit reads it (#319 AC17)', () => {
+  assert.deepEqual(DEFAULT_CONFIG.atlas, { maxBytes: 40000 });
+  const keys = Object.keys(DEFAULT_CONFIG);
+  assert.equal(keys[keys.indexOf('contextPack') + 1], 'atlas');
+  assert.equal(atlasLimit(DEFAULT_CONFIG), 40000);
+  assert.equal(atlasLimit({ atlas: { maxBytes: 12 } }), 12);
+});
+
+test('repo atlas: atlasLimit never throws (#319 AC17a)', () => {
+  assert.equal(atlasLimit({ atlas: { maxBytes: 0 } }), 0);
+  assert.equal(atlasLimit({ atlas: { maxBytes: 500 } }), 500);
+  for (const maxBytes of ['500', -1, 1.5, null]) assert.equal(atlasLimit({ atlas: { maxBytes } }), 40000, String(maxBytes));
+  for (const c of [null, [null], { atlas: [null] }]) assert.equal(atlasLimit(c), 40000, JSON.stringify(c));
+});
+
+test('repo atlas: renderAtlas renders each kind of entry and reads every field it cannot use as absent (#319 AC18)', () => {
+  assert.deepEqual(renderAtlas(FIX_ATLAS, DEFAULT_CONFIG), { text: RENDER, reason: null, secrets: [], dropped: [], limit: 40000 });
+  assert.deepEqual(renderAtlas(MALFORMED, DEFAULT_CONFIG), { text: RENDER_MALFORMED, reason: null, secrets: [], dropped: [], limit: 40000 });
+});
+
+test('repo atlas: the cap counts the header and kept entries, greedily and inclusively (#319 AC19)', () => {
+  const at = (maxBytes) => renderAtlas(FIX_ATLAS, { atlas: { maxBytes } });
+  const kept = at(435);
+  assert.deepEqual(kept.dropped, ['src/m.mjs']);
+  assert.ok(kept.text.endsWith(lf('## Left out', '', 'The size cap left these out; open them in the checkout:', '', '- src/m.mjs')));
+  assert.equal(Buffer.byteLength(kept.text, 'utf8'), 543);
+  assert.equal(Buffer.byteLength(ATLAS_HEADER('Size cap: 435 bytes (`atlas.maxBytes`).').join(ATLAS_LF), 'utf8'), 248);
+  assert.deepEqual(at(434).dropped, ['src/m.mjs', 'src/use.mjs']);
+});
+
+test('repo atlas: options.paths sets the render order and lists paths the atlas does not hold (#319 AC20)', () => {
+  const LF_PATH = 'x' + ATLAS_LF;
+  const picked = renderAtlas(FIX_ATLAS, DEFAULT_CONFIG, { paths: ['src/use.mjs', 'nope.mjs', 'src/m.mjs', 'src/use.mjs', 7, LF_PATH] });
+  assert.equal(picked.text, lf(...ATLAS_HEADER(), '', ...RENDER_SRC_USE, '', ...RENDER_SRC_M, '', '## Not in the atlas', '', '- nope.mjs'));
+  const empty = lf(...ATLAS_HEADER(), '', 'No entries.');
+  assert.equal(renderAtlas({ version: 1, entries: [] }, DEFAULT_CONFIG).text, empty);
+  assert.equal(renderAtlas(FIX_ATLAS, DEFAULT_CONFIG, { paths: [] }).text, empty);
+  assert.equal(renderAtlas(FIX_ATLAS, DEFAULT_CONFIG, { paths: ['nope.mjs'] }).text, lf(...ATLAS_HEADER(), '', 'No entries.', '', '## Not in the atlas', '', '- nope.mjs'));
+  for (const options of [null, [null], { paths: 'src/m.mjs' }]) assert.equal(renderAtlas(FIX_ATLAS, DEFAULT_CONFIG, options).text, RENDER, JSON.stringify(options));
+});
+
+test('repo atlas: renderAtlas never throws (#319 AC21)', () => {
+  const unreadable = { text: null, reason: 'unreadable', secrets: [], dropped: [], limit: 40000 };
+  assert.deepEqual(renderAtlas(null, null), unreadable);
+  assert.deepEqual(renderAtlas([null], [null]), unreadable);
+  assert.deepEqual(renderAtlas(null, { atlas: { maxBytes: 500 } }), { ...unreadable, limit: 500 });
+  const throwing = { version: 1, entries: [{ get path() { throw new Error('boom'); } }] };
+  assert.deepEqual(renderAtlas(throwing, DEFAULT_CONFIG), { text: null, reason: 'error', secrets: [], dropped: [], limit: null });
+  const defaulted = renderAtlas(FIX_ATLAS, { atlas: { maxBytes: 'x' } }).text;
+  assert.ok(defaulted.includes(`${ATLAS_LF}Size cap: 40000 bytes (the default: \`atlas.maxBytes\` is not a whole number of 0 or more).${ATLAS_LF}`));
+  assert.equal(renderAtlas(WITHHELD_ATLAS, DEFAULT_CONFIG).text, lf(...ATLAS_HEADER(), '', '## src/k.mjs', '', "The secrets scan withheld this file's text (aws-access-key, github-token)."));
+  assert.equal(renderAtlas(SEVEN_ATLAS, DEFAULT_CONFIG).text, lf(...ATLAS_HEADER(), '', '## src/x.mjs', '', '- `x` (line 1): c1.mjs, c2.mjs, c3.mjs, c4.mjs, c5.mjs, and 2 more'));
+});
+
+test('repo atlas: a cap of 0 turns the renderer off before the atlas is read (#319 AC22)', () => {
+  const off = { text: null, reason: 'off', secrets: [], dropped: [], limit: 0 };
+  for (const atlas of [FIX_ATLAS, null, 'x']) assert.deepEqual(renderAtlas(atlas, { atlas: { maxBytes: 0 } }), off);
+});
+
+test('repo atlas: the renderer withholds a text the secrets scan flags, naming rule and entry only (#319 AC23)', () => {
+  const leaky = { ...FIX_ATLAS, entries: FIX_ATLAS.entries.map((e) => (e.path === 'src/m.mjs' ? { ...e, purpose: 'Key ' + ATLAS_GHP + '.' } : e)) };
+  const result = renderAtlas(leaky, DEFAULT_CONFIG);
+  assert.deepEqual(result, { text: null, reason: 'secret', secrets: [{ rule: 'github-token', path: 'src/m.mjs' }], dropped: [], limit: 40000 });
+  assert.ok(holdsNoPiece(JSON.stringify(result), ATLAS_GHP));
 });

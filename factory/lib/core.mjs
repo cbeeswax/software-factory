@@ -1,5 +1,6 @@
 // Pure logic for the factory: no I/O, no git, no GitHub. Everything here is unit tested.
 import { createHash } from 'node:crypto';
+import { posix } from 'node:path';
 import { PatternError, compilePattern } from './linear-match.mjs';
 
 export const STAGES = ['intake', 'decompose', 'design', 'spec', 'grill', 'build', 'gate', 'review', 'approve', 'needs-human', 'merged', 'rejected', 'split'];
@@ -33,6 +34,8 @@ export const DEFAULT_CONFIG = {
   resume: { enabled: true, maxIdleMinutes: 4, maxContextTokens: 120000 },
   // The context pack spec-done writes for the spec check, the builder, the reviewers and the approver: its size cap in UTF-8 bytes; 0 turns it off.
   contextPack: { maxBytes: 40000 },
+  // The repo atlas job.mjs atlas writes to .factory/atlas.json: its rendered size cap in UTF-8 bytes; 0 turns the atlas off.
+  atlas: { maxBytes: 40000 },
   models: {
     intake: 'fable',
     decompose: 'opus',
@@ -6427,6 +6430,9 @@ function headOf(line) {
   return member ? { kind: 'member', name: memberLabel(member) } : null;
 }
 
+/** Does the token at `index` come directly after a single `.` (a property read), not after a spread `...`? */
+const afterSingleDot = (line, index) => line[index - 1] === '.' && line[index - 2] !== '.';
+
 /**
  * One pass over the sources (path order): every head by candidate key, and for each of `names`, the lines using it as a
  * whole token, not after a single `.` and not the head that declares it, each with the head whose body it is in.
@@ -6446,7 +6452,7 @@ function indexSources(sources, names) {
       } else if (!BODY_GOES_ON.test(line)) open = null;
       for (const m of line.matchAll(TOKEN_RUN)) {
         const list = uses.get(m[0]);
-        if (!list || (line[m.index - 1] === '.' && line[m.index - 2] !== '.')) continue;
+        if (!list || afterSingleDot(line, m.index)) continue;
         if (head?.kind === 'name' && head.name === m[0]) continue;
         const last = list.at(-1);
         if (last?.path !== path || last.index !== index) list.push({ path, index, open });
@@ -6507,12 +6513,12 @@ function traceEntry(step, specLines, locate) {
   return { label: `Trace step ${step.number} (spec.md:${origin.line})`, origin, lines: out };
 }
 
-/** `{ limit, line }`: the cap cfg.contextPack.maxBytes sets, and the Size cap line that says so. */
-function packLimit(cfg) {
-  const section = isPlain(cfg) ? cfg.contextPack : undefined;
+/** `{ limit, line }`: the cap cfg[key].maxBytes sets (fallback when it is not a whole number of 0 or more), and the Size cap line that says so. */
+function byteCap(cfg, key, fallback) {
+  const section = isPlain(cfg) ? cfg[key] : undefined;
   const raw = isPlain(section) ? section.maxBytes : undefined;
-  if (Number.isSafeInteger(raw) && raw >= 0) return { limit: raw, line: `Size cap: ${raw} bytes (\`contextPack.maxBytes\`).` };
-  return { limit: CONTEXT_PACK_BYTES, line: `Size cap: ${CONTEXT_PACK_BYTES} bytes (the default: \`contextPack.maxBytes\` is not a whole number of 0 or more).` };
+  if (Number.isSafeInteger(raw) && raw >= 0) return { limit: raw, line: `Size cap: ${raw} bytes (\`${key}.maxBytes\`).` };
+  return { limit: fallback, line: `Size cap: ${fallback} bytes (the default: \`${key}.maxBytes\` is not a whole number of 0 or more).` };
 }
 
 /** The secrets in the pack's lines, by the origin of the line each fell on: `[{ rule, path, line }]`, once per rule, path and line. */
@@ -6541,7 +6547,7 @@ function packSecrets(lines, text) {
 export function contextPack(input, cfg = DEFAULT_CONFIG) {
   let limit = null;
   try {
-    const cap = packLimit(cfg);
+    const cap = byteCap(cfg, 'contextPack', CONTEXT_PACK_BYTES);
     limit = cap.limit;
     if (limit === 0) return { text: null, reason: 'off', secrets: [], dropped: [], limit };
     const fields = isPlain(input) ? input : {};
@@ -6638,6 +6644,308 @@ export function contextPackNote(result) {
     return why(`the secrets scan found ${hits.slice(0, 5).join(', ')}${more}`);
   } catch {
     return why('the pack could not be built');
+  }
+}
+
+// ---------------------------------------------------------------- repo atlas (#319)
+
+// Any change that makes the same bytes give a different entry bumps the version; a reader treats any other as unreadable.
+const ATLAS_VERSION = 1;
+const ATLAS_BYTES = 40000;
+// Never modules, whatever the config says: the factory's own state and the job folders.
+const ATLAS_SKIPPED = ['.factory/', 'factory/jobs/'];
+// A relative specifier in quotes: the quote, `./` or `../` and anything but a quote, then the same quote.
+const SPECIFIER = /(['"`])(\.{1,2}\/[^'"`]*)\1/g;
+const EXPORT_HEAD = /^export[ \t]/;
+const EXPORT_ANY = /^export[ \t{]/;
+const EXPORT_LIST = /^export[ \t]*\{/;
+const SENTENCE_END = /[.!?](?=\s|$)/;
+const NAME_RUN = /^[A-Za-z0-9_$]+$/;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+const ATLAS_BUILT = "Built by `job.mjs atlas` from the main checkout's tracked files. Each module lists its top-level names that are exported and the files that import and use them; open the file for anything else.";
+const ATLAS_LEFT_OUT = 'The size cap left these out; open them in the checkout:';
+const UTF8 = new TextDecoder('utf-8');
+
+const isSourcePath = (path) => SOURCE_EXTENSIONS.some((e) => path.endsWith(e));
+/** A non-empty string with no control character (code points 0 to 31 and 127). */
+const isClean = (s) => typeof s === 'string' && s !== '' && ![...s].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
+const isReadableAtlas = (atlas) => isPlain(atlas) && atlas.version === ATLAS_VERSION && Array.isArray(atlas.entries);
+/** The clean strings of `list`, in the order given, each once; [] for anything but an array. */
+const cleanList = (list) => (Array.isArray(list) ? [...new Set(list.filter(isClean))] : []);
+
+/** The bytes with each CR LF pair folded to LF, as a new array; nothing is decoded. */
+function foldCrlf(bytes) {
+  const out = new Uint8Array(bytes.length);
+  let n = 0;
+  for (let i = 0; i < bytes.length; i++) if (bytes[i] !== 13 || bytes[i + 1] !== 10) out[n++] = bytes[i];
+  return out.subarray(0, n);
+}
+
+/**
+ * The tracked paths that are modules of the repo atlas: each string path once, sorted by code unit, minus `.factory/`,
+ * `factory/jobs/` and the paths matching cfg.slop.generated or cfg.slop.testPaths (DEFAULT_CONFIG's when cfg or
+ * cfg.slop is not a plain object). Never throws.
+ */
+export function atlasModulePaths(files, cfg) {
+  if (!Array.isArray(files)) return [];
+  const slop = isPlain(cfg) && isPlain(cfg.slop) ? cfg.slop : DEFAULT_CONFIG.slop;
+  const skipped = [...stringList(slop.testPaths), ...stringList(slop.generated)];
+  const kept = new Set(stringList(files).filter((p) => !ATLAS_SKIPPED.some((s) => p.startsWith(s)) && !matchesAny(p, skipped)));
+  return [...kept].sort(byCodeUnit);
+}
+
+/** The lower-case hex sha256 of a Uint8Array after each CR LF becomes LF; null for anything else. Never throws. */
+export function atlasHash(bytes) {
+  return bytes instanceof Uint8Array ? sha256(foldCrlf(bytes)) : null;
+}
+
+/** The first sentence of the comment a source opens with (after a `#!` line and blank lines), or null. */
+function atlasPurpose(lines) {
+  let i = lines[0]?.startsWith('#!') ? 1 : 0;
+  while (i < lines.length && !lines[i].trim()) i++;
+  if (i >= lines.length) return null;
+  const first = lines[i].replace(/^\s*/, '');
+  const pieces = [];
+  if (first.startsWith('//')) {
+    for (; i < lines.length; i++) {
+      const line = lines[i].replace(/^\s*/, '');
+      if (!line.startsWith('//')) break;
+      pieces.push(line.replace(/^\/+/, ''));
+    }
+  } else if (first.startsWith('/*')) {
+    let rest = first.slice(2);
+    while (!rest.includes('*/')) {
+      pieces.push(rest);
+      if (++i >= lines.length) return null;
+      rest = lines[i];
+    }
+    pieces.push(rest.slice(0, rest.indexOf('*/')));
+    pieces.forEach((piece, k) => { pieces[k] = piece.replace(/^\s*\**/, ''); });
+  } else return null;
+  const text = pieces.join(' ').replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+  const end = text.match(SENTENCE_END);
+  const sentence = end ? text.slice(0, end.index + 1) : text;
+  return sentence.length > LINE_MAX ? `${sentence.slice(0, LINE_MAX)} ...` : sentence;
+}
+
+/**
+ * The local names a source's export lists name. A list opens at a column-0 `export {` and runs to the first `}` after
+ * it, or to the end of the file; the next one can open only on a later line, so the scan reads each line once.
+ */
+function exportListNames(lines) {
+  const listed = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    const open = lines[i].match(EXPORT_LIST);
+    if (!open) continue;
+    const parts = [];
+    let rest = lines[i].slice(open[0].length);
+    while (!rest.includes('}') && i + 1 < lines.length) {
+      parts.push(rest);
+      rest = lines[++i];
+    }
+    parts.push(rest.includes('}') ? rest.slice(0, rest.indexOf('}')) : rest);
+    for (const item of parts.join('\n').split(',')) {
+      const id = item.trim().match(IDENT);
+      if (id) listed.add(id[0]);
+    }
+  }
+  return listed;
+}
+
+/** A JavaScript or TypeScript source's column-0 names, each once at its first head, with its exported flag. */
+function atlasNames(lines) {
+  const listed = exportListNames(lines);
+  const esm = lines.some((l) => EXPORT_ANY.test(l));
+  const names = new Map();
+  lines.forEach((line, index) => {
+    const head = headOf(line);
+    if (head?.kind !== 'name' || names.has(head.name)) return;
+    const exported = !esm || EXPORT_HEAD.test(line) || listed.has(head.name);
+    names.set(head.name, { name: head.name, line: index + 1, exported, callers: [] });
+  });
+  return [...names.values()];
+}
+
+/** What one source uses for the caller rule: its whole tokens (not after a single `.`, not its own head) and the paths its relative specifiers resolve to. */
+function atlasUses(path, lines) {
+  const tokens = new Set();
+  const specifiers = new Set();
+  for (const line of lines) {
+    const head = headOf(line);
+    for (const m of line.matchAll(TOKEN_RUN)) {
+      if (!afterSingleDot(line, m.index) && !(head?.kind === 'name' && head.name === m[0])) tokens.add(m[0]);
+    }
+    for (const m of line.matchAll(SPECIFIER)) specifiers.add(m[2]);
+  }
+  const resolved = new Set();
+  for (const s of specifiers) {
+    const r = posix.normalize(posix.join(posix.dirname(path), s)).replace(/\/$/, '');
+    if (r && r !== '.' && r !== '..' && !r.startsWith('../')) resolved.add(r);
+  }
+  return { tokens, resolved };
+}
+
+/** The modules a resolved specifier `r` names: `r` itself, `r` with a source extension, or `r/index` with one. */
+const specifierTargets = (r, modules) => [r, ...SOURCE_EXTENSIONS.map((e) => r + e), ...SOURCE_EXTENSIONS.map((e) => `${r}/index${e}`)].filter((p) => modules.has(p));
+
+/**
+ * The repo atlas of `input` `{ files, sources }` (sources `[{ path, bytes }]`, bytes a Uint8Array): one entry per path
+ * atlasModulePaths picks that has a source, with its hash and size, and for JavaScript and TypeScript its purpose and
+ * column-0 names, each exported name with the files that use it and import its module. A file whose atlas text holds
+ * a likely secret keeps only the rule names. Returns `{ atlas, text, withheld, reason }`; reason is null, or 'error'
+ * with atlas and text null. Pure; never throws; the same input gives the same text.
+ */
+export function buildAtlas(input, cfg) {
+  try {
+    const fields = isPlain(input) ? input : {};
+    const bytesOf = new Map();
+    for (const s of Array.isArray(fields.sources) ? fields.sources : []) {
+      if (isPlain(s) && typeof s.path === 'string' && s.bytes instanceof Uint8Array && !bytesOf.has(s.path)) bytesOf.set(s.path, s.bytes);
+    }
+    const withheld = [];
+    const read = new Map();
+    const entries = atlasModulePaths(fields.files, cfg).filter((path) => bytesOf.has(path)).map((path) => {
+      const folded = foldCrlf(bytesOf.get(path));
+      const entry = { path, sha256: sha256(folded), bytes: folded.length, purpose: null, names: null, withheld: null };
+      if (!isSourcePath(path)) return entry;
+      const lines = UTF8.decode(folded).split('\n');
+      const purpose = atlasPurpose(lines);
+      const names = atlasNames(lines);
+      const rules = [...new Set(scanSecrets([purpose ?? '', ...names.map((n) => n.name)].join('\n')).map((h) => h.rule))].sort(byCodeUnit);
+      if (rules.length) {
+        withheld.push({ path, rules });
+        return { ...entry, withheld: rules };
+      }
+      read.set(path, { lines, names });
+      return { ...entry, purpose, names };
+    });
+    // Callers: each file that is read (path order) against the modules its specifiers resolve to.
+    for (const [path, { lines }] of read) {
+      const { tokens, resolved } = atlasUses(path, lines);
+      const targets = new Set([...resolved].flatMap((r) => specifierTargets(r, read)));
+      targets.delete(path);
+      for (const target of targets) {
+        for (const n of read.get(target).names) if (n.exported && tokens.has(n.name)) n.callers.push(path);
+      }
+    }
+    const atlas = { version: ATLAS_VERSION, entries };
+    return { atlas, text: `${JSON.stringify(atlas, null, 2)}\n`, withheld, reason: null };
+  } catch {
+    return { atlas: null, text: null, withheld: [], reason: 'error' };
+  }
+}
+
+/** Each counted item's path and sha256 (a plain object, non-empty string path, 64 lower-case hex digits), first wins. */
+function atlasHashes(items) {
+  const out = new Map();
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!isPlain(item) || typeof item.path !== 'string' || !item.path || typeof item.sha256 !== 'string' || !SHA256_HEX.test(item.sha256)) continue;
+    if (!out.has(item.path)) out.set(item.path, item.sha256);
+  }
+  return out;
+}
+
+/**
+ * How a stored atlas compares with `current` `[{ path, sha256 }]`: `{ readable, stale, missing, gone }`, each list
+ * sorted by code unit. An unreadable atlas (not version 1 with an entries array) is read as empty. Never throws.
+ */
+export function atlasStaleness(stored, current) {
+  try {
+    const readable = isReadableAtlas(stored);
+    const was = atlasHashes(readable ? stored.entries : []);
+    const now = atlasHashes(current);
+    const paths = (map, keep) => [...map.keys()].filter(keep).sort(byCodeUnit);
+    return {
+      readable,
+      stale: paths(now, (p) => was.has(p) && was.get(p) !== now.get(p)),
+      missing: paths(now, (p) => !was.has(p)),
+      gone: paths(was, (p) => !now.has(p)),
+    };
+  } catch {
+    return { readable: false, stale: [], missing: [], gone: [] };
+  }
+}
+
+/** The repo atlas's size cap, cfg.atlas.maxBytes, or 40000 when that is not a whole number of 0 or more. Never throws. */
+export function atlasLimit(cfg) {
+  return byteCap(cfg, 'atlas', ATLAS_BYTES).limit;
+}
+
+/** One readable atlas entry as the renderer shows it: `{ path, other, lines }`, other true for an "Other files" line. */
+function atlasBlock(entry) {
+  const { path } = entry;
+  const rules = cleanList(entry.withheld);
+  if (rules.length) return { path, other: false, lines: [`## ${path}`, '', `The secrets scan withheld this file's text (${rules.join(', ')}).`] };
+  if (!Array.isArray(entry.names)) {
+    const size = Number.isSafeInteger(entry.bytes) && entry.bytes >= 0 ? ` (${entry.bytes} bytes)` : '';
+    return { path, other: true, lines: [`- ${path}${size}`] };
+  }
+  const lines = [`## ${path}`, ''];
+  const purpose = typeof entry.purpose === 'string' ? entry.purpose.replace(/\s+/g, ' ').trim() : '';
+  if (purpose) lines.push(purpose);
+  const shown = entry.names.filter((n) => isPlain(n) && typeof n.name === 'string' && NAME_RUN.test(n.name) && n.exported === true);
+  for (const n of shown) {
+    const at = Number.isSafeInteger(n.line) && n.line >= 1 ? ` (line ${n.line})` : '';
+    const callers = cleanList(n.callers);
+    const more = callers.length > 5 ? `, and ${callers.length - 5} more` : '';
+    lines.push(`- \`${n.name}\`${at}: ${callers.length ? callers.slice(0, 5).join(', ') + more : 'no callers found'}`);
+  }
+  if (!shown.length) lines.push('No exported names.');
+  return { path, other: false, lines };
+}
+
+/**
+ * The repo atlas as Markdown, capped by cfg.atlas.maxBytes: the header, then each entry in render order (the
+ * readable entries, or `options.paths` when it is an array) kept greedily while the header and kept entries fit.
+ * Returns `{ text, reason, secrets, dropped, limit }`: text null with reason 'off' (a cap of 0), 'unreadable',
+ * 'secret' (secrets `[{ rule, path }]`, never the text) or 'error'. Pure; never throws.
+ */
+export function renderAtlas(atlas, cfg = DEFAULT_CONFIG, options) {
+  let limit = null;
+  try {
+    const cap = byteCap(cfg, 'atlas', ATLAS_BYTES);
+    limit = cap.limit;
+    const result = (text, reason, secrets = [], dropped = []) => ({ text, reason, secrets, dropped, limit });
+    if (limit === 0) return result(null, 'off');
+    if (!isReadableAtlas(atlas)) return result(null, 'unreadable');
+    const byPath = new Map();
+    for (const e of atlas.entries) if (isPlain(e) && isClean(e.path) && !byPath.has(e.path)) byPath.set(e.path, e);
+    const wanted = isPlain(options) && Array.isArray(options.paths) ? cleanList(options.paths) : null;
+    const order = wanted ? wanted.filter((p) => byPath.has(p)).map((p) => byPath.get(p)) : [...byPath.values()];
+    const unknown = wanted ? wanted.filter((p) => !byPath.has(p)) : [];
+
+    // Each line with the path of the entry it belongs to (null: the renderer's own line), for the secrets report.
+    const own = (text, path = null) => ({ text, path });
+    const header = ['# Repo atlas', '', ATLAS_BUILT, '', cap.line];
+    const size = (lines) => Buffer.byteLength(lines.join('\n'), 'utf8');
+    let total = size(header);
+    const kept = [];
+    const dropped = [];
+    for (const block of order.map(atlasBlock)) {
+      const bytes = size(block.lines);
+      if (total + bytes <= limit) { total += bytes; kept.push(block); } else dropped.push(block.path);
+    }
+    const lines = header.map((t) => own(t));
+    if (!order.length) lines.push(own(''), own('No entries.'));
+    for (const b of kept.filter((k) => !k.other)) lines.push(own(''), ...b.lines.map((t) => own(t, b.path)));
+    const section = (title, items) => {
+      if (items.length) lines.push(own(''), own(`## ${title}`), own(''), ...items);
+    };
+    section('Other files', kept.filter((k) => k.other).map((b) => own(b.lines[0], b.path)));
+    section('Not in the atlas', unknown.map((p) => own(`- ${p}`)));
+    section('Left out', dropped.length ? [own(ATLAS_LEFT_OUT), own(''), ...dropped.map((p) => own(`- ${p}`, p))] : []);
+    const text = `${lines.map((l) => l.text).join('\n')}\n`;
+    const secrets = [];
+    const seen = new Set();
+    for (const hit of scanSecrets(text)) {
+      const { path } = lines[hit.line - 1];
+      const key = `${hit.rule}\0${path ?? ''}`;
+      if (!seen.has(key)) { seen.add(key); secrets.push({ rule: hit.rule, path }); }
+    }
+    return secrets.length ? result(null, 'secret', secrets, dropped) : result(text, null, [], dropped);
+  } catch {
+    return { text: null, reason: 'error', secrets: [], dropped: [], limit: null };
   }
 }
 

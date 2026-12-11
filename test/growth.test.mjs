@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { buildAtlas } from '../factory/lib/core.mjs';
 import { compilePattern } from '../factory/lib/linear-match.mjs';
-import { HOSTILE_TAILS, growthMessage, hostileTails, linearGrowth } from './hostile-inputs.mjs';
+import { HOSTILE_TAILS, assertLinear, growthMessage, hostileTails, linearGrowth } from './hostile-inputs.mjs';
 
 test('hostileTails(100_000) is the HOSTILE_TAILS literal from before job 180, and the tails scale with size', () => {
   const cjk = Array.from({ length: 100_000 }, (_, i) => String.fromCharCode(0x4e00 + (i % 5000))).join('');
@@ -82,4 +83,26 @@ test('the linear matcher passes the growth check', () => {
 test('constant-time work passes the growth check', () => {
   const r = linearGrowth(() => () => {});
   assert.ok(r.ok, growthMessage('constant', r));
+});
+
+test('repo atlas: buildAtlas runs in linear time on hostile sources (#319 AC14)', () => {
+  const LF = String.fromCharCode(10);
+  const source = (path, text) => ({ path, bytes: new TextEncoder().encode(text) });
+  const atlasOf = (...sources) => () => buildAtlas({ files: sources.map((s) => s.path), sources });
+  const lines = (n, line) => Array.from({ length: n }, (_, i) => line(i)).join(LF);
+  const exports = (size) => source('src/a.mjs', lines(Math.floor(size / 24), (i) => `export const a${i} = 1;`));
+  const shapes = {
+    '(1) one line of quote, dot, slash': (size) => atlasOf(source('src/a.mjs', "'./".repeat(Math.floor(size / 3)))),
+    '(2) a block comment never closed': (size) => atlasOf(source('src/a.mjs', `/*${LF}${lines(Math.floor(size / 3), () => ' *')}`)),
+    '(3) an export list never closed': (size) => atlasOf(source('src/a.mjs', `export {${LF}${lines(Math.floor(size / 3), () => 'a,')}`)),
+    '(4) a caller of every name': (size) => {
+      const a = exports(size);
+      const names = Array.from({ length: Math.floor(size / 24) }, (_, i) => `a${i}`).join(' + ');
+      return atlasOf(a, source('src/b.mjs', `import * as m from './a.mjs'; ${names};`));
+    },
+    '(5) one line of $': (size) => atlasOf(source('src/a.mjs', '$'.repeat(size))),
+    '(6) export lists opened on every line': (size) => atlasOf(source('src/a.mjs', lines(Math.floor(size / 9), () => 'export {'))),
+    '(7) one specifier repeated': (size) => atlasOf(exports(size), source('src/b.mjs', "import './a.mjs'; ".repeat(Math.floor(size / 18)))),
+  };
+  for (const [label, make] of Object.entries(shapes)) assertLinear(`buildAtlas: ${label}`, make);
 });
