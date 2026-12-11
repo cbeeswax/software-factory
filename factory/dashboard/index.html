@@ -41,14 +41,21 @@
   dialog::backdrop { background: rgba(0,0,0,.45); }
   .dhead { display: flex; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
   .dhead h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
-  .dbody { display: grid; grid-template-columns: 190px 1fr; min-height: 300px; }
-  .files { border-right: 1px solid var(--line); padding: 8px; display: grid; gap: 2px; align-content: start; }
-  .files button, .close { font: inherit; color: inherit; background: none; border: 1px solid transparent; border-radius: 5px; padding: 5px 8px; text-align: left; cursor: pointer; }
-  .files button[aria-current="true"] { background: var(--wait-bg); border-color: var(--line); }
+  .summary { margin: 0; padding: 8px 16px; color: var(--muted); border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  .summary:empty { display: none; }
+  .dbody { display: grid; grid-template-columns: minmax(260px, 1fr) 1.4fr; min-height: 300px; }
+  .timeline { border-right: 1px solid var(--line); margin: 0; padding: 8px; list-style: none; display: grid; gap: 6px; align-content: start; overflow: auto; max-height: 68vh; }
+  .timeline li { padding: 6px 8px; border-left: 3px solid var(--line); overflow-wrap: anywhere; }
+  .timeline .head { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .timeline .line { color: var(--muted); font-size: 12px; }
+  .timeline .files { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 2px; }
+  .timeline button, .close { font: inherit; color: inherit; background: none; border: 1px solid transparent; border-radius: 5px; padding: 5px 8px; text-align: left; cursor: pointer; }
+  .timeline button { font-size: 12px; padding: 2px 6px; color: var(--accent); }
+  .timeline button[aria-current="true"] { background: var(--wait-bg); border-color: var(--line); }
   .close { border-color: var(--line); }
   pre { margin: 0; padding: 14px 16px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.5 ui-monospace, Consolas, monospace; overflow: auto; max-height: 68vh; }
   a { color: var(--accent); }
-  @media (max-width: 640px) { .dbody { grid-template-columns: 1fr; } .files { border-right: 0; border-bottom: 1px solid var(--line); } }
+  @media (max-width: 640px) { .dbody { grid-template-columns: 1fr; } .timeline { border-right: 0; border-bottom: 1px solid var(--line); } }
 </style>
 </head>
 <body>
@@ -67,7 +74,8 @@
 <main id="board"></main>
 <dialog id="dlg">
   <div class="dhead"><h3 id="d-title"></h3><button class="close" id="d-close">Close</button></div>
-  <div class="dbody"><nav class="files" id="d-files" aria-label="Job files"></nav><pre id="d-text"></pre></div>
+  <p class="summary" id="d-summary"></p>
+  <div class="dbody"><ol class="timeline" id="d-timeline" aria-label="Job timeline"></ol><pre id="d-text"></pre></div>
 </dialog>
 <script>
 const COLUMNS = [['intake','Intake'],['decompose','Split'],['design','Design'],['spec','Spec'],['grill','Spec check'],['build','Build'],['gate','Gate'],['review','Review'],['approve','Approve'],['needs-human','Needs human'],['merged','Merged'],['rejected','Rejected'],['split','Split into tickets']];
@@ -85,7 +93,6 @@ const money = (b, withCount) => {
 const spent = (buckets) => Object.entries(buckets).filter(([, b]) => b.messages > 0).map(([name, b]) => name + ' ' + money(b)).join(', ');
 const dur = (ms) => { const s = Math.round(ms / 1000); if (s < 60) return s + 's'; const m = Math.floor(s / 60); return m < 60 ? m + 'm' : Math.floor(m / 60) + 'h ' + (m % 60) + 'm'; };
 const dlg = document.getElementById('dlg');
-let openId = null;
 
 function card(job) {
   const c = el('button', 'card');
@@ -107,34 +114,135 @@ function card(job) {
   if (job.mergedBy) chips.append(el('span', 'chip ' + (job.mergedBy === 'human' ? 'human' : 'pass'), job.mergedBy === 'human' ? 'human approved' : 'auto-merged'));
   c.append(chips);
   if (job.stage === 'needs-human' && job.blockedReason) c.append(el('div', 'reason', job.blockedReason));
-  c.addEventListener('click', () => openJob(job));
+  // The fragment names the open job, so a reload or a pasted link opens it too (hashchange calls showFromHash).
+  c.addEventListener('click', () => { location.hash = 'job=' + encodeURIComponent(job.id); });
   return c;
 }
 
-async function showFile(job, name, btn) {
-  document.querySelectorAll('#d-files button').forEach((b) => b.removeAttribute('aria-current'));
-  if (btn) btn.setAttribute('aria-current', 'true');
-  const res = await fetch('/api/file?job=' + encodeURIComponent(job.id) + '&name=' + encodeURIComponent(name));
-  document.getElementById('d-text').textContent = await res.text();
+// The job id a URL fragment names (`#job=<encoded id>`), or null. Uses only built-ins and never throws.
+function jobFromHash(hash) {
+  if (typeof hash !== 'string' || !hash.startsWith('#job=') || hash.length === '#job='.length) return null;
+  try {
+    return decodeURIComponent(hash.slice('#job='.length)) || null;
+  } catch {
+    return null;
+  }
 }
 
-function openJob(job) {
-  openId = job.id;
-  document.getElementById('d-title').textContent = job.id + ' — ' + job.stage;
-  const nav = document.getElementById('d-files');
-  nav.replaceChildren();
-  const pre = document.getElementById('d-text');
-  pre.textContent = job.files.length ? '' : 'No files yet.';
-  job.files.forEach((name, i) => {
-    const b = el('button', '', name);
-    b.addEventListener('click', () => showFile(job, name, b));
-    nav.append(b);
-    if (i === job.files.length - 1) showFile(job, name, b);
-  });
+// A timeline from /api/timeline as text: the job's summary line, and one group per stage visit (a head, its lines
+// and its job files), then the group of what fits no visit. Uses only the token, money and duration helpers above,
+// and never throws: anything it cannot read gives the one-line "could not be read" result.
+function timelineRows(t) {
+  const plain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+  const unreadable = { summary: '', groups: [{ head: 'The job record could not be read.', lines: [], files: [] }] };
+  try {
+    if (!plain(t) || t.unreadable === true || !Array.isArray(t.visits) || !plain(t.outside)) return unreadable;
+    const o = t.outside;
+    if (![o.usage, o.verdicts, o.sloppyWork, o.files].every(Array.isArray)) return unreadable;
+    const summary = [
+      typeof t.round === 'number' ? 'round ' + t.round : '',
+      typeof t.gateFailures === 'number' ? 'gate failures ' + t.gateFailures : '',
+      typeof t.mergedBy === 'string' ? 'merged by ' + t.mergedBy : '',
+      typeof t.filesChanged === 'number' ? 'files changed ' + t.filesChanged : '',
+    ].filter(Boolean).join(' · ');
+    const start = (at) => {
+      const ms = typeof at === 'string' ? Date.parse(at) : NaN;
+      return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'time not recorded';
+    };
+    const usageLine = (models, u) => {
+      if (u === null) return 'usage not recorded';
+      const n = u.input + u.output + u.cacheRead + u.cacheWrite;
+      const cost = u.cost !== null ? money(u, true) : unpricedTokens(u) ? 'unpriced ' + tokens(unpricedTokens(u)) + ' tokens' : u.legacyTokens ? 'legacy ' + tokens(u.legacyTokens) + ' tokens' : 'no tokens';
+      return [models.join(', '), n > 0 ? tokens(n) + ' tokens' : '', cost].filter(Boolean).join(' · ');
+    };
+    const verdictLine = (v) => (v.round === null ? '' : 'round ' + v.round + ' ') + v.reviewer + ' ' + v.verdict + (v.summary ? ': ' + v.summary : '');
+    const sloppyLine = (s) => 'sloppy work: ' + s.kind + (s.detail ? ' (' + s.detail + ')' : '');
+    const approvalLine = (a) => 'approval' + (a.decidedBy ? ' decided by ' + a.decidedBy : '') + (a.recommendation ? ', recommends ' + a.recommendation : '')
+      + (a.escalations.length ? ': ' + a.escalations.join('; ') : '') + (a.reason ? '. ' + a.reason : '');
+    const placed = (x) => [...x.verdicts.map(verdictLine), ...x.sloppyWork.map(sloppyLine), ...(x.approval === null ? [] : [approvalLine(x.approval)])];
+    const groups = t.visits.map((v) => ({
+      head: [v.stage === 'grill' ? 'spec check' : v.stage, v.agents.length ? v.agents.join(', ') : 'no agent', start(v.at), Number.isFinite(v.ms) ? dur(v.ms) : 'duration not recorded'].join(' · '),
+      lines: [...(v.usage !== null || v.agents.length ? [usageLine(v.models, v.usage)] : []), ...(typeof v.note === 'string' ? [v.note] : []), ...placed(v)],
+      files: v.files,
+    }));
+    const apart = [...o.usage.map((g) => g.stage + ' · ' + usageLine(g.models, g.usage)), ...placed(o)];
+    if (apart.length || o.files.length) groups.push({ head: 'Not tied to a stage visit', lines: apart, files: o.files });
+    return { summary, groups: groups.length ? groups : [{ head: 'No stage visits recorded.', lines: [], files: [] }] };
+  } catch {
+    return unreadable;
+  }
+}
+
+// Each open, and each close, moves the sequence on, so a response that arrives for an earlier open is dropped.
+let openSeq = 0;
+const timelineList = () => document.getElementById('d-timeline');
+const showMessage = (text) => timelineList().replaceChildren(el('li', 'line', text));
+
+async function showFile(id, name, btn) {
+  const seq = openSeq;
+  timelineList().querySelectorAll('button').forEach((b) => b.removeAttribute('aria-current'));
+  btn.setAttribute('aria-current', 'true');
+  let text;
+  try {
+    text = await (await fetch('/api/file?job=' + encodeURIComponent(id) + '&name=' + encodeURIComponent(name))).text();
+  } catch {
+    text = 'Dashboard server is not responding';
+  }
+  if (seq === openSeq && btn.getAttribute('aria-current') === 'true') document.getElementById('d-text').textContent = text;
+}
+
+function showTimeline(id, rows) {
+  document.getElementById('d-summary').textContent = rows.summary;
+  timelineList().replaceChildren(...rows.groups.map((g) => {
+    const li = el('li');
+    li.append(el('div', 'head', g.head), ...g.lines.map((line) => el('div', 'line', line)));
+    if (g.files.length) {
+      const files = el('div', 'files');
+      for (const name of g.files) {
+        const b = el('button', '', name);
+        b.addEventListener('click', () => showFile(id, name, b));
+        files.append(b);
+      }
+      li.append(files);
+    }
+    return li;
+  }));
+}
+
+async function openJob(id) {
+  const seq = ++openSeq;
+  const title = document.getElementById('d-title');
+  title.textContent = id;
+  document.getElementById('d-summary').textContent = '';
+  document.getElementById('d-text').textContent = 'Pick a file to read it.';
+  showMessage('Loading…');
   if (!dlg.open) dlg.showModal();
+  try {
+    const res = await fetch('/api/timeline?job=' + encodeURIComponent(id));
+    if (seq !== openSeq) return;
+    if (!res.ok) return showMessage(res.status === 404 ? 'No job with this id.' : 'The dashboard could not read this job.');
+    const body = await res.json();
+    if (seq !== openSeq) return;
+    if (typeof body?.stage === 'string') title.textContent = id + ' — ' + body.stage;
+    showTimeline(id, timelineRows(body));
+  } catch {
+    if (seq === openSeq) showMessage('Dashboard server is not responding');
+  }
+}
+
+function showFromHash() {
+  const id = jobFromHash(location.hash);
+  if (id !== null) openJob(id);
+  else if (dlg.open) dlg.close();
 }
 document.getElementById('d-close').addEventListener('click', () => dlg.close());
-dlg.addEventListener('close', () => { openId = null; });
+// Every way the dialog closes (Close, Escape, a fragment naming no job) ends here: drop pending responses, clear the fragment.
+dlg.addEventListener('close', () => {
+  openSeq++;
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+});
+window.addEventListener('hashchange', showFromHash);
+showFromHash();
 
 // The last six months of stats.sloppyWorkByMonth as one line per stage, oldest first, or '' when no shown stage has
 // sloppy work. A month with no visits in a stage, or one it cannot read, shows a dash. Uses only built-ins and never

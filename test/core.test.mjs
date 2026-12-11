@@ -12484,6 +12484,91 @@ test('jobTimeline: never throws, and a job it cannot read gives the empty timeli
   for (const job of odd) for (const pricing of [null, [null], 7, { models: null }, { models: { m: null } }]) assert.equal(jobTimeline(job, [{}, null], pricing, 'x').unreadable, false);
 });
 
+// jobFromHash and timelineRows, cut out of the dashboard page as sloppyTrend is. timelineRows is given the page's
+// token, money and duration helpers: the lines from `const tokens = ` to `const dur = `.
+const loadPageFunction = (signature, name, helpers = false) => {
+  const lines = DASHBOARD().split(/\r?\n/);
+  const start = lines.findIndex((l) => l === signature);
+  assert.ok(start >= 0, `${name} is declared at the top level`);
+  const end = start + lines.slice(start).findIndex((l) => l === '}');
+  const from = lines.findIndex((l) => l.startsWith('const tokens = '));
+  const to = lines.findIndex((l) => l.startsWith('const dur = '));
+  const prelude = helpers ? lines.slice(from, to + 1).join('\n') : '';
+  return new Function(`'use strict';\n${prelude}\n${lines.slice(start, end + 1).join('\n')}\nreturn ${name};`)();
+};
+
+test('jobFromHash: the job id a #job= fragment names, or null, never throwing (#106 AC13)', () => {
+  const jobFromHash = loadPageFunction('function jobFromHash(hash) {', 'jobFromHash');
+  assert.equal(jobFromHash('#job=12-x'), '12-x');
+  assert.equal(jobFromHash('#job=a%20b'), 'a b');
+  for (const hash of ['#job=%E0%A4%A', '#job=', '#jobs=1', 'job=1', '', null, [null], 7, undefined, ['#job=1']]) assert.equal(jobFromHash(hash), null, String(hash));
+});
+
+const NO_OUTSIDE = () => ({ usage: [], verdicts: [], sloppyWork: [], approval: null, files: [] });
+const UNREADABLE_ROWS = { summary: '', groups: [{ head: 'The job record could not be read.', lines: [], files: [] }] };
+const noVisitsRows = (summary) => ({ summary, groups: [{ head: 'No stage visits recorded.', lines: [], files: [] }] });
+
+test('timelineRows: TL1 as one group per visit and one for what fits no visit (#106 AC14)', () => {
+  const timelineRows = loadPageFunction('function timelineRows(t) {', 'timelineRows', true);
+  const g = (head, lines, files) => ({ head, lines, files });
+  assert.deepEqual(timelineRows(jobTimeline(TL1, TL1_FILES, PRICING, 0)), {
+    summary: 'round 2 · gate failures 0 · merged by human · files changed 3',
+    groups: [
+      g('intake · factory-intake · 2026-12-01 10:00 UTC · 5m', ['usage not recorded'], ['intake.md', 'issue.md']),
+      g('spec · factory-spec · 2026-12-01 10:05 UTC · 10m', ['model-a · 3k tokens · ~$0.00'], []),
+      g('spec check · factory-grill · 2026-12-01 10:15 UTC · 5m', ['usage not recorded'], ['grill-1.md']),
+      g('spec · factory-spec · 2026-12-01 10:20 UTC · 10m', ['model-a · 1k tokens · ~$0.00', 'spec has gaps: see grill-1.md'], ['spec-1.md', 'spec.md']),
+      g('build · factory-builder · 2026-12-01 10:30 UTC · 20m', ['opus · legacy 5k tokens', 'sloppy work: run-claim-unbacked (1 claim, line 4)'], []),
+      g('gate · no agent · 2026-12-01 10:50 UTC · 2m', [], ['gate-1.md']),
+      g('review · factory-reviewer-code, factory-reviewer-qa · 2026-12-01 10:52 UTC · 8m', ['model-b · 200 tokens · unpriced 200 tokens', 'round 1 code pass: fine', 'round 1 qa fail: AC3 has no test'], []),
+      g('build · factory-builder · 2026-12-01 11:00 UTC · 20m', ['usage not recorded', 'rework after review: qa'], []),
+      g('needs-human · no agent · 2026-12-01 11:20 UTC · 10m', ['Blocked by an agent. See the job files.'], []),
+      g('build · factory-builder · 2026-12-01 11:30 UTC · 5m', ['usage not recorded', 'human feedback 1'], ['build-1.md', 'build-2.md', 'feedback-1.md', 'pr.md']),
+      g('review · factory-reviewer-qa · 2026-12-01 11:35 UTC · 5m', ['usage not recorded', 'round 2 qa pass'], ['review-1-qa.md']),
+      g('approve · factory-approver · 2026-12-01 11:40 UTC · 5m', ['usage not recorded', 'approval decided by code: Touches protected paths: factory/lib/core.mjs'], ['decision.md']),
+      g('merged · no agent · 2026-12-01 11:45 UTC · 0s', ['merged by human'], []),
+      g('Not tied to a stage visit', ['orchestrator · model-a · 20 tokens · ~$0.00', 'build · model-a · 2 tokens · ~$0.00', 'round 3 code pass', 'sloppy work: gate-stall'], ['brief.md', 'design.md', 'feedback-2.md']),
+    ],
+  });
+  assert.deepEqual(timelineRows(jobTimeline(...M1_ARGS)), { summary: '', groups: [
+    g('spec · factory-spec · time not recorded · duration not recorded', ['usage not recorded'], ['spec.md']),
+    g('build · factory-builder · 2026-12-01 10:00 UTC · 30m', ['usage not recorded'], []),
+  ] });
+});
+
+test('timelineRows: an unreadable timeline and an empty one, and lines for every kind of fact (#106 AC14)', () => {
+  const timelineRows = loadPageFunction('function timelineRows(t) {', 'timelineRows', true);
+  assert.deepEqual(timelineRows(jobTimeline({}, [], {}, 0)), noVisitsRows(''));
+  assert.deepEqual(timelineRows({ visits: [], outside: NO_OUTSIDE() }), noVisitsRows(''));
+  assert.deepEqual(timelineRows({ round: 4, mergedBy: null, visits: [], outside: NO_OUTSIDE() }), noVisitsRows('round 4'));
+  for (const [i, t] of [null, [null], 7, undefined, 'x', jobTimeline(null, null, null, null), { unreadable: false, visits: null },
+    { visits: [], outside: { ...NO_OUTSIDE(), usage: null } }, { visits: [], outside: { ...NO_OUTSIDE(), files: 'x' } }, { visits: [], outside: [] },
+    { visits: [null], outside: NO_OUTSIDE() }, { visits: [], get outside() { throw new Error('x'); } }].entries()) {
+    assert.deepEqual(timelineRows(t), UNREADABLE_ROWS, 'case ' + i);
+  }
+  const gate = { stage: 'gate', at: 7, ms: null, note: null, agents: [], models: [], usage: null, files: [], verdicts: [], sloppyWork: [], approval: null };
+  assert.deepEqual(timelineRows({ visits: [gate], outside: NO_OUTSIDE() }), { summary: '', groups: [{ head: 'gate · no agent · time not recorded · duration not recorded', lines: [], files: [] }] });
+  for (const at of [[], null, 'yesterday']) assert.match(timelineRows({ visits: [{ ...gate, at }], outside: NO_OUTSIDE() }).groups[0].head, /time not recorded/);
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, messages: 0, cost: null, unpriced: {}, premiumMessages: 0, legacyTokens: 0, legacyCost: null };
+  const approval = { decidedBy: 'approver', recommendation: 'merge', reason: 'all green', escalations: ['a', 'b'] };
+  const outside = { ...NO_OUTSIDE(), usage: [{ stage: 'retro', models: [], usage }], approval };
+  assert.deepEqual(timelineRows({ visits: [], outside }).groups, [{ head: 'Not tied to a stage visit', lines: ['retro · no tokens', 'approval decided by approver, recommends merge: a; b. all green'], files: [] }]);
+  assert.deepEqual(timelineRows({ visits: [], outside: { ...NO_OUTSIDE(), approval: { decidedBy: null, recommendation: null, reason: '', escalations: [] } } }).groups[0].lines, ['approval']);
+});
+
+test('the dashboard dialog shows the timeline, opened by #job= links, through text nodes only (#106 AC15)', () => {
+  const html = DASHBOARD();
+  for (const s of ['<p class="summary" id="d-summary"></p>', '<ol class="timeline" id="d-timeline" aria-label="Job timeline"></ol>', '<pre id="d-text"></pre>',
+    "'/api/timeline?job=' + encodeURIComponent(id)", "addEventListener('hashchange', showFromHash)", "location.hash = 'job=' + encodeURIComponent(job.id)",
+    "dlg.addEventListener('close'", "history.replaceState(null, '', location.pathname + location.search)", "'/api/file?job=' + encodeURIComponent(id)",
+    'Pick a file to read it.', 'Loading…', 'No job with this id.', 'The dashboard could not read this job.', 'Dashboard server is not responding']) {
+    assert.ok(html.includes(s), s);
+  }
+  assert.match(html, /^showFromHash\(\);\r?$/m, 'the fragment is read once at load');
+  assert.ok(!html.includes('d-files'), 'the old file list is gone');
+  assert.doesNotMatch(html, /innerHTML/);
+});
+
 // Earlier spec check items (#252): every item of an earlier round that still counts, under an id the factory makes,
 // quoted in the round 2+ spec check brief.
 const GRILL1_LINES = [
