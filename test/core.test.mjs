@@ -54,6 +54,8 @@ import {
   atlasHash,
   atlasLimit,
   atlasModulePaths,
+  atlasProseState,
+  atlasProseText,
   atlasStaleness,
   autoAnswerCount,
   benchFailure,
@@ -180,10 +182,12 @@ import {
   priceRecord,
   promotionOf,
   promotionTicket,
+  readAtlasProse,
   readLessonSet,
   readNotes,
   refreshAtlas,
   relativeLinks,
+  removeAtlasProse,
   removeNote,
   renderAtlas,
   renderBrief,
@@ -217,6 +221,7 @@ import {
   scanDiff,
   scanSecrets,
   selectLessons,
+  setAtlasProse,
   sharedPaths,
   sizeBand,
   skippedCheckRows,
@@ -17406,4 +17411,222 @@ test('research notes: DEFAULT_CONFIG.notes sits after atlas (#320 AC22)', () => 
   assert.deepEqual(DEFAULT_CONFIG.notes, { freshDays: 90 });
   const keys = Object.keys(DEFAULT_CONFIG);
   assert.equal(keys[keys.indexOf('atlas') + 1], 'notes');
+});
+
+// ---------------------------------------------------------------- module prose (#323)
+
+const PROSE_H = 'a'.repeat(64);
+const PROSE_NOW = '2026-12-11T10:00:00.000Z';
+const PROSE_TOKEN = 'gh' + 'p_' + 'A'.repeat(36);
+const PROSE_RECORD = { path: 'src/a.mjs', sha256: PROSE_H, purpose: 'Defines a.', conventions: ['One export.', 'No imports.'], job: null, recordedAt: PROSE_NOW };
+const PROSE_STORE = `${JSON.stringify({ version: 1, modules: [PROSE_RECORD] }, null, 2)}${ATLAS_LF}`;
+/** The reader's problem for a store holding these records. */
+const proseStoreProblem = (...records) => readAtlasProse(JSON.stringify({ version: 1, modules: records })).problem;
+const proseInput = (over = {}) => ({ path: 'src/a.mjs', sha256: PROSE_H, purpose: 'Adds.', conventions: [], job: null, modulePaths: ['src/a.mjs'], ...over });
+/** setAtlasProse's refusal for an input with these fields changed, or null when it records. */
+const proseRefusal = (over, now = PROSE_NOW, modules = []) => {
+  try { setAtlasProse(modules, proseInput(over), now); } catch (e) { return e.message; }
+  return null;
+};
+const notRecorded = (problems) => `The prose was not recorded: ${problems}.`;
+
+test('module prose: readAtlasProse reads the store and never throws (#323 AC1)', () => {
+  assert.deepEqual(readAtlasProse(null), { ok: true, modules: [] });
+  assert.deepEqual(readAtlasProse([null]), { ok: false, problem: 'the store is not text' });
+  const problems = [
+    ['{', 'not valid JSON'],
+    ['[]', 'the top level is not an object'],
+    ['{"version":2,"modules":[]}', 'version 2 was written by a newer factory; this one reads version 1'],
+    ['{"version":"1","modules":[]}', 'version is not 1'],
+    ['{"version":1,"modules":{}}', 'modules is not a list'],
+  ];
+  for (const [text, problem] of problems) assert.deepEqual(readAtlasProse(text), { ok: false, problem }, text);
+  assert.deepEqual(readAtlasProse(PROSE_STORE), { ok: true, modules: JSON.parse(PROSE_STORE).modules });
+  const leaked = readAtlasProse(JSON.stringify({ version: 1, modules: [{ ...PROSE_RECORD, purpose: 'Key ' + PROSE_TOKEN }] }));
+  assert.deepEqual(leaked, { ok: false, problem: 'module 1: purpose: github-token' });
+  assert.equal(readAtlasProse(`{"${PROSE_TOKEN}"`).problem, 'not valid JSON');
+});
+
+test('module prose: the reader checks each record in field order and refuses the whole store on the first problem (#323 AC2)', () => {
+  const pins = [
+    [null, 'not an object'],
+    [{ ...PROSE_RECORD, path: '../x' }, 'path is not a repository path'],
+    [{ ...PROSE_RECORD, path: '/x' }, 'path is not a repository path'],
+    [{ ...PROSE_RECORD, path: 'src//a.mjs' }, 'path is not a repository path'],
+    [{ ...PROSE_RECORD, path: 'src' + String.fromCharCode(92) + 'a.mjs' }, 'path is not a repository path'],
+    [{ ...PROSE_RECORD, sha256: 'A'.repeat(64) }, 'sha256 is not 64 lower-case hex digits'],
+    [{ ...PROSE_RECORD, purpose: '' }, 'purpose is empty'],
+    [{ ...PROSE_RECORD, conventions: ['ok', 'c'.repeat(201)] }, 'convention 2 is 201 characters; the cap is 200'],
+    [{ ...PROSE_RECORD, conventions: 'x' }, 'conventions is not a list'],
+    [{ ...PROSE_RECORD, conventions: ['a', 'b', 'c', 'd', 'e', 'f'] }, 'there are 6 conventions; at most 5'],
+    [{ ...PROSE_RECORD, job: 7 }, 'job is neither null nor text'],
+    [{ ...PROSE_RECORD, recordedAt: 'x' }, 'recordedAt is not a date'],
+    [{ ...PROSE_RECORD, sha256: 'A'.repeat(64), purpose: 'p'.repeat(201) }, 'sha256 is not 64 lower-case hex digits'],
+  ];
+  for (const [record, problem] of pins) assert.equal(proseStoreProblem(record), `module 1: ${problem}`, JSON.stringify(record));
+  assert.equal(proseStoreProblem(PROSE_RECORD, { ...PROSE_RECORD }), 'module 2: the path is already module 1');
+  assert.equal(proseStoreProblem({ ...PROSE_RECORD, path: 'src/b.mjs' }, null), 'module 2: not an object');
+  const extra = { ...PROSE_RECORD, extra: 1 };
+  assert.deepEqual(readAtlasProse(JSON.stringify({ version: 1, modules: [extra] })), { ok: true, modules: [extra] });
+  assert.equal(atlasProseText([extra]), PROSE_STORE);
+});
+
+test('module prose: atlasProseText sorts by path and writes the six keys in order (#323 AC3)', () => {
+  const record = (path) => ({ recordedAt: PROSE_NOW, job: null, conventions: [], purpose: 'P.', sha256: PROSE_H, path, other: true });
+  const text = atlasProseText([record('src/b.mjs'), record('src/a.mjs'), record('Z.md')]);
+  const sorted = ['Z.md', 'src/a.mjs', 'src/b.mjs'].map((path) => ({ path, sha256: PROSE_H, purpose: 'P.', conventions: [], job: null, recordedAt: PROSE_NOW }));
+  assert.equal(text, `${JSON.stringify({ version: 1, modules: sorted }, null, 2)}${ATLAS_LF}`);
+  assert.deepEqual(Object.keys(JSON.parse(text).modules[0]), ['path', 'sha256', 'purpose', 'conventions', 'job', 'recordedAt']);
+  assert.deepEqual(readAtlasProse(atlasProseText([sorted[2], sorted[0], sorted[1]])), { ok: true, modules: sorted });
+});
+
+test('module prose: setAtlasProse trims, records and replaces by path (#323 AC4)', () => {
+  const given = [];
+  const input = { path: 'src/a.mjs', sha256: PROSE_H, purpose: '  Adds two numbers.  ', conventions: [' Pure. ', 'One export.'], job: 'j1', modulePaths: ['src/a.mjs'] };
+  const { modules, record } = setAtlasProse(given, input, PROSE_NOW);
+  assert.deepEqual(record, { path: 'src/a.mjs', sha256: PROSE_H, purpose: 'Adds two numbers.', conventions: ['Pure.', 'One export.'], job: 'j1', recordedAt: PROSE_NOW });
+  assert.deepEqual(modules, [record]);
+  assert.deepEqual(given, []);
+  assert.equal(setAtlasProse([], { ...input, purpose: ' Two  Words ' }, PROSE_NOW).record.purpose, 'Two  Words');
+  for (const job of [undefined, null]) {
+    const r = setAtlasProse([], { ...input, conventions: undefined, job }, PROSE_NOW).record;
+    assert.deepEqual([r.conventions, r.job], [[], null]);
+  }
+  const old = (path) => ({ path, sha256: 'b'.repeat(64), purpose: 'Old.', conventions: [], job: null, recordedAt: PROSE_NOW });
+  const store = [old('src/b.mjs'), old('src/a.mjs')];
+  const replaced = setAtlasProse(store, { ...input, modulePaths: ['src/a.mjs', 'src/b.mjs'] }, PROSE_NOW);
+  assert.deepEqual(replaced.modules, [replaced.record, old('src/b.mjs')]);
+  assert.deepEqual(store, [old('src/b.mjs'), old('src/a.mjs')]);
+});
+
+test('module prose: setAtlasProse refuses in order, by field and rule, never quoting the text (#323 AC5)', () => {
+  assert.throws(() => setAtlasProse(null, proseInput(), PROSE_NOW), { message: 'The store is not a list of module prose.' });
+  assert.throws(() => setAtlasProse(null, proseInput({ path: 'src/zz.mjs' }), 'x'), { message: 'The store is not a list of module prose.' });
+  assert.equal(proseRefusal({ path: 'src/b.mjs' }), notRecorded('the atlas does not hold src/b.mjs'));
+  assert.equal(proseRefusal({ modulePaths: 'src/a.mjs' }), notRecorded('the atlas does not hold src/a.mjs'));
+  assert.equal(proseRefusal({ path: 7 }), notRecorded('the atlas does not hold the path given'));
+  for (const path of [PROSE_TOKEN, 'a' + String.fromCharCode(10) + 'b', 'p'.repeat(201)]) {
+    assert.equal(proseRefusal({ path }), notRecorded('the atlas does not hold the path given'), path.length);
+  }
+  assert.equal(proseRefusal({ path: 'src/b.mjs', sha256: null, purpose: '' }, 'x'), notRecorded('the atlas does not hold src/b.mjs'));
+  for (const now of ['x', 5, null]) assert.equal(proseRefusal({}, now), notRecorded('the time is not a date'));
+  const LF = String.fromCharCode(10);
+  const emoji = String.fromCodePoint(0x1F600).repeat(200);
+  assert.equal(emoji.length, 400);
+  assert.equal(proseRefusal({ purpose: emoji }), null);
+  const pins = [
+    [{ purpose: undefined }, 'purpose is not text'],
+    [{ purpose: '   ' }, 'purpose is empty'],
+    [{ purpose: 'p'.repeat(201) }, 'purpose is 201 characters; the cap is 200'],
+    [{ purpose: 'a' + LF + 'b' }, 'purpose holds a line break or control character'],
+    [{ purpose: 'a' + String.fromCharCode(0x2028) + 'b' }, 'purpose holds a line break or control character'],
+    [{ purpose: 'a' + String.fromCharCode(9) + 'b' }, 'purpose holds a line break or control character'],
+    [{ purpose: 'Key ' + PROSE_TOKEN }, 'purpose: github-token'],
+    [{ purpose: 'mail a@b.example.com' }, 'purpose: email-address'],
+    [{ conventions: ['a', 'b', 'c', 'd', 'e', 'f'] }, 'there are 6 conventions; at most 5'],
+    [{ conventions: ['a', 'b', 'c', 'd', 'e', ''] }, 'there are 6 conventions; at most 5; convention 6 is empty'],
+    [{ conventions: ['ok', ''] }, 'convention 2 is empty'],
+    [{ conventions: 'x' }, 'conventions is not a list'],
+    [{ job: 7 }, 'job is neither null nor text'],
+    [{ sha256: 'x' }, 'sha256 is not 64 lower-case hex digits'],
+    [{ purpose: 'p'.repeat(201), conventions: [''] }, 'purpose is 201 characters; the cap is 200; convention 1 is empty'],
+  ];
+  for (const [over, problems] of pins) assert.equal(proseRefusal(over), notRecorded(problems), JSON.stringify(over));
+  assert.equal(proseRefusal({ purpose: 'Key ' + PROSE_TOKEN }).includes(PROSE_TOKEN), false);
+});
+
+test('module prose: removeAtlasProse drops one record and keeps the rest in order (#323 AC6)', () => {
+  const rec = (path) => ({ ...PROSE_RECORD, path });
+  const store = [rec('src/a.mjs'), rec('src/b.mjs'), rec('src/c.mjs')];
+  assert.deepEqual(removeAtlasProse(store, 'src/b.mjs'), { modules: [rec('src/a.mjs'), rec('src/c.mjs')], record: rec('src/b.mjs') });
+  assert.equal(store.length, 3);
+  assert.throws(() => removeAtlasProse({}, 'src/a.mjs'), { message: 'The store is not a list of module prose.' });
+  assert.throws(() => removeAtlasProse(store, 'src/zz.mjs'), { message: 'No module prose for src/zz.mjs.' });
+  assert.throws(() => removeAtlasProse(store, PROSE_TOKEN), { message: 'No module prose for the path given.' });
+  assert.deepEqual(removeAtlasProse([rec('notes/x.txt')], 'notes/x.txt').modules, []);
+});
+
+test('module prose: atlasProseState is current exactly when the stamp equals the entry hash, and never throws (#323 AC7)', () => {
+  assert.equal(atlasProseState({ ...PROSE_RECORD, recordedAt: '2000-01-01T00:00:00.000Z' }, PROSE_H), 'current');
+  assert.equal(atlasProseState({ ...PROSE_RECORD, recordedAt: '2099-01-01T00:00:00.000Z' }, 'b'.repeat(64)), 'stale');
+  assert.equal(atlasProseState({ ...PROSE_RECORD, sha256: 'x' }, 'x'), 'stale');
+  assert.equal(atlasProseState(null, PROSE_H), 'stale');
+  assert.equal(atlasProseState([null], [null]), 'stale');
+  assert.equal(atlasProseState(Object.defineProperty({}, 'sha256', { get() { throw new Error('x'); } }), PROSE_H), 'stale');
+});
+
+const PROSE_README = { path: 'README.md', sha256: '1'.repeat(64), bytes: 12, purpose: null, names: null, withheld: null };
+const proseEntry = (x, purpose = null) => ({ path: `src/${x}.mjs`, sha256: x.repeat(64), bytes: 10, purpose, names: [{ name: 'x', line: 1, exported: true, callers: [] }], withheld: null });
+const PROSE_ATLAS = { version: 1, entries: [PROSE_README, proseEntry('a', 'Adds.'), proseEntry('b'), proseEntry('c')] };
+const R_A = { path: 'src/a.mjs', sha256: 'a'.repeat(64), purpose: 'Adds two numbers.', conventions: ['Pure: no I/O.', 'Exports one name.'], job: null, recordedAt: '2000-01-01T00:00:00.000Z' };
+const R_B = { path: 'src/b.mjs', sha256: 'e'.repeat(64), purpose: 'Old purpose.', conventions: [], job: 'j1', recordedAt: '2099-01-01T00:00:00.000Z' };
+const R_README = { path: 'README.md', sha256: '1'.repeat(64), purpose: 'The front page.', conventions: [], job: null, recordedAt: '2000-01-01T00:00:00.000Z' };
+const OTHER_VERSION = 'The recorded purpose and conventions are for another version of this file, so they are not shown.';
+const X_LINE = '- `x` (line 1): no callers found';
+const proseText = (options) => renderAtlas(PROSE_ATLAS, DEFAULT_CONFIG, options).text;
+const R_A_LINES = ['Purpose (recorded by an agent): Adds two numbers.', '- Convention: Pure: no I/O.', '- Convention: Exports one name.'];
+
+test('module prose: renderAtlas shows current prose, the other-version line for stale prose, and a block for a non-source (#323 AC8)', () => {
+  assert.deepEqual(renderAtlas(PROSE_ATLAS, DEFAULT_CONFIG, { prose: [R_A, R_B, R_README] }), {
+    text: lf(...ATLAS_HEADER(), '', '## README.md', '', 'Size: 12 bytes.', 'Purpose (recorded by an agent): The front page.', '',
+      '## src/a.mjs', '', 'Adds.', ...R_A_LINES, X_LINE, '', '## src/b.mjs', '', OTHER_VERSION, X_LINE, '', '## src/c.mjs', '', X_LINE),
+    reason: null, secrets: [], dropped: [], limit: 40000,
+  });
+  // A non-source with no whole-number size has no size line; render order follows options.paths when given.
+  const unsized = { version: 1, entries: [{ ...PROSE_README, bytes: -1 }, proseEntry('c')] };
+  assert.equal(renderAtlas(unsized, DEFAULT_CONFIG, { prose: [R_README], paths: ['src/c.mjs', 'README.md'] }).text,
+    lf(...ATLAS_HEADER(), '', '## src/c.mjs', '', X_LINE, '', '## README.md', '', 'Purpose (recorded by an agent): The front page.'));
+});
+
+test('module prose: a withheld entry keeps its line and gets the prose after it (#323 AC8a)', () => {
+  const W = { path: 'src/w.mjs', sha256: 'f'.repeat(64), bytes: 10, purpose: null, names: null, withheld: ['github-token'] };
+  const R_W = { path: 'src/w.mjs', sha256: 'f'.repeat(64), purpose: 'Holds a fixture key.', conventions: ['Test only.'], job: null, recordedAt: '2000-01-01T00:00:00.000Z' };
+  const R_README_OLD = { ...R_README, sha256: '2'.repeat(64) };
+  const withheld = ['## src/w.mjs', '', "The secrets scan withheld this file's text (github-token)."];
+  const shown = renderAtlas({ version: 1, entries: [W, PROSE_README] }, DEFAULT_CONFIG, { prose: [R_W, R_README_OLD] });
+  assert.equal(shown.reason, null);
+  assert.equal(shown.text, lf(...ATLAS_HEADER(), '', ...withheld, 'Purpose (recorded by an agent): Holds a fixture key.', '- Convention: Test only.', '',
+    '## README.md', '', 'Size: 12 bytes.', OTHER_VERSION));
+  const stale = renderAtlas({ version: 1, entries: [W] }, DEFAULT_CONFIG, { prose: [{ ...R_W, sha256: '0'.repeat(64) }] });
+  assert.equal(stale.text, lf(...ATLAS_HEADER(), '', ...withheld, OTHER_VERSION));
+});
+
+test('module prose: with no usable prose renderAtlas gives today\'s output (#323 AC9)', () => {
+  const plain = renderAtlas(PROSE_ATLAS, DEFAULT_CONFIG);
+  assert.ok(plain.text.endsWith(lf('', '## Other files', '', '- README.md (12 bytes)')));
+  for (const options of [undefined, {}, { prose: null }, { prose: [null] }, { prose: 'x' }, { prose: [] }]) {
+    assert.deepEqual(renderAtlas(PROSE_ATLAS, DEFAULT_CONFIG, options), plain, JSON.stringify(options));
+  }
+  assert.deepEqual(renderAtlas(PROSE_ATLAS, DEFAULT_CONFIG, [null]), plain);
+  assert.equal(renderAtlas(null, null, { prose: [R_A] }).reason, 'unreadable');
+});
+
+test('module prose: the renderer uses the first record per path that passes the record check, each read in its own try (#323 AC10)', () => {
+  const aBlock = (options) => { const text = proseText(options); return text.slice(text.indexOf('## src/a.mjs'), text.indexOf('## src/b.mjs')); };
+  assert.ok(aBlock({ prose: [R_A, { ...R_A, purpose: 'Second.' }] }).includes('Adds two numbers.'));
+  assert.ok(!aBlock({ prose: [R_A, { ...R_A, purpose: 'Second.' }] }).includes('Second.'));
+  assert.ok(aBlock({ prose: [{ ...R_A, purpose: 'p'.repeat(201) }, R_A] }).includes('Purpose (recorded by an agent): Adds two numbers.'));
+  const keyed = renderAtlas(PROSE_ATLAS, DEFAULT_CONFIG, { prose: [{ ...R_A, purpose: 'Key ' + PROSE_TOKEN }] });
+  assert.equal(keyed.reason, null);
+  assert.deepEqual(keyed, renderAtlas(PROSE_ATLAS, DEFAULT_CONFIG));
+  assert.deepEqual(renderAtlas(PROSE_ATLAS, DEFAULT_CONFIG, { prose: [{ ...R_A, path: 'src/zz.mjs' }] }), renderAtlas(PROSE_ATLAS, DEFAULT_CONFIG));
+  const throwing = Object.defineProperty({ ...R_A }, 'sha256', { get() { throw new Error('x'); }, enumerable: true });
+  const read = renderAtlas(PROSE_ATLAS, DEFAULT_CONFIG, { prose: [throwing, R_A] });
+  assert.equal(read.reason, null);
+  assert.ok(read.text.includes('Purpose (recorded by an agent): Adds two numbers.'));
+});
+
+test('module prose: prose counts against the cap as part of its entry\'s block (#323 AC11)', () => {
+  const A = proseEntry('a', 'Adds.');
+  assert.deepEqual(renderAtlas({ version: 1, entries: [A] }, { atlas: { maxBytes: 300 } }).dropped, []);
+  assert.deepEqual(renderAtlas({ version: 1, entries: [A] }, { atlas: { maxBytes: 300 } }, { prose: [R_A] }).dropped, ['src/a.mjs']);
+});
+
+test('module prose: jobAtlas copies the records once and passes them to renderAtlas (#323 AC12)', () => {
+  for (const prose of [null, [null], [() => 1]]) assert.deepEqual(jobAtlas(JA_STORED, JA_CURRENT, DEFAULT_CONFIG, prose), JA_RESULT, String(prose));
+  const record = (path, sha256) => ({ path, sha256, purpose: 'A.', conventions: [], job: null, recordedAt: '2000-01-01T00:00:00.000Z' });
+  const shown = jobAtlas(JA_STORED, JA_CURRENT, DEFAULT_CONFIG, [record('src/a.mjs', 'a'.repeat(64)), record('src/c.mjs', 'c'.repeat(64))]);
+  assert.equal(shown.text, JA_RESULT.text.replace(`## src/a.mjs${ATLAS_LF}${ATLAS_LF}`, `## src/a.mjs${ATLAS_LF}${ATLAS_LF}Purpose (recorded by an agent): A.${ATLAS_LF}`));
+  assert.equal(shown.text.includes('src/c.mjs' + ATLAS_LF + ATLAS_LF + 'Purpose'), false);
+  assert.equal(jobAtlas(null, null, { atlas: { maxBytes: 0 } }, null).reason, 'off');
 });

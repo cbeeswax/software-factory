@@ -76,7 +76,7 @@ The full table of commands, and how to keep the factory running unattended, are 
 ## Documentation
 
 - [How it works](docs/how-it-works.md): the stages, the kinds of job, the reviewers, splitting big work, talking to the factory on the ticket, and every command.
-- [How it learns](docs/learning.md): how mistakes become lessons in later briefs, how to teach it one yourself, and research notes kept with their source and date.
+- [How it learns](docs/learning.md): how mistakes become lessons in later briefs, how to teach it one yourself, and research notes kept with their source and date, and module prose kept with its file's hash.
 - [Claude Code, GitHub Copilot and agent skills](docs/copilot.md): installing and upgrading, what each harness reads, and which skills each stage uses.
 - [Configuration](docs/configuration.md): every setting with its default, checks, project slop rules, the product charter and sources of work.
 - [Before you trust it with production](docs/production.md): what to leave off at first, costs, known gaps, where it stops for a human, and the benchmark.

@@ -1,7 +1,7 @@
 // Everything that touches the outside world: the filesystem, git, gh, and shell commands.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_CONFIG,
@@ -45,9 +45,8 @@ export function saveLessons(lessons, rendered) {
 /** A filesystem error's code, without its message, which holds an absolute path: e.code when it is a non-empty string, else unknown. */
 export const errorCode = (e) => (typeof e?.code === 'string' && e.code ? e.code : 'unknown');
 
-// Research notes (#320): committed like the lessons. job.mjs note is the only writer, and only while it holds NOTES_LOCK.
+// Research notes (#320): committed like the lessons. job.mjs note is the only writer, and only while it holds notes.json.lock (withNotesLock).
 export const NOTES_FILE = join(MEMORY_DIR, 'notes.json');
-const NOTES_LOCK = `${NOTES_FILE}.lock`;
 
 /** notes.json's text, or null when there is no file. Any other read error is thrown. */
 export function readNotesFile() {
@@ -61,53 +60,82 @@ function alive(pid) {
 }
 
 /**
- * Takes NOTES_LOCK: true when this process now holds it, false when a live note command does. The lock is created with
+ * Takes `<file>.lock`: true when this process now holds it, false when a live command does. The lock is created with
  * its content in one step (a temp file hard-linked into place), so a lock that cannot be read really is broken; a
  * broken, old or dead one is removed and the create tried once more. Any other filesystem error is thrown.
  */
-function takeNotesLock() {
-  const tmp = `${NOTES_LOCK}.${process.pid}.tmp`;
+function takeFileLock(lock) {
+  const tmp = `${lock}.${process.pid}.tmp`;
   const create = () => {
     writeFileSync(tmp, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
-    try { linkSync(tmp, NOTES_LOCK); return true; } catch (e) { if (e.code === 'EEXIST') return false; throw e; } finally { unlinkSync(tmp); }
+    try { linkSync(tmp, lock); return true; } catch (e) { if (e.code === 'EEXIST') return false; throw e; } finally { unlinkSync(tmp); }
   };
   if (create()) return true;
   let text = null;
-  try { text = readFileSync(NOTES_LOCK, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  try { text = readFileSync(lock, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   if (text !== null) {
     if (notesLockHeld(text, Date.now(), alive)) return false;
-    try { unlinkSync(NOTES_LOCK); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    try { unlinkSync(lock); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
   return create();
 }
 
-/** Runs fn() while holding NOTES_LOCK, and returns what it returns. The lock is removed afterwards while it still names this process. */
-export function withNotesLock(fn) {
+/**
+ * Runs fn() while holding `<file>.lock`, for a memory file under factory/memory written by the `command` command, and
+ * returns what it returns. The lock is removed afterwards while it still names this process.
+ */
+export function withFileLock(file, command, fn) {
+  const lock = `${file}.lock`;
+  const name = `factory/memory/${basename(file)}`;
   let taken;
   try {
     mkdirSync(MEMORY_DIR, { recursive: true });
-    taken = takeNotesLock();
+    taken = takeFileLock(lock);
   } catch (e) {
-    throw new Error(`Could not take factory/memory/notes.json.lock (${errorCode(e)}); nothing was changed.`);
+    throw new Error(`Could not take ${name}.lock (${errorCode(e)}); nothing was changed.`);
   }
-  if (!taken) throw new Error('Another note command is writing factory/memory/notes.json; run this one again.');
+  if (!taken) throw new Error(`Another ${command} command is writing ${name}; run this one again.`);
   try {
     return fn();
   } finally {
-    try { if (JSON.parse(readFileSync(NOTES_LOCK, 'utf8')).pid === process.pid) unlinkSync(NOTES_LOCK); } catch { /* another process's lock, or none: leave it */ }
+    try { if (JSON.parse(readFileSync(lock, 'utf8')).pid === process.pid) unlinkSync(lock); } catch { /* another process's lock, or none: leave it */ }
+  }
+}
+
+/** Runs withFileLock for notes.json with the note command's messages, and returns what fn() returns. */
+export function withNotesLock(fn) {
+  return withFileLock(NOTES_FILE, 'note', fn);
+}
+
+/** Replaces `file` with text through a temp file named for this process; on a failure the temp file is removed and the error thrown. */
+function replaceFile(file, text) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, text);
+    renameSync(tmp, file);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch { /* never written */ }
+    throw e;
   }
 }
 
 /** Replaces notes.json with text through a temp file named for this process; on a failure the temp file is removed and the error thrown. */
 export function saveNotes(text) {
-  const tmp = `${NOTES_FILE}.${process.pid}.tmp`;
-  try {
-    writeFileSync(tmp, text);
-    renameSync(tmp, NOTES_FILE);
-  } catch (e) {
-    try { unlinkSync(tmp); } catch { /* never written */ }
-    throw e;
-  }
+  replaceFile(NOTES_FILE, text);
+}
+
+// Module prose (#323): committed like the notes, beside the atlas and never inside it. job.mjs prose is the only
+// writer, and only while it holds the file's lock (withFileLock).
+export const PROSE_FILE = join(MEMORY_DIR, 'atlas-prose.json');
+
+/** atlas-prose.json's text, or null when there is no file. Any other read error is thrown. */
+export function readAtlasProseFile() {
+  try { return readFileSync(PROSE_FILE, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+}
+
+/** Replaces atlas-prose.json with text through a temp file named for this process; on a failure the error is thrown. */
+export function saveAtlasProse(text) {
+  replaceFile(PROSE_FILE, text);
 }
 
 /** The factory's config as the main checkout has it, or as the checkout at `root` has it. */
