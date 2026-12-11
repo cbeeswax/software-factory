@@ -129,6 +129,8 @@ import {
   isCodeDecision,
   isDependencyManifest,
   isFlag,
+  jobAtlas,
+  jobAtlasNote,
   jobFiles,
   jobOnlyFindings,
   jobRules,
@@ -9116,6 +9118,52 @@ test('context pack: the builder, the reviewers and the approver read context.md 
   }
 });
 
+// Repo atlas readers (#322): the sentences each agent's Inputs bullet for atlas.md must hold.
+const ATLAS_READ = {
+  first: 'Read it, or search it, before you open a file in the worktree, and open a file only when the atlas does not answer your question.',
+  worktree: 'Wherever the atlas and the worktree differ, the worktree is right.',
+  narrows: 'It narrows where you look, never what you check.',
+  absent: 'When it is absent (no atlas has been built, `atlas.maxBytes` is 0, the secrets scan stopped it, or it could not be read, checked or written), read the worktree as before.',
+  context: 'Read `context.md` first for what the spec names, and the atlas first for everything else.',
+};
+const ATLAS_BULLET = "- `<job dir>/atlas.md`, when present: the repo atlas, the repository's modules with their exported names, the line each is declared on, and the files that import and use each. "
+  + `${ATLAS_READ.first} Its entries come from the main checkout and were checked against this job's worktree when the job's last command ran: a file that differs is listed under "Changed since the atlas was built" without an entry, and a tracked file the atlas has not seen under "Not in the atlas". `
+  + `${ATLAS_READ.worktree} ${ATLAS_READ.narrows} ${ATLAS_READ.absent}`;
+
+test('repo atlas delivery: every stage that opens code reads atlas.md first, and as before when it is absent (#322 AC20)', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  const withContext = ATLAS_BULLET.replace(ATLAS_READ.first, `${ATLAS_READ.first} ${ATLAS_READ.context}`);
+  for (const [file, after, bullet] of [
+    ['.claude/agents/factory-intake.md', '- `<job dir>/brief-intake.md`', ATLAS_BULLET],
+    ['.claude/agents/factory-decompose.md', '- `<job dir>/brief.md`', ATLAS_BULLET],
+    ['.claude/agents/factory-design.md', '- `<job dir>/brief-design.md`', ATLAS_BULLET],
+    ['.claude/agents/factory-spec.md', '- `<job dir>/brief-spec.md`', ATLAS_BULLET],
+    ['.claude/agents/factory-grill.md', '- `<job dir>/context.md`', withContext],
+    ['.claude/agents/factory-builder.md', '- `<job dir>/context.md`', withContext],
+    ['.claude/agents/factory-approver.md', '- `context.md`', withContext],
+    ['factory/REVIEW_CONTRACT.md', '- `<job dir>/context.md`', withContext],
+  ]) {
+    const lines = inputsSection(read(file), file).split('\n');
+    const at = lines.indexOf(bullet);
+    assert.ok(at > 0, `${file}: the atlas.md bullet`);
+    assert.ok(lines[at - 1].startsWith(after), `${file}: directly after ${after}`);
+    assert.equal(lines.filter((l) => l.startsWith('- `<job dir>/atlas.md`')).length, 1, file);
+  }
+  for (const file of ['.claude/agents/factory-scout.md', '.claude/agents/factory-retro.md']) assert.ok(!read(file).includes('atlas.md'), file);
+});
+
+test('repo atlas delivery: DESIGN.md names atlas.md in the Tasks rows of every stage that reads it (#322 AC21)', () => {
+  const rows = readFileSync(new URL('../factory/DESIGN.md', import.meta.url), 'utf8').split(/\r?\n/).filter((l) => l.startsWith('| **'));
+  const rowOf = (task) => rows.find((l) => l.startsWith(`| **${task}** (`));
+  for (const task of ['Explore', 'Decompose', 'Design', 'Spec', 'Spec check', 'Implement', 'Automated review', 'Rework', 'Approve']) assert.ok(rowOf(task).includes('`atlas.md`'), task);
+  for (const task of ['Retro', 'Architecture', 'Ratchet']) assert.ok(!rowOf(task).includes('atlas.md'), task);
+  assert.ok(rowOf('Explore').includes('Reads the ticket, and `atlas.md` first when present.'));
+  for (const task of ['Decompose', 'Design', 'Spec']) assert.equal(rowOf(task).split(' | ')[3].startsWith('Reads `atlas.md` first when present. '), true, task);
+  for (const task of ['Spec check', 'Implement', 'Automated review', 'Rework', 'Approve']) {
+    assert.ok(rowOf(task).includes('Reads `context.md` first for what the spec names and `atlas.md` first for the rest, each when present.'), task);
+  }
+});
+
 test('context pack: inputsSection reads only the one ## Inputs section (#283)', () => {
   const BULLET = `- \`<job dir>/context.md\`, when present: the pack. ${PACK_READ.absent}`;
   const INPUTS_FIXTURE = ['# Fixture agent', '', 'Intro line.', '', '## Inputs', '', '- `<job dir>/spec.md`: what to build.', BULLET, '', '## Next', '', 'Body.', ''].join('\n');
@@ -13029,7 +13077,7 @@ test('brief order: waiting lessons alone say they are below, and close the brief
 test('renderBrief and renderBriefs document the scope (#254 AC11)', () => {
   const source = readFileSync(new URL('../factory/lib/core.mjs', import.meta.url), 'utf8');
   assert.ok(source.includes(" * scope: decideSpecScope's result, shown in the full and grill briefs; null adds nothing."));
-  assert.match(source, /\/\*\* Every brief file a job folder holds[^\n]* scope as renderBrief\. \*\/\r?\nexport function renderBriefs/);
+  assert.match(source, /\/\*\* Every brief file a job folder holds[^\n]* scope and atlas as renderBrief\. \*\/\r?\nexport function renderBriefs/);
 });
 
 test('decideSpecScope: Boundary probes (#254)', () => {
@@ -16527,6 +16575,204 @@ test('repo atlas: refreshAtlas never throws (#321 AC8)', () => {
   assert.deepEqual(refreshAtlas(FIX_ATLAS, failing, DEFAULT_CONFIG), error('error'));
   assert.deepEqual(refreshAtlas(undefined, failing, DEFAULT_CONFIG), error('no-atlas'));
   assert.deepEqual(refreshAtlas(null, failing, DEFAULT_CONFIG), error('unreadable'));
+});
+
+// ---------------------------------------------------------------- repo atlas delivery (#322)
+
+const JA_HASH = (c) => c.repeat(64);
+const JA_ENTRY = (path, sha256) => ({ path, sha256, bytes: 10, purpose: null, names: [{ name: 'x', line: 1, exported: true, callers: [] }] });
+const JA_STORED = { version: 1, entries: [JA_ENTRY('src/a.mjs', JA_HASH('a')), JA_ENTRY('src/b.mjs', JA_HASH('b')), JA_ENTRY('src/c.mjs', JA_HASH('c')), JA_ENTRY('src/d.mjs', JA_HASH('d'))] };
+// src/a.mjs and src/b.mjs unchanged, src/c.mjs changed, src/d.mjs gone, src/n.mjs new.
+const JA_CURRENT = [
+  { path: 'src/a.mjs', sha256: JA_HASH('a') },
+  { path: 'src/b.mjs', sha256: JA_HASH('b') },
+  { path: 'src/c.mjs', sha256: JA_HASH('e') },
+  { path: 'src/n.mjs', sha256: JA_HASH('f') },
+];
+const JA_INTRO = "These files are different in this job's worktree, or gone from it, so their atlas entries are left out. Open them in the worktree:";
+const JA_ENTRY_LINES = (p) => [`## ${p}`, '', '- `x` (line 1): no callers found'];
+const JA_CHANGED = ['## Changed since the atlas was built', '', JA_INTRO, ''];
+const JA_T2 = lf(...ATLAS_HEADER('Size cap: 300 bytes (`atlas.maxBytes`).'), '', ...JA_ENTRY_LINES('src/a.mjs'), '', '## Not in the atlas', '', '- src/n.mjs', '',
+  ...JA_CHANGED, '- src/c.mjs', '- src/d.mjs', '', '## Left out', '', 'The size cap left these out; open them in the checkout:', '', '- src/b.mjs');
+const JA_T4 = lf(...ATLAS_HEADER(), '', ...JA_ENTRY_LINES('src/a.mjs'), '', ...JA_ENTRY_LINES('src/b.mjs'), '', '## Not in the atlas', '', '- src/n.mjs', '',
+  ...JA_CHANGED, '- src/c.mjs', '- src/d.mjs');
+const JA_LISTS = { stale: ['src/c.mjs'], gone: ['src/d.mjs'], missing: ['src/n.mjs'] };
+const JA_RESULT = { text: JA_T4, reason: null, ...JA_LISTS, dropped: [], secrets: [], limit: 40000 };
+const jaNothing = (reason, limit) => ({ text: null, reason, stale: [], gone: [], missing: [], dropped: [], secrets: [], limit });
+/** JA_STORED with the entry at `path` given `purpose`. */
+const jaWithPurpose = (path, purpose) => ({ ...JA_STORED, entries: JA_STORED.entries.map((e) => (e.path === path ? { ...e, purpose } : e)) });
+
+test('repo atlas delivery: renderAtlas without a changed array gives today\'s bytes (#322 AC1)', () => {
+  const plain = renderAtlas(JA_STORED, DEFAULT_CONFIG);
+  for (const options of [{ changed: [] }, { changed: 'src/a.mjs' }, { changed: null }]) {
+    assert.deepEqual(renderAtlas(JA_STORED, DEFAULT_CONFIG, options), plain, JSON.stringify(options));
+  }
+});
+
+test('repo atlas delivery: renderAtlas lists changed paths in their own section, outside the cap (#322 AC2)', () => {
+  const options = { paths: ['src/a.mjs', 'src/b.mjs', 'src/c.mjs', 'src/n.mjs'], changed: ['src/c.mjs', 'src/d.mjs', 'src/c.mjs', 7, ''] };
+  assert.deepEqual(renderAtlas(JA_STORED, { atlas: { maxBytes: 300 } }, options), { text: JA_T2, reason: null, secrets: [], dropped: ['src/b.mjs'], limit: 300 });
+  // The same cap without the option keeps src/a.mjs and drops src/b.mjs too: a changed entry uses none of it.
+  assert.deepEqual(renderAtlas(JA_STORED, { atlas: { maxBytes: 300 } }, { paths: ['src/a.mjs', 'src/b.mjs'] }).dropped, ['src/b.mjs']);
+  // Every entry changed: No entries. under the header, then the section.
+  const all = JA_STORED.entries.map((e) => e.path);
+  assert.equal(renderAtlas(JA_STORED, DEFAULT_CONFIG, { changed: all }).text, lf(...ATLAS_HEADER(), '', 'No entries.', '', ...JA_CHANGED, ...all.map((p) => `- ${p}`)));
+});
+
+test('repo atlas delivery: the secrets scan covers the Changed lines, and the option never throws (#322 AC3)', () => {
+  const path = 'src/' + ATLAS_GHP + '.mjs';
+  assert.deepEqual(renderAtlas(JA_STORED, DEFAULT_CONFIG, { changed: [path] }), { text: null, reason: 'secret', secrets: [{ rule: 'github-token', path }], dropped: [], limit: 40000 });
+  const plain = renderAtlas(JA_STORED, DEFAULT_CONFIG);
+  assert.deepEqual(renderAtlas(JA_STORED, DEFAULT_CONFIG, null), plain);
+  assert.deepEqual(renderAtlas(JA_STORED, DEFAULT_CONFIG, { changed: [null] }), plain);
+});
+
+test('repo atlas delivery: jobAtlas shows only the entries whose hash matches the worktree (#322 AC4)', () => {
+  assert.deepEqual(jobAtlas(JA_STORED, JA_CURRENT, DEFAULT_CONFIG), JA_RESULT);
+  assert.deepEqual(jobAtlas(JA_STORED, JA_CURRENT), JA_RESULT);
+});
+
+test('repo atlas delivery: jobAtlas reasons, first that applies wins (#322 AC5)', () => {
+  const off = { atlas: { maxBytes: 0 } };
+  assert.deepEqual(jobAtlas(undefined, JA_CURRENT, off), jaNothing('off', 0));
+  assert.deepEqual(jobAtlas(null, null, off), jaNothing('off', 0));
+  assert.deepEqual(jobAtlas(undefined, JA_CURRENT, DEFAULT_CONFIG), jaNothing('absent', 40000));
+  const error = jaNothing('error', null);
+  assert.deepEqual(jobAtlas(() => 1, JA_CURRENT), error);
+  assert.deepEqual(jobAtlas(null, [() => 1]), error);
+  for (const [stored, current] of [[null, null], [[null], [null]], ['x', JA_CURRENT], [{ version: 2, entries: [] }, JA_CURRENT]]) {
+    assert.deepEqual(jobAtlas(stored, current), jaNothing('unreadable', 40000), JSON.stringify(stored));
+  }
+  assert.deepEqual(jobAtlas(JA_STORED, null), error);
+  const paths = JA_STORED.entries.map((e) => e.path);
+  assert.deepEqual(jobAtlas(JA_STORED, [null]), {
+    text: lf(...ATLAS_HEADER(), '', 'No entries.', '', ...JA_CHANGED, ...paths.map((p) => `- ${p}`)),
+    reason: null, stale: [], gone: paths, missing: [], dropped: [], secrets: [], limit: 40000,
+  });
+  const defaulted = jobAtlas(JA_STORED, JA_CURRENT, null);
+  const line = 'Size cap: 40000 bytes (the default: `atlas.maxBytes` is not a whole number of 0 or more).';
+  assert.deepEqual(defaulted, { ...JA_RESULT, text: JA_T4.replace('Size cap: 40000 bytes (`atlas.maxBytes`).', line) });
+  assert.equal(jobAtlas({ version: 1, entries: [] }, []).text, lf(...ATLAS_HEADER(), '', 'No entries.'));
+});
+
+test('repo atlas delivery: a secret in a shown entry withholds atlas.md, one in a left-out entry does not (#322 AC6)', () => {
+  const shown = jobAtlas(jaWithPurpose('src/a.mjs', 'Key ' + ATLAS_GHP + '.'), JA_CURRENT, DEFAULT_CONFIG);
+  assert.deepEqual(shown, { text: null, reason: 'secret', ...JA_LISTS, dropped: [], secrets: [{ rule: 'github-token', path: 'src/a.mjs' }], limit: 40000 });
+  assert.ok(holdsNoPiece(JSON.stringify(shown), ATLAS_GHP));
+  assert.deepEqual(jobAtlas(jaWithPurpose('src/c.mjs', 'Key ' + ATLAS_GHP + '.'), JA_CURRENT, DEFAULT_CONFIG), JA_RESULT);
+});
+
+test('repo atlas delivery: jobAtlas reads each argument once, through a structured clone (#322 AC7)', () => {
+  let calls = 0;
+  const once = { version: 1, get entries() { calls++; if (calls > 1) throw new Error('read twice'); return JA_STORED.entries; } };
+  assert.deepEqual(jobAtlas(once, JA_CURRENT), JA_RESULT);
+  const error = jaNothing('error', null);
+  assert.deepEqual(jobAtlas({ version: 1, get entries() { throw new Error('x'); } }, JA_CURRENT), error);
+  assert.deepEqual(jobAtlas(JA_STORED, [{ path: 'src/a.mjs', get sha256() { throw new Error('x'); } }]), error);
+  assert.deepEqual(jobAtlas({ version: 1, entries: [{ ...JA_ENTRY('src/a.mjs', JA_HASH('a')), purpose: () => 1 }] }, JA_CURRENT), error);
+});
+
+test('repo atlas delivery: jobAtlas under a cap gives renderAtlas\'s Left out (#322 AC8)', () => {
+  assert.deepEqual(jobAtlas(JA_STORED, JA_CURRENT, { atlas: { maxBytes: 300 } }), { text: JA_T2, reason: null, ...JA_LISTS, dropped: ['src/b.mjs'], secrets: [], limit: 300 });
+});
+
+test('repo atlas delivery: boundary probes of which stored entries are shown as current (#322 AC9)', () => {
+  const entry = (sha256, path = 'src/a.mjs') => JA_ENTRY(path, sha256);
+  const item = (sha256, path = 'src/a.mjs') => ({ path, sha256 });
+  const CTRL = 'src/a' + String.fromCharCode(1) + '.mjs';
+  const none = { stale: [], gone: [], missing: [] };
+  // [probe, stored entries, current items, heading path or null for hold, lists]
+  const rows = [
+    ['S1 missing', [], [item(JA_HASH('a'))], null, { ...none, missing: ['src/a.mjs'] }],
+    ['S1 twice a then b', [entry(JA_HASH('a')), entry(JA_HASH('b'))], [item(JA_HASH('a'))], 'src/a.mjs', none],
+    ['S1 twice b then a', [entry(JA_HASH('b')), entry(JA_HASH('a'))], [item(JA_HASH('a'))], null, { ...none, stale: ['src/a.mjs'] }],
+    ['S1 stray', [entry('a'.repeat(65))], [item(JA_HASH('a'))], null, { ...none, missing: ['src/a.mjs'] }],
+    ['path any', [entry(JA_HASH('a'), 'lib/x.ts')], [item(JA_HASH('a'), 'lib/x.ts')], 'lib/x.ts', none],
+    ['path control', [entry(JA_HASH('a'), CTRL)], [item(JA_HASH('a'), CTRL)], null, none],
+    ['old any, now any', [entry(JA_HASH('c'))], [item(JA_HASH('c'))], 'src/a.mjs', none],
+    ['S2 missing', [entry(JA_HASH('a'))], [], null, { ...none, gone: ['src/a.mjs'] }],
+    ['S2 twice a then b', [entry(JA_HASH('a'))], [item(JA_HASH('a')), item(JA_HASH('b'))], 'src/a.mjs', none],
+    ['S2 twice b then a', [entry(JA_HASH('a'))], [item(JA_HASH('b')), item(JA_HASH('a'))], null, { ...none, stale: ['src/a.mjs'] }],
+    ['S2 stray', [entry(JA_HASH('a'))], [item(null)], null, { ...none, gone: ['src/a.mjs'] }],
+    ['where same', [entry(JA_HASH('a'))], [item(JA_HASH('a'))], 'src/a.mjs', none],
+    ['where trailing space', [entry(JA_HASH('a'))], [item(JA_HASH('a'), 'src/a.mjs ')], null, { ...none, gone: ['src/a.mjs'], missing: ['src/a.mjs '] }],
+    ['where upper case', [entry(JA_HASH('a'))], [item(JA_HASH('a'), 'SRC/a.mjs')], null, { ...none, gone: ['src/a.mjs'], missing: ['SRC/a.mjs'] }],
+    ['now same', [entry(JA_HASH('a'))], [item(JA_HASH('a'))], 'src/a.mjs', none],
+    ['now one digit off', [entry(JA_HASH('a'))], [item('a'.repeat(63) + 'b')], null, { ...none, stale: ['src/a.mjs'] }],
+    ['old upper case, now upper case', [entry('A'.repeat(64))], [item('A'.repeat(64))], null, none],
+    ['path control stale', [entry(JA_HASH('a'), CTRL)], [item(JA_HASH('b'), CTRL)], null, { ...none, stale: [CTRL] }],
+  ];
+  for (const [probe, entries, current, shown, lists] of rows) {
+    const result = jobAtlas({ version: 1, entries }, current, DEFAULT_CONFIG);
+    const lines = result.text.split(ATLAS_LF);
+    assert.deepEqual({ stale: result.stale, gone: result.gone, missing: result.missing }, lists, probe);
+    if (shown) assert.ok(lines.includes(`## ${shown}`), probe);
+    else assert.ok(!lines.includes('## src/a.mjs') && !lines.some((l) => l.startsWith('## ') && l.includes(CTRL)), probe);
+  }
+  const only = (entries, current) => jobAtlas({ version: 1, entries }, current, DEFAULT_CONFIG).text;
+  const bare = lf(...ATLAS_HEADER(), '', 'No entries.');
+  assert.equal(only([entry('A'.repeat(64))], [item('A'.repeat(64))]), bare, 'old upper case: no other section');
+  assert.equal(only([entry(JA_HASH('a'), CTRL)], [item(JA_HASH('b'), CTRL)]), bare, 'path control stale: no Changed section');
+  assert.equal(only([entry(JA_HASH('a'), CTRL)], [item(JA_HASH('a'), CTRL)]), bare, 'path control: No entries.');
+  assert.ok(only([entry('a'.repeat(65))], [item(JA_HASH('a'))]).endsWith(lf('## Not in the atlas', '', '- src/a.mjs')), 'S1 stray: listed under Not in the atlas');
+  assert.ok(only([entry(JA_HASH('a'))], []).endsWith(lf(...JA_CHANGED, '- src/a.mjs')), 'S2 missing: listed under Changed');
+});
+
+test('repo atlas delivery: jobAtlasNote says why atlas.md is not there (#322 AC11)', () => {
+  const why = (s) => `atlas.md not written: ${s}`;
+  const failed = why('the atlas could not be checked against the worktree.');
+  const found = (s) => why(`the secrets scan found ${s}.`);
+  const secret = (secrets) => jobAtlasNote({ text: null, reason: 'secret', secrets });
+  assert.equal(jobAtlasNote(JA_RESULT), '');
+  assert.equal(jobAtlasNote({ text: 'x', reason: 'secret', secrets: [] }), '');
+  assert.equal(jobAtlasNote(jaNothing('off', 0)), '');
+  assert.equal(jobAtlasNote(jaNothing('absent', 40000)), '');
+  assert.equal(jobAtlasNote(jaNothing('unreadable', 40000)), why('.factory/atlas.json could not be read. Run job.mjs atlas --full to rebuild it.'));
+  for (const result of [jaNothing('error', null), { text: null, reason: 'odd' }, null, [null], {}, 'x', { get text() { throw new Error('x'); } }]) {
+    assert.equal(jobAtlasNote(result), failed, String(result));
+  }
+  assert.equal(secret([]), why('the secrets scan found a likely secret.'));
+  assert.equal(secret([null, { rule: 7, path: 'a' }]), why('the secrets scan found a likely secret.'));
+  assert.equal(secret([{ rule: 'github-token', path: 'src/a.mjs' }, { rule: 'aws-access-key', path: null }]), found('github-token in src/a.mjs, aws-access-key in a path the atlas lists'));
+  const hits = (n) => Array.from({ length: n }, (_, i) => ({ rule: 'github-token', path: `src/${i}.mjs` }));
+  const five = hits(5).map((h) => `github-token in ${h.path}`).join(', ');
+  assert.equal(secret(hits(7)), found(`${five}, and 2 more`));
+  assert.equal(secret([...hits(6), hits(1)[0]]), found(`${five}, and 1 more`));
+  assert.equal(secret([hits(1)[0], hits(1)[0]]), found('github-token in src/0.mjs'));
+  assert.equal(secret([{ rule: 'aws-access-key', path: null }, { rule: 'aws-access-key', path: 3 }]), found('aws-access-key in a path the atlas lists'));
+  const leaky = secret([{ rule: 'github-token', path: 'src/' + ATLAS_GHP + '.mjs' }, { rule: 'github-token', path: 'lib/' + ATLAS_GHP + '.mjs' }]);
+  assert.equal(leaky, found('github-token in a path that looks like a secret'));
+  assert.ok(holdsNoPiece(leaky, ATLAS_GHP));
+  const one = secret([{ rule: 'github-token', path: 'src/' + ATLAS_GHP + '.mjs' }]);
+  assert.equal(one, found('github-token in a path that looks like a secret'));
+  assert.ok(holdsNoPiece(one, ATLAS_GHP));
+});
+
+const ATLAS_POINTER = ['## Repo atlas', '',
+  "`atlas.md` in this folder lists the repository's modules: for each, its exported names, the line each is declared on, and the files that import and use it. Search it or read it before you open a file in the worktree, and open a file only when the atlas does not answer your question. Files this job's worktree has changed since the atlas was built are listed there without an entry: open those.",
+  '', ''].join('\n');
+
+test('repo atlas delivery: atlas true adds the fixed 411-byte section before the lessons in every brief (#322 AC12)', () => {
+  assert.equal(Buffer.byteLength(ATLAS_POINTER, 'utf8'), 411);
+  const LESSONS = '## Lessons from earlier jobs\n';
+  for (const [job, charter] of [[briefJob, ['PRODUCT.md']], [bareJob, []]]) {
+    for (const role of [null, ...BRIEF_ROLES]) {
+      const plain = renderBrief(job, [briefLesson], cfg, charter, role, null, null);
+      const at = plain.indexOf(LESSONS);
+      assert.equal(renderBrief(job, [briefLesson], cfg, charter, role, null, null, true), plain.slice(0, at) + ATLAS_POINTER + plain.slice(at), String(role));
+      for (const atlas of [undefined, false, 'true', 1, {}]) assert.equal(renderBrief(job, [briefLesson], cfg, charter, role, null, null, atlas), plain, `${role} ${String(atlas)}`);
+    }
+    const plain = renderBriefs(job, [briefLesson], cfg, charter, null, null);
+    const pointed = renderBriefs(job, [briefLesson], cfg, charter, null, null, true);
+    assert.deepEqual(Object.keys(pointed), Object.keys(plain));
+    for (const file of Object.keys(plain)) assert.equal(Buffer.byteLength(pointed[file]) - Buffer.byteLength(plain[file]), 411, file);
+    assert.deepEqual(renderBriefs(job, [briefLesson], cfg, charter, null, null, 'true'), plain);
+  }
+  const bare = renderBrief(bareJob, [], cfg, [], null, null, null, true);
+  assert.ok(bare.includes(`This job has not been through intake yet.\n\n${ATLAS_POINTER}${LESSONS}`));
+  const round1 = renderBrief(ORDER_JOB, ORDER_LESSONS, cfg, ORDER_CHARTER, 'grill', null, null, true);
+  const round2 = renderBrief(ORDER_JOB, ORDER_LESSONS, cfg, ORDER_CHARTER, 'grill', ORDER_EARLIER, SCOPE_BASE, true);
+  assert.ok(round2.startsWith(round1) && round2.length > round1.length);
 });
 
 // ---------------------------------------------------------------- research notes (#320)

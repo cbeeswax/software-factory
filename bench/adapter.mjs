@@ -37,6 +37,7 @@ import {
   failureSignature,
   grillFormatProblems,
   isFlag,
+  jobAtlas,
   jobFiles,
   jobRules,
   lessonSet,
@@ -313,11 +314,17 @@ export const specSectionCount = (previous, current) => specSectionDiff(previous,
  * The brief an agent in `role` reads: its own role brief, or the full brief for the approver, which judges the whole job.
  * grillTexts: the earlier rounds' grill-<r>.md texts by round, read as job.mjs reads them for the brief; null lists none.
  * specTexts: the spec and design texts specScope reads; null gives no scope.
+ * atlas: true when the job folder holds atlas.md, which adds the brief's "## Repo atlas" section.
  */
-export function briefFor(job, lessons, role, cfg = BENCH_CONFIG, grillTexts = null, specTexts = null) {
+export function briefFor(job, lessons, role, cfg = BENCH_CONFIG, grillTexts = null, specTexts = null, atlas = false) {
   const earlier = grillTexts === null ? null : earlierGrillItems(job, grillTexts);
   const plan = planJob(job, cfg);
-  return renderBrief({ ...job, plan }, lessons, cfg, [], BRIEF_ROLES.includes(role) ? role : null, earlier, specScope({ ...job, plan }, specTexts, cfg));
+  return renderBrief({ ...job, plan }, lessons, cfg, [], BRIEF_ROLES.includes(role) ? role : null, earlier, specScope({ ...job, plan }, specTexts, cfg), atlas);
+}
+
+/** The atlas.md a job reads: the stored repo atlas checked against the worktree's `[{ path, sha256 }]`. */
+export function jobAtlasFor(stored, current, cfg = BENCH_CONFIG) {
+  return jobAtlas(stored, current, cfg);
 }
 
 /** The retire rule over a memory and a job list, the spec brief of a job planned afterwards, and whether sighting the first archived lesson puts it back in the next set. */

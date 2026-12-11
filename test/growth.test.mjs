@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAtlas,
+  jobAtlas,
   refreshAtlas,
 } from '../factory/lib/core.mjs';
 import { compilePattern } from '../factory/lib/linear-match.mjs';
@@ -138,4 +139,24 @@ test('repo atlas: refreshAtlas runs in linear time on hostile sources (#321 AC10
     },
   };
   for (const [label, make] of Object.entries(shapes)) assertLinear(`refreshAtlas: ${label}`, make);
+});
+
+test('repo atlas delivery: jobAtlas runs in linear time (#322 AC10)', () => {
+  const hash = (c) => c.repeat(64);
+  const entry = (path) => ({ path, sha256: hash('a'), bytes: 10, purpose: null, names: [{ name: 'x', line: 1, exported: true, callers: [] }] });
+  const shapes = {
+    '(1) many entries, every other one changed': (size) => {
+      const paths = Array.from({ length: Math.floor(size / 50) }, (_, i) => `src/m${i}.mjs`);
+      const stored = { version: 1, entries: paths.map(entry) };
+      const current = paths.map((path, i) => ({ path, sha256: hash(i % 2 ? 'b' : 'a') }));
+      return () => jobAtlas(stored, current);
+    },
+    '(2) one long path': (size) => {
+      const path = 'src/' + 'a'.repeat(size) + '.mjs';
+      const stored = { version: 1, entries: [entry(path)] };
+      const current = [{ path, sha256: hash('a') }];
+      return () => jobAtlas(stored, current);
+    },
+  };
+  for (const [label, make] of Object.entries(shapes)) assertLinear(`jobAtlas: ${label}`, make);
 });

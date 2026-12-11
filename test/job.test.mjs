@@ -5,7 +5,7 @@
 import nodeTest, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
@@ -7243,6 +7243,139 @@ test('create leaves the atlas alone when atlas.maxBytes is 0 (#321 AC22)', () =>
     assert.match(firstLine(out), /^Created job (\S+) on branch factory\/\1\.$/);
     assert.equal(readFileSync(atlasPath(r), 'utf8'), 'old');
   } finally { r.cleanup(); }
+});
+
+// ---------------------------------------------------------------- repo atlas delivery (#322)
+
+const jobPath = (r, id, name) => join(r.root, 'factory', 'jobs', id, name);
+const linesOf = (text) => text.split(/\r?\n/);
+/** The brief files of job `id` that carry the "## Repo atlas" section. */
+const pointing = (r, id) => BRIEF_FILES.filter((f) => linesOf(readFileSync(jobPath(r, id, f), 'utf8')).includes('## Repo atlas'));
+const noteLines = (out) => linesOf(out).filter((l) => l.startsWith('atlas.md not written') || l.startsWith('An earlier atlas.md'));
+/** Creates a job in `r` and returns its id and create's output. */
+function atlasJob(r) {
+  const created = r.job('create', '--title', 'Atlas delivery', '--no-setup');
+  assert.equal(created.code, 0, created.out);
+  return { id: JSON.parse(r.job('list', '--json').out).at(-1).id, out: created.out };
+}
+/** Runs intake on job `id` (accept), as the role-briefs test does. */
+function atlasIntake(r, id) {
+  r.jobFile(id, 'intake.md', '# Intake\n');
+  return r.job('intake', id, '--decision', 'accept', '--type', 'bug', '--risk', 'low', '--surfaces', 'logic', '--reason', 'ok');
+}
+
+test('create writes atlas.md and every brief points to it (#322 AC13)', () => {
+  const r = atlasRepo();
+  try {
+    assert.equal(r.job('atlas').code, 0);
+    const { id, out } = atlasJob(r);
+    assert.ok(lstatSync(jobPath(r, id, 'atlas.md')).isFile());
+    const atlas = linesOf(readFileSync(jobPath(r, id, 'atlas.md'), 'utf8'));
+    assert.ok(atlas.includes('## src/a.mjs') && atlas.includes('## src/b.mjs'));
+    assert.ok(!atlas.includes('## Changed since the atlas was built'));
+    assert.deepEqual(pointing(r, id), BRIEF_FILES);
+    assert.equal(r.job('brief', id, '--role', 'grill').out, `${jobText(r, id, 'brief-grill.md')}\n`);
+    assert.equal(firstLine(out), `Created job ${id} on branch factory/${id}.`);
+    assert.deepEqual(noteLines(out), []);
+  } finally { r.cleanup(); }
+});
+
+test('atlas.md is checked against the worktree, uncommitted edits included (#322 AC14)', () => {
+  const r = atlasRepo();
+  try {
+    assert.equal(r.job('atlas').code, 0);
+    const { id } = atlasJob(r);
+    appendFileSync(join(r.state(id).worktree, 'src', 'a.mjs'), lf('export const later = 1;'));
+    const intake = atlasIntake(r, id);
+    assert.equal(intake.code, 0, intake.out);
+    const atlas = linesOf(readFileSync(jobPath(r, id, 'atlas.md'), 'utf8'));
+    assert.ok(!atlas.includes('## src/a.mjs'));
+    assert.ok(atlas.includes('## src/b.mjs'));
+    const at = atlas.indexOf('## Changed since the atlas was built');
+    assert.ok(at > 0);
+    assert.deepEqual(atlas.slice(at + 4, at + 5), ['- src/a.mjs']);
+  } finally { r.cleanup(); }
+});
+
+test('no atlas, or atlas.maxBytes 0, gives no atlas.md and no section (#322 AC15)', () => {
+  for (const config of [undefined, { atlas: { maxBytes: 0 } }]) {
+    const r = atlasRepo(config);
+    try {
+      if (config) {
+        mkdirSync(join(r.root, '.factory'));
+        writeFileSync(atlasPath(r), expectedAtlas(r));
+      }
+      const { id, out } = atlasJob(r);
+      assert.equal(existsSync(jobPath(r, id, 'atlas.md')), false);
+      assert.deepEqual(pointing(r, id), []);
+      assert.deepEqual(noteLines(out), []);
+    } finally { r.cleanup(); }
+  }
+});
+
+test('deleting the atlas removes atlas.md and the section on the next command (#322 AC16)', () => {
+  const r = atlasRepo();
+  try {
+    assert.equal(r.job('atlas').code, 0);
+    const { id } = atlasJob(r);
+    rmSync(atlasPath(r));
+    const intake = atlasIntake(r, id);
+    assert.equal(intake.code, 0, intake.out);
+    assert.equal(existsSync(jobPath(r, id, 'atlas.md')), false);
+    assert.deepEqual(pointing(r, id), []);
+    assert.deepEqual(noteLines(intake.out), []);
+  } finally { r.cleanup(); }
+});
+
+test('an unreadable atlas gives one line and no atlas.md, and the job goes on (#322 AC17)', () => {
+  const r = atlasRepo();
+  try {
+    mkdirSync(atlasPath(r), { recursive: true });
+    const { code, out } = r.job('create', '--title', 'Atlas dir', '--no-setup');
+    assert.equal(code, 0, out);
+    const head = firstLine(out).match(/^Created job (\S+) on branch factory\/\1\. The repo atlas was not refreshed \([A-Za-z0-9_]+\); run job\.mjs atlas to see why\.$/);
+    assert.ok(head, out);
+    const id = head[1];
+    assert.equal(linesOf(out)[1], 'atlas.md not written: .factory/atlas.json could not be read. Run job.mjs atlas --full to rebuild it.');
+    assert.equal(existsSync(jobPath(r, id, 'atlas.md')), false);
+    assert.deepEqual(pointing(r, id), []);
+    assert.equal(r.state(id).stage, 'intake');
+  } finally { r.cleanup(); }
+});
+
+test('a missing worktree gives one line, removes atlas.md, and the command still succeeds (#322 AC18)', () => {
+  const r = atlasRepo();
+  try {
+    assert.equal(r.job('atlas').code, 0);
+    const { id } = atlasJob(r);
+    rmSync(r.state(id).worktree, { recursive: true, force: true });
+    const intake = atlasIntake(r, id);
+    assert.equal(intake.code, 0, intake.out);
+    assert.ok(linesOf(intake.out).includes('atlas.md not written: the atlas could not be checked against the worktree.'), intake.out);
+    assert.equal(existsSync(jobPath(r, id, 'atlas.md')), false);
+    assert.deepEqual(pointing(r, id), []);
+    assert.notEqual(r.state(id).stage, 'intake');
+  } finally { r.cleanup(); }
+});
+
+test('an atlas.md that is a directory is reported, never pointed to (#322 AC19)', () => {
+  for (const built of [true, false]) {
+    const r = atlasRepo();
+    try {
+      const { id } = atlasJob(r);
+      mkdirSync(jobPath(r, id, 'atlas.md'));
+      if (built) assert.equal(r.job('atlas').code, 0);
+      const intake = atlasIntake(r, id);
+      assert.equal(intake.code, 0, intake.out);
+      const pattern = built
+        ? /^atlas\.md not written: it could not be written \([A-Z]+\)\. An earlier atlas\.md could not be removed \([A-Z]+\)\.$/
+        : /^An earlier atlas\.md could not be removed \([A-Z]+\)\.$/;
+      const notes = noteLines(intake.out);
+      assert.equal(notes.length, 1, intake.out);
+      assert.match(notes[0], pattern);
+      assert.deepEqual(pointing(r, id), []);
+    } finally { r.cleanup(); }
+  }
 });
 
 test('help lists atlas directly after brief (#319 AC32)', () => {

@@ -34,6 +34,7 @@ import {
   afterReviews,
   archiveLessons,
   archivedDay,
+  atlasHash,
   atlasLimit,
   atlasModulePaths,
   benchFailure,
@@ -94,6 +95,8 @@ import {
   isBlocking,
   isCodeDecision,
   isDependencyManifest,
+  jobAtlas,
+  jobAtlasNote,
   jobFiles as filesJobNames,
   jobOnlyFindings,
   jobRules,
@@ -567,23 +570,61 @@ function writeLessonSet(job, set) {
   return null;
 }
 
+const ATLAS_MD = 'atlas.md';
+
+/** Whether the job folder holds atlas.md as a regular file (lstat: a link or a directory is not). */
+function hasAtlasFile(job) {
+  try { return lstatSync(join(jobDir(job.id), ATLAS_MD)).isFile(); } catch { return false; }
+}
+
+/**
+ * Writes atlas.md, the repo atlas checked against the job's worktree (jobAtlas), after removing any earlier one.
+ * Nothing is read when atlas.maxBytes is 0, and the worktree is not read when there is no .factory/atlas.json. Never
+ * throws: returns '' when it wrote atlas.md or there is nothing to write, else the report's line: the write or
+ * jobAtlasNote sentence first, then the removal sentence, joined by one space, either alone when the other is empty.
+ */
+function writeAtlasFile(job) {
+  let result;
+  try {
+    const stored = atlasLimit(cfg) === 0 ? undefined : readAtlas();
+    let current = [];
+    if (stored !== undefined) {
+      if (!job.worktree) throw new Error('The job has no worktree.');
+      current = trackedFileBytes(job.worktree, (files) => atlasModulePaths(files, cfg)).sources.map((s) => ({ path: s.path, sha256: atlasHash(s.bytes) }));
+    }
+    result = jobAtlas(stored, current, cfg);
+  } catch {
+    result = { text: null, reason: 'error' };
+  }
+  let removed = '';
+  try { unlinkSync(join(jobDir(job.id), ATLAS_MD)); } catch (e) { if (e?.code !== 'ENOENT') removed = `An earlier atlas.md could not be removed (${errorCode(e)}).`; }
+  let written = jobAtlasNote(result);
+  if (typeof result.text === 'string') {
+    try { writeJobFile(job, ATLAS_MD, result.text); } catch (e) { written = `atlas.md not written: it could not be written (${errorCode(e)}).`; }
+  }
+  return [written, removed].filter(Boolean).join(' ');
+}
+
 /**
  * Writes the full brief.md and one brief-<role>.md per stage, while the job is not finished, from the job's lessons
- * (lessonsForJob). In stage grill from spec round 2 the full and grill briefs also carry scopeFor's spec scope. Returns
- * null, or the message saying why the job's lesson set cannot be read, in which case the brief files are left as they are.
+ * (lessonsForJob). In stage grill from spec round 2 the full and grill briefs also carry scopeFor's spec scope. It
+ * writes or removes atlas.md first (writeAtlasFile) and passes hasAtlasFile(job) to the briefs, which then carry the
+ * "## Repo atlas" section. Returns { problem, atlas }: problem null, or the message saying why the job's lesson set
+ * cannot be read, in which case both atlas.md and the brief files are left as they are; atlas writeAtlasFile's line or ''.
  */
 function writeBrief(job) {
-  if (TERMINAL.includes(job.stage)) return null;
+  if (TERMINAL.includes(job.stage)) return { problem: null, atlas: '' };
   const read = lessonsForJob(job);
-  if (!read.ok) return read.problem;
-  for (const [name, text] of Object.entries(renderBriefs(job, read.lessons, cfg, baseCharter(job), earlierFor(job), scopeFor(job)))) writeJobFile(job, name, text);
-  return null;
+  if (!read.ok) return { problem: read.problem, atlas: '' };
+  const atlas = writeAtlasFile(job);
+  for (const [name, text] of Object.entries(renderBriefs(job, read.lessons, cfg, baseCharter(job), earlierFor(job), scopeFor(job), hasAtlasFile(job)))) writeJobFile(job, name, text);
+  return { problem: null, atlas };
 }
 
 function report(job, headline) {
   saveJob(job);
-  const problem = writeBrief(job);
-  say(`${headline}\n${problem ? `Briefs not rewritten. ${problem}\n` : ''}[${job.id}] stage=${job.stage} round=${job.round}\n${nextHint(job)}`);
+  const { problem, atlas } = writeBrief(job);
+  say(`${headline}\n${problem ? `Briefs not rewritten. ${problem}\n` : ''}${atlas ? `${atlas}\n` : ''}[${job.id}] stage=${job.stage} round=${job.round}\n${nextHint(job)}`);
 }
 
 // ---------------------------------------------------------------- commands
@@ -2501,7 +2542,7 @@ commands.brief = ({ _, flags }) => {
   const job = loadJob(_[0]);
   const read = lessonsForJob(job);
   if (!read.ok) fail(read.problem);
-  say(renderBrief(job, read.lessons, cfg, baseCharter(job), role, earlierFor(job), scopeFor(job)));
+  say(renderBrief(job, read.lessons, cfg, baseCharter(job), role, earlierFor(job), scopeFor(job), hasAtlasFile(job)));
 };
 
 /** `atlas [--full]`: refresh the repo atlas of the main checkout's tracked files in .factory/atlas.json, or rebuild it whole with --full. Touches no job. */
