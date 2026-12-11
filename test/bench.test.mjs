@@ -81,6 +81,8 @@ test('each unprobed-rule case fires only its intended rules, and the clean twins
   // #221: an anchor named only under Assumptions, and one a Plan helper reaches in the same file, each owe the section.
   assert.deepEqual([fired('assumptions-only'), fired('plan-edits-helper')], [['spec:block:probes-missing'], ['spec:block:probes-missing']]);
   assert.deepEqual(fired('clean-helper-elsewhere'), [], 'a helper only a non-rule uses in its file, or a rule in another file or a test, owes nothing');
+  // #282: the I/O trace step reader is a rule anchor, so a spec that changes it owes the section.
+  assert.deepEqual(fired('trace-reader-no-section'), ['spec:block:probes-missing']);
 });
 
 test('each untraced-criterion case blocks only for its Self-check rule, and the clean twins fire nothing', () => {
@@ -126,6 +128,13 @@ test('each prescoped-tracker-child case blocks only for its own rule, and the cl
   assert.deepEqual(fired('already-run'), ['prescope-tracker:block:already-run']);
   assert.deepEqual(fired('invalid-rating'), ['prescope-tracker:block:invalid-classification']);
   for (const id of ['clean-recorded', 'clean-no-parent', 'clean-unrecorded', 'clean-string-number']) assert.deepEqual(fired(id), [], id);
+});
+
+test('each front-page case waits for a human only through the front-page rule, and the clean twins fire nothing (#224, AC9)', () => {
+  const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `front-page/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
+  for (const id of ['readme', 'dot-slash', 'lower-case']) assert.deepEqual(fired(id), ['plan:human:front-page-spec-check'], id);
+  assert.deepEqual(fired('answer-held'), ['plan:human:front-page-spec-check', 'grill:human:auto-answer-held']);
+  for (const id of ['clean-guide', 'clean-nested-readme', 'clean-chore', 'clean-summary-only', 'clean-answered']) assert.deepEqual(fired(id), [], id);
 });
 
 test('each unasked-question case keeps the job for a human, and the clean twin fires nothing', () => {
