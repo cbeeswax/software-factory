@@ -119,6 +119,7 @@ import {
   missingLessonRows,
   missingNullSafety,
   missingProbesBeyond,
+  missingRootCause,
   missingSectionsChecked,
   missingSelfCheck,
   missingTestImpact,
@@ -1086,12 +1087,13 @@ commands['spec-done'] = ({ _ }) => {
     { title: 'Never throws', lesson: 'L78', ...missingNullSafety(spec, cfg) },
     { title: 'Docs that change', lesson: 'L51', ...missingDocImpact(spec, cfg) },
     { title: 'Decision tables', lesson: 'L41', scope: 'every spec with acceptance criteria', ...missingDecisionTables(spec) },
+    { title: 'Root cause', key: 'root-cause', scope: 'bug jobs', ...missingRootCause(spec, job.type) },
   ].filter((c) => c.problems.length);
   if (failed.length) {
     const file = writeProbes(job, failed);
-    const named = failed.map((c) => `the ${c.title} check (lesson ${c.lesson})`);
+    const named = failed.map((c) => (c.lesson ? `the ${c.title} check (lesson ${c.lesson})` : `the ${c.title} check`));
     const checks = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0];
-    const detail = failed.map((c) => c.lesson).join(', ');
+    const detail = failed.map((c) => c.lesson ?? c.key).join(', ');
     refuseSloppy(job, [{ kind: 'spec-checks-refused', detail }], `spec.md does not pass ${checks}. Fix these, listed in ${file}:\n${failed.flatMap((c) => c.problems).map((p) => `- ${p.message}`).join('\n')}`);
   }
   const note = writeContextPack(job, spec, read);
@@ -1130,12 +1132,12 @@ function callerSources(job) {
   return worktreeSources(job.worktree, (files) => callerSourcePaths(files, cfg)).sources;
 }
 
-/** probes-<specRound>.md: one block per check that stops the spec (Boundary probes, I/O trace, Self-check, Tests that change, Never throws, Docs that change, Decision tables). Returns the file name. */
+/** probes-<specRound>.md: one block per check that stops the spec (Boundary probes, I/O trace, Self-check, Tests that change, Never throws, Docs that change, Decision tables, Root cause). Returns the file name. */
 function writeProbes(job, checks) {
   const round = job.specRound || 1;
   const file = `probes-${round}.md`;
   // Only the Boundary probes check fails with no anchor fired: a spec that has the section is always checked.
-  // A check without anchors (Self-check, Decision tables) says which specs it applies to instead. An anchor the Plan reached through a helper says which.
+  // A check without anchors (Self-check, Decision tables, Root cause) says which specs it applies to instead. An anchor the Plan reached through a helper says which.
   const why = (via = []) => (a) => {
     const v = via.find((x) => x.anchor === a);
     return v ? `${a} (uses ${v.calls.join(', ')}, which the Plan names; ${v.path})` : a;
