@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAtlas, refreshAtlas } from '../factory/lib/core.mjs';
+import {
+  buildAtlas,
+  refreshAtlas,
+} from '../factory/lib/core.mjs';
 import { compilePattern } from '../factory/lib/linear-match.mjs';
 import { HOSTILE_TAILS, assertLinear, growthMessage, hostileTails, linearGrowth } from './hostile-inputs.mjs';
 

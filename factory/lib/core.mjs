@@ -6850,7 +6850,7 @@ function atlasResult(entries) {
   return { atlas, text: `${JSON.stringify(atlas, null, 2)}\n`, withheld, reason: null };
 }
 
-const ATLAS_ERROR = () => ({ atlas: null, text: null, withheld: [], reason: 'error' });
+const atlasError = () => ({ atlas: null, text: null, withheld: [], reason: 'error' });
 
 /**
  * The repo atlas of `input` `{ files, sources }` (sources `[{ path, bytes }]`, bytes a Uint8Array): one entry per path
@@ -6874,7 +6874,7 @@ export function buildAtlas(input, cfg) {
     linkAtlasCallers(lines, atlasRead(entries));
     return atlasResult(entries);
   } catch {
-    return ATLAS_ERROR();
+    return atlasError();
   }
 }
 
@@ -6979,7 +6979,7 @@ export function refreshAtlas(previous, input, cfg) {
     const dropped = [...stored.keys()].filter((p) => !kept.has(p)).length;
     return counted(atlasResult(entries), 'incremental', null, reused, entries.length - reused, dropped, relinked);
   } catch {
-    return counted(ATLAS_ERROR(), 'full', 'error', 0, 0, 0, 0);
+    return counted(atlasError(), 'full', 'error', 0, 0, 0, 0);
   }
 }
 
