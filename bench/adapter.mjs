@@ -43,6 +43,7 @@ import {
   markSeen,
   mergeConfig,
   missingBoundaryProbes,
+  missingDocImpact,
   missingIoTrace,
   missingLessonRows,
   missingNullSafety,
@@ -74,7 +75,10 @@ import {
  */
 export const BENCH_CONFIG = mergeConfig(DEFAULT_CONFIG, {
   approval: { autoMerge: true, auditRate: 0 },
-  probes: { throwClaims: ['never throw', 'does not throw', "doesn't throw", 'must not throw', 'cannot throw', 'nothing throws', 'without throwing'] },
+  probes: {
+    throwClaims: ['never throw', 'does not throw', "doesn't throw", 'must not throw', 'cannot throw', 'nothing throws', 'without throwing'],
+    docAnchors: ['job.mjs', 'decideLoopStall', 'decideFastLane'],
+  },
 });
 const UNSUPPORTED = [];
 export const ROLES = LESSON_AGENTS.filter((a) => a !== 'all');
@@ -121,7 +125,7 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
       : [];
     const evidence = [...noteProblems];
     if (fixture.spec !== undefined) {
-      for (const p of [...missingBoundaryProbes(fixture.spec, cfg, callerSources(fixture.blobs, cfg)).problems, ...missingIoTrace(fixture.spec, cfg).problems, ...missingSelfCheck(fixture.spec).problems, ...missingTestImpact(fixture.spec, cfg).problems, ...missingNullSafety(fixture.spec, cfg).problems]) signals.push({ probe: 'spec', outcome: 'block', rule: p.rule });
+      for (const p of [...missingBoundaryProbes(fixture.spec, cfg, callerSources(fixture.blobs, cfg)).problems, ...missingIoTrace(fixture.spec, cfg).problems, ...missingSelfCheck(fixture.spec).problems, ...missingTestImpact(fixture.spec, cfg).problems, ...missingNullSafety(fixture.spec, cfg).problems, ...missingDocImpact(fixture.spec, cfg).problems]) signals.push({ probe: 'spec', outcome: 'block', rule: p.rule });
     }
     // The pull request description, as the gate and pr-preview check pr.md: every problem blocks.
     if (fixture.pr !== undefined) signals.push(...validatePrDescription(fixture.pr).map(() => ({ probe: 'pr', outcome: 'block', rule: 'pr-description' })));
