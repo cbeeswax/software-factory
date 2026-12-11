@@ -103,6 +103,7 @@ import {
   jobNotesNote,
   jobOnlyFindings,
   jobRules,
+  knownGapsPath,
   lastReviewed,
   learnOnFinish,
   lessonSet,
@@ -116,6 +117,7 @@ import {
   missingDecisionTables,
   missingDocImpact,
   missingIoTrace,
+  missingKnownGaps,
   missingLessonRows,
   missingNullSafety,
   missingProbesBeyond,
@@ -1086,6 +1088,7 @@ commands['spec-done'] = ({ _ }) => {
     { title: 'Never throws', lesson: 'L78', ...missingNullSafety(spec, cfg) },
     { title: 'Docs that change', lesson: 'L51', ...missingDocImpact(spec, cfg) },
     { title: 'Decision tables', lesson: 'L41', scope: 'every spec with acceptance criteria', ...missingDecisionTables(spec) },
+    { title: 'Known gaps', lesson: 'L119', scope: 'every spec, when probes.knownGaps names a file with a ## Known gaps heading', ...missingKnownGaps({ spec, design: knownGapsText(job) }, cfg) },
   ].filter((c) => c.problems.length);
   if (failed.length) {
     const file = writeProbes(job, failed);
@@ -1130,12 +1133,12 @@ function callerSources(job) {
   return worktreeSources(job.worktree, (files) => callerSourcePaths(files, cfg)).sources;
 }
 
-/** probes-<specRound>.md: one block per check that stops the spec (Boundary probes, I/O trace, Self-check, Tests that change, Never throws, Docs that change, Decision tables). Returns the file name. */
+/** probes-<specRound>.md: one block per check that stops the spec (Boundary probes, I/O trace, Self-check, Tests that change, Never throws, Docs that change, Decision tables, Known gaps). Returns the file name. */
 function writeProbes(job, checks) {
   const round = job.specRound || 1;
   const file = `probes-${round}.md`;
   // Only the Boundary probes check fails with no anchor fired: a spec that has the section is always checked.
-  // A check without anchors (Self-check, Decision tables) says which specs it applies to instead. An anchor the Plan reached through a helper says which.
+  // A check without anchors (Self-check, Decision tables, Known gaps) says which specs it applies to instead. An anchor the Plan reached through a helper says which.
   const why = (via = []) => (a) => {
     const v = via.find((x) => x.anchor === a);
     return v ? `${a} (uses ${v.calls.join(', ')}, which the Plan names; ${v.path})` : a;
@@ -1144,6 +1147,18 @@ function writeProbes(job, checks) {
   const block = ({ title, problems, ...check }) => `# ${title}, spec round ${round}: FAIL\n\n${fired(check)}\n\n## Problems\n\n${problems.map((p) => `- ${p.message}`).join('\n')}\n\nThe format is under "${title}" in \`.claude/agents/factory-spec.md\`.\n`;
   writeJobFile(job, file, checks.map(block).join('\n'));
   return file;
+}
+
+/** The text of the probes.knownGaps document in the job's worktree, or null: no usable path, no such regular file, or a read that fails. */
+function knownGapsText(job) {
+  const path = knownGapsPath(cfg);
+  if (path === null) return null;
+  try {
+    const file = join(job.worktree, path);
+    return lstatSync(file).isFile() ? readFileSync(file, 'utf8') : null;
+  } catch {
+    return null;
+  }
 }
 
 const PLAN_REASON = 'Plan review: read spec.md and approve it, or give feedback, before any code is written.';
