@@ -136,7 +136,7 @@ The `factory:running` label is also what keeps two factories, on two machines, f
 | `/factory lessons` | Shows what the factory has learned. |
 | `/factory learn` | Runs the retro now over the finished jobs waiting to be learned (oldest first, at most the larger of `memory.retroBatch` and 15), without waiting for `memory.retroBatch` of them. |
 | `/factory retro` | Reviews the factory as a whole and proposes changes to it, including checks for lessons that keep recurring. |
-| `/factory dashboard` | Opens the live board at http://127.0.0.1:4317. |
+| `/factory dashboard` | Opens the live board at http://127.0.0.1:4317. Click a job, or open `http://127.0.0.1:4317/#job=<job id>`, for its timeline: each stage visit in order with its agent, models, duration, tokens, cost, job files and the reason recorded for it. |
 
 The session where you type `/factory run` is the orchestrator. If it dies, type `/factory run` again: job state is on disk, and each job resumes from its current stage. Work an agent had in flight at that moment is redone.
 

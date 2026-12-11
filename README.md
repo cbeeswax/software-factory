@@ -68,7 +68,7 @@ The main points where the factory stops for a human are in [docs/production.md](
 | `/factory approve 12` | You approve a plan, the recommended answers, or a merge that was waiting on you. |
 | `/factory retro` | Reviews the factory as a whole and proposes changes to it. |
 | `/factory lessons` | Shows what the factory has learned. |
-| `/factory dashboard` | Opens the live board at http://127.0.0.1:4317. |
+| `/factory dashboard` | Opens the live board at http://127.0.0.1:4317. Click a job, or open `http://127.0.0.1:4317/#job=<job id>`, for its timeline: each stage visit in order with its agent, models, duration, tokens, cost, job files and the reason recorded for it. |
 | `/factory upgrade` | Re-runs the installer to upgrade the project; in a project installed through the plugin, type `/software-factory:factory upgrade`. |
 
 The full table of commands, and how to keep the factory running unattended, are in [docs/how-it-works.md](docs/how-it-works.md#commands).

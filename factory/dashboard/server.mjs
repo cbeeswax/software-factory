@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // A read-only local dashboard over factory/jobs. It never changes job state.
-//   node factory/dashboard/server.mjs [port]
+//   node factory/dashboard/server.mjs [port]   (all digits; 0 asks the system for a free port)
 import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   computeStats,
+  jobTimeline,
   stageDurations,
   summarizeUsage,
 } from '../lib/core.mjs';
@@ -19,7 +20,7 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cfg = loadConfig();
-const port = Number(process.argv[2]) || cfg.dashboard.port;
+const port = /^[0-9]+$/.test(process.argv[2] ?? '') ? Number(process.argv[2]) : cfg.dashboard.port;
 
 function state() {
   const jobs = listJobs();
@@ -44,10 +45,17 @@ const server = createServer((req, res) => {
       const file = join(jobDir(id), name);
       return send(existsSync(file) ? 200 : 404, 'text/plain; charset=utf-8', existsSync(file) ? readFileSync(file) : 'Not found');
     }
+    if (url.pathname === '/api/timeline') {
+      // One job at a time, and only one the listing itself reports.
+      const id = url.searchParams.get('job');
+      const job = listJobs().find((j) => j.id === id);
+      if (!job) return send(404, 'text/plain', 'Not found');
+      return send(200, 'application/json', JSON.stringify(jobTimeline(job, jobFiles(id), cfg.pricing)));
+    }
     send(404, 'text/plain', 'Not found');
   } catch (e) {
     send(500, 'text/plain', String(e.message));
   }
 });
 
-server.listen(port, '127.0.0.1', () => console.log(`Factory dashboard: http://127.0.0.1:${port}`));
+server.listen(port, '127.0.0.1', () => console.log(`Factory dashboard: http://127.0.0.1:${server.address().port}`));
