@@ -8582,6 +8582,89 @@ test('charter: the stage agents are told to read it and docs/configuration.md do
   assert.doesNotMatch(page, /\b\d+ names\b/, 'name the file a list lives in instead of copying its length by hand');
 });
 
+// Context pack readers (#283): the sentences the builder's, the reviewers' and the approver's Inputs must hold.
+const PACK_READ = {
+  absent: 'When it is absent (the job predates the pack, `contextPack.maxBytes` is 0, the secrets scan stopped it, or it could not be built or written), read the worktree as before.',
+  scope: 'The pack narrows exploring, never the review: it sets where your reading starts, not what you review.',
+  range: 'It does not shrink your range: read your range in full as "Your range" below says, and the surrounding code wherever the change meets code the pack does not show.',
+  diff: 'It does not replace reading the whole diff, and it is not evidence that a reviewer looked deeply enough.',
+  continued: '`<job dir>/context.md` if `spec.md` changed since you last read it (only an accepted `spec-done` rebuilds or removes the pack)',
+};
+
+// The lines after the one `## Inputs` heading, up to the next level-1 or level-2 heading. Fences are not read.
+function inputsSection(text, file) {
+  const lines = String(text).replaceAll('\r\n', '\n').split('\n');
+  const headings = lines.flatMap((line, i) => (line === '## Inputs' ? [i] : []));
+  if (headings.length !== 1) throw new Error(`${file}: expected exactly one "## Inputs" line, found ${headings.length}`);
+  const rest = lines.slice(headings[0] + 1);
+  const end = rest.findIndex((line) => line.startsWith('# ') || line.startsWith('## '));
+  return (end === -1 ? rest : rest.slice(0, end)).join('\n');
+}
+
+test('context pack: the builder, the reviewers and the approver read context.md first, and as before when it is absent (#283)', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  const { absent, scope, range, diff, continued } = PACK_READ;
+  for (const [file, wanted] of [
+    ['.claude/agents/factory-builder.md', ['context.md', absent, continued]],
+    ['factory/REVIEW_CONTRACT.md', ['context.md', absent, scope, range]],
+    ['.claude/agents/factory-approver.md', ['context.md', absent, scope, diff]],
+  ]) {
+    const section = inputsSection(read(file), file);
+    for (const s of wanted) assert.ok(section.includes(s), `${file}: ${s}`);
+  }
+  const agentsDir = new URL('../.claude/agents/', import.meta.url);
+  const reviewers = readdirSync(agentsDir).filter((f) => /^factory-reviewer-.*\.md$/.test(f));
+  assert.ok(reviewers.length > 0, 'no factory-reviewer-*.md file found in .claude/agents/');
+  for (const file of reviewers) {
+    const text = readFileSync(new URL(file, agentsDir), 'utf8');
+    for (const s of ['it defines your inputs', '`factory/REVIEW_CONTRACT.md`']) assert.ok(text.includes(s), `${file}: ${s}`);
+  }
+});
+
+test('context pack: inputsSection reads only the one ## Inputs section (#283)', () => {
+  const BULLET = `- \`<job dir>/context.md\`, when present: the pack. ${PACK_READ.absent}`;
+  const INPUTS_FIXTURE = ['# Fixture agent', '', 'Intro line.', '', '## Inputs', '', '- `<job dir>/spec.md`: what to build.', BULLET, '', '## Next', '', 'Body.', ''].join('\n');
+  const before = (line) => INPUTS_FIXTURE.replace(BULLET, `${line}\n${BULLET}`);
+  const fence = '`'.repeat(3);
+  const tab = String.fromCharCode(9);
+  const cr = String.fromCharCode(13);
+  const rows = [
+    ['heading any', INPUTS_FIXTURE, 'pass'],
+    ['S1 missing', INPUTS_FIXTURE.replace('## Inputs\n', ''), 0],
+    ['S1 twice', INPUTS_FIXTURE.replace('Body.\n', 'Body.\n## Inputs\n'), 2],
+    ['S1 stray ###', INPUTS_FIXTURE.replace('## Inputs', '### Inputs'), 0],
+    ['S1 stray trailing space', INPUTS_FIXTURE.replace('## Inputs', '## Inputs '), 0],
+    ['S1 stray case', INPUTS_FIXTURE.replace('## Inputs', '## inputs'), 0],
+    ['S1 stray leading space', INPUTS_FIXTURE.replace('## Inputs', ' ## Inputs'), 0],
+    ['heading crlf', INPUTS_FIXTURE.replaceAll('\n', `${cr}\n`), 'pass'],
+    ['S2 missing', INPUTS_FIXTURE.replace('## Next\n\nBody.\n', ''), 'pass'],
+    ['S2 twice', before('## Later\n'), 'returns'],
+    ['S2 stray', before('### Notes\n'), 'pass'],
+    ['heading entry below', INPUTS_FIXTURE.replace(`${BULLET}\n`, '').replace('Body.\n', `Body.\n${BULLET}\n`), 'returns'],
+    ['heading keyword only', INPUTS_FIXTURE.replace(` ${PACK_READ.absent}`, ''), 'returns'],
+    ['heading empty', before('## '), 'returns'],
+    ['S3 missing', INPUTS_FIXTURE.replace('# Fixture agent\n', ''), 'pass'],
+    ['S3 twice', before('# Other\n'), 'returns'],
+    ['S3 stray', before('#Other'), 'pass'],
+    ['title any', before('# Inputs'), 'returns'],
+    ['heading bare hashes', before('##'), 'pass'],
+    ['heading tab', before(`##${tab}Next`), 'pass'],
+    ['heading deeper', before('#### Deep\n'), 'pass'],
+    ['heading lone cr', INPUTS_FIXTURE.replaceAll('\n', cr), 0],
+    ['heading in fence', INPUTS_FIXTURE.replace('Body.\n', `Body.\n${fence}\n## Inputs\n${fence}\n`), 2],
+  ];
+  assert.ok(INPUTS_FIXTURE.includes(PACK_READ.absent));
+  for (const [probe, fx, expected] of rows) {
+    if (typeof expected === 'number') {
+      assert.throws(() => inputsSection(fx, 'fixture.md'), { name: 'Error', message: `fixture.md: expected exactly one "## Inputs" line, found ${expected}` }, probe);
+    } else {
+      assert.equal(inputsSection(fx, 'fixture.md').includes(PACK_READ.absent), expected === 'pass', probe);
+    }
+  }
+  assert.ok(INPUTS_FIXTURE.replace(`${BULLET}\n`, '').replace('Body.\n', `Body.\n${BULLET}\n`).includes(PACK_READ.absent), 'entry below: the file still holds the sentence');
+  assert.ok(inputsSection(INPUTS_FIXTURE.replace(` ${PACK_READ.absent}`, ''), 'fixture.md').includes('context.md'), 'keyword only: the section still names context.md');
+});
+
 // Role briefs (#11): each stage reads only its own skills and the lessons for it and for everyone.
 const roleLesson = (id, agents, seen = 1) => ({ id, text: `Lesson ${id} text.`, agents, types: [], surfaces: [], seen, updatedAt: '2026-01-01T00:00:00.000Z' });
 const ROLE_LABEL = { intake: 'Intake', design: 'Design', spec: 'Spec writer', grill: 'Spec check', builder: 'Builder', reviewers: 'Reviewers' };
