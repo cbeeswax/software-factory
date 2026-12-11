@@ -7046,7 +7046,7 @@ test('atlas writes the repo atlas of the main checkout and reports its counts (#
   const r = atlasRepo();
   try {
     const out = r.job('atlas');
-    assert.deepEqual(out, { code: 0, out: lf(`Atlas written: .factory/atlas.json. ${ATLAS_COUNTS}`) });
+    assert.deepEqual(out, { code: 0, out: lf(`Atlas written: .factory/atlas.json. ${ATLAS_COUNTS}`, 'Full rebuild (no atlas).') });
     const text = readFileSync(atlasPath(r), 'utf8');
     assert.equal(text, expectedAtlas(r));
     const { entries } = JSON.parse(text);
@@ -7065,7 +7065,7 @@ test('atlas leaves the file alone when nothing changed (#319 AC25)', () => {
     const first = readFileSync(atlasPath(r));
     const written = statSync(atlasPath(r)).mtimeMs;
     utimesSync(atlasPath(r), new Date(0), new Date(0));
-    assert.deepEqual(r.job('atlas'), { code: 0, out: lf(`Atlas unchanged: .factory/atlas.json. ${ATLAS_COUNTS}`) });
+    assert.deepEqual(r.job('atlas'), { code: 0, out: lf(`Atlas unchanged: .factory/atlas.json. ${ATLAS_COUNTS}`, 'Reused: 6, rebuilt: 0, dropped: 0, callers re-read: 0.') });
     assert.deepEqual(readFileSync(atlasPath(r)), first);
     assert.equal(statSync(atlasPath(r)).mtimeMs, 0, `not rewritten (was ${written})`);
   } finally { r.cleanup(); }
@@ -7092,6 +7092,7 @@ test('atlas skips a tracked path deleted from disk and counts it (#319 AC28)', (
     rmSync(join(r.root, 'src', 'b.mjs'));
     assert.deepEqual(r.job('atlas'), { code: 0, out: lf(
       'Atlas written: .factory/atlas.json. Entries: 5, read as JavaScript or TypeScript: 2, names: 1.',
+      'Full rebuild (no atlas).',
       'Skipped tracked paths that are not regular files or could not be read: 1.') });
     assert.deepEqual(JSON.parse(readFileSync(atlasPath(r), 'utf8')).entries.find((e) => e.path === 'src/a.mjs').names[0].callers, []);
   } finally { r.cleanup(); }
@@ -7107,7 +7108,7 @@ test('atlas names a file the secrets scan withheld by its rules, never its text 
     r.g('commit', '-q', '-m', 'withheld');
     const { code, out } = r.job('atlas');
     assert.equal(code, 0, out);
-    assert.equal(out, lf('Atlas written: .factory/atlas.json. Entries: 7, read as JavaScript or TypeScript: 4, names: 1.',
+    assert.equal(out, lf('Atlas written: .factory/atlas.json. Entries: 7, read as JavaScript or TypeScript: 4, names: 1.', 'Full rebuild (no atlas).',
       'Withheld by the secrets scan: src/k.mjs (aws-access-key, github-token).'));
     const text = readFileSync(atlasPath(r), 'utf8');
     for (const secret of [ghp, akia]) {
@@ -7140,12 +7141,116 @@ test('atlas writes nothing when git cannot list the tracked files (#319 AC31)', 
   } finally { r.cleanup(); }
 });
 
+/** The AC13 edits: src/a.mjs gains a2, and a new src/c.mjs calls it; both staged, not committed. */
+function atlasEdit(r) {
+  writeFileSync(join(r.root, 'src', 'a.mjs'), lf('export function a() {}', 'export function a2() {}'));
+  writeFileSync(join(r.root, 'src', 'c.mjs'), lf("import { a2 } from './a.mjs';", 'a2();'));
+  r.g('add', '-A');
+}
+const atlasCallersOf = (r, name) => JSON.parse(readFileSync(atlasPath(r), 'utf8')).entries.find((e) => e.path === 'src/a.mjs').names.find((n) => n.name === name).callers;
+/** A test repository whose .factory/atlas.json holds `text`. */
+function atlasRepoWith(text, config) {
+  const r = atlasRepo(config);
+  mkdirSync(join(r.root, '.factory'));
+  writeFileSync(atlasPath(r), text);
+  return r;
+}
+
+test('atlas refreshes the stored atlas incrementally after a change (#321 AC13)', () => {
+  const r = atlasRepo();
+  try {
+    assert.equal(r.job('atlas').code, 0);
+    atlasEdit(r);
+    assert.deepEqual(r.job('atlas'), { code: 0, out: lf('Atlas written: .factory/atlas.json. Entries: 7, read as JavaScript or TypeScript: 4, names: 2.',
+      'Reused: 5, rebuilt: 2, dropped: 0, callers re-read: 0.') });
+    assert.equal(readFileSync(atlasPath(r), 'utf8'), expectedAtlas(r));
+    assert.deepEqual(atlasCallersOf(r, 'a2'), ['src/c.mjs']);
+  } finally { r.cleanup(); }
+});
+
+test('atlas rebuilds an atlas file it cannot read (#321 AC14)', () => {
+  const r = atlasRepoWith('not json');
+  try {
+    assert.deepEqual(r.job('atlas'), { code: 0, out: lf(`Atlas written: .factory/atlas.json. ${ATLAS_COUNTS}`, 'Full rebuild (the atlas on disk could not be read).') });
+    assert.equal(readFileSync(atlasPath(r), 'utf8'), expectedAtlas(r));
+  } finally { r.cleanup(); }
+});
+
+test('atlas --full rebuilds whole with any value, over a broken or a good file (#321 AC15)', () => {
+  const r = atlasRepoWith('not json');
+  try {
+    assert.deepEqual(r.job('atlas', '--full'), { code: 0, out: lf(`Atlas written: .factory/atlas.json. ${ATLAS_COUNTS}`, 'Full rebuild (--full).') });
+    assert.equal(readFileSync(atlasPath(r), 'utf8'), expectedAtlas(r));
+    for (const args of [['--full'], ['--full=no'], ['--full', 'x']]) {
+      assert.deepEqual(r.job('atlas', ...args), { code: 0, out: lf(`Atlas unchanged: .factory/atlas.json. ${ATLAS_COUNTS}`, 'Full rebuild (--full).') }, args.join(' '));
+    }
+  } finally { r.cleanup(); }
+});
+
+test('create refreshes an existing atlas before its report (#321 AC18)', () => {
+  const r = atlasRepo();
+  try {
+    assert.equal(r.job('atlas').code, 0);
+    atlasEdit(r);
+    const { code, out } = r.job('create', '--title', 'Atlas refresh', '--no-setup');
+    assert.equal(code, 0, out);
+    assert.match(firstLine(out), /^Created job (\S+) on branch factory\/\1\.$/);
+    assert.equal(readFileSync(atlasPath(r), 'utf8'), expectedAtlas(r));
+    assert.deepEqual(atlasCallersOf(r, 'a2'), ['src/c.mjs']);
+  } finally { r.cleanup(); }
+});
+
+test('create builds no atlas when there is none (#321 AC19)', () => {
+  const r = atlasRepo();
+  try {
+    const { code, out } = r.job('create', '--title', 'No atlas', '--no-setup');
+    assert.equal(code, 0, out);
+    assert.match(firstLine(out), /^Created job (\S+) on branch factory\/\1\.$/);
+    assert.equal(existsSync(atlasPath(r)), false);
+  } finally { r.cleanup(); }
+});
+
+test('create rebuilds an atlas file it cannot read (#321 AC20)', () => {
+  const r = atlasRepoWith('not json');
+  try {
+    const { code, out } = r.job('create', '--title', 'Broken atlas', '--no-setup');
+    assert.equal(code, 0, out);
+    assert.match(firstLine(out), /^Created job (\S+) on branch factory\/\1\.$/);
+    assert.equal(readFileSync(atlasPath(r), 'utf8'), expectedAtlas(r));
+  } finally { r.cleanup(); }
+});
+
+test('a failed atlas refresh adds one sentence to create and never stops the job (#321 AC21)', () => {
+  const r = atlasRepo();
+  try {
+    mkdirSync(atlasPath(r), { recursive: true });
+    const { code, out } = r.job('create', '--title', 'Atlas dir', '--no-setup');
+    assert.equal(code, 0, out);
+    const head = firstLine(out).match(/^Created job (\S+) on branch factory\/\1\. The repo atlas was not refreshed \([A-Za-z0-9_]+\); run job\.mjs atlas to see why\.$/);
+    assert.ok(head, out);
+    assert.equal(r.state(head[1]).stage, 'intake');
+    assert.deepEqual(sloppyOf(r, head[1]), []);
+    assert.ok(statSync(atlasPath(r)).isDirectory());
+    assert.deepEqual(readdirSync(join(r.root, '.factory')).filter((f) => f.endsWith('.tmp')), []);
+  } finally { r.cleanup(); }
+});
+
+test('create leaves the atlas alone when atlas.maxBytes is 0 (#321 AC22)', () => {
+  const r = atlasRepoWith('old', { atlas: { maxBytes: 0 } });
+  try {
+    const { code, out } = r.job('create', '--title', 'Atlas off', '--no-setup');
+    assert.equal(code, 0, out);
+    assert.match(firstLine(out), /^Created job (\S+) on branch factory\/\1\.$/);
+    assert.equal(readFileSync(atlasPath(r), 'utf8'), 'old');
+  } finally { r.cleanup(); }
+});
+
 test('help lists atlas directly after brief (#319 AC32)', () => {
   const r = makeRepo();
   try {
     const lines = r.job('help').out.split(/\r?\n/);
     const brief = lines.findIndex((l) => l.startsWith('  brief <job> [--role <role>]'));
-    assert.equal(lines[brief + 1], '  atlas'.padEnd(42) + 'Build the repo atlas of the main checkout into .factory/atlas.json');
+    assert.equal(lines[brief + 1], '  atlas [--full]'.padEnd(42) + 'Refresh the repo atlas of the main checkout in .factory/atlas.json; --full rebuilds it whole');
   } finally { r.cleanup(); }
 });
 

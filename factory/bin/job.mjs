@@ -131,6 +131,7 @@ import {
   promotionTicket,
   readLessonSet,
   readNotes,
+  refreshAtlas,
   removeNote,
   renderBrief,
   renderBriefs,
@@ -193,6 +194,7 @@ import {
   loadConfig,
   loadJob,
   loadLessons,
+  readAtlas,
   readConfigAt,
   readNotesFile,
   saveAtlas,
@@ -803,7 +805,7 @@ function createTicketJob({ _, flags }) {
 }
 
 /**
- * Claims the job's directory, cuts its worktree, and saves it in intake (or, for a pre-scoped ticket, planned at design or spec) before setup runs. A planned job's lesson set is made from the memory before the directory is claimed, and written with the job.
+ * Claims the job's directory, cuts its worktree, and saves it in intake (or, for a pre-scoped ticket, planned at design or spec) before setup runs, and last, refreshes an existing repo atlas (refreshAtlasFile), whose failure adds one sentence to the report and never stops the job. A planned job's lesson set is made from the memory before the directory is claimed, and written with the job.
  * planned: null, or decideTicketIntake's stage and fields with the history note and the generated intake.md text.
  */
 function startJob({ issue, url, title, issueText, setup, planned = null, extra = {} }) {
@@ -855,7 +857,8 @@ function startJob({ issue, url, title, issueText, setup, planned = null, extra =
   }
   label(job, [LABEL_RUNNING]);
   comment(job, `picked up. Starting ${job.stage}. To answer the factory while it waits on you, comment here starting with \`${cfg.tracker.commandPrefix}\`: \`${cfg.tracker.commandPrefix} approve\`, \`${cfg.tracker.commandPrefix} reject <why>\`, or \`${cfg.tracker.commandPrefix} <your answer or feedback>\`.`);
-  report(job, `Created job ${id} on branch ${branch}.`);
+  const atlasNote = refreshAtlasFile();
+  report(job, `Created job ${id} on branch ${branch}.` + atlasNote);
 }
 
 commands.intake = ({ _, flags }) => {
@@ -2501,24 +2504,49 @@ commands.brief = ({ _, flags }) => {
   say(renderBrief(job, read.lessons, cfg, baseCharter(job), role, earlierFor(job), scopeFor(job)));
 };
 
-/** `atlas`: build the repo atlas of the main checkout's tracked files and write it to .factory/atlas.json. Touches no job. */
-commands.atlas = () => {
+/** `atlas [--full]`: refresh the repo atlas of the main checkout's tracked files in .factory/atlas.json, or rebuild it whole with --full. Touches no job. */
+commands.atlas = ({ flags }) => {
   if (atlasLimit(cfg) === 0) return say('The atlas is off (atlas.maxBytes is 0): nothing was built or written.');
   let picked = [];
   const tracked = trackedFileBytes(ROOT, (files) => (picked = atlasModulePaths(files, cfg)));
-  const built = buildAtlas(tracked, cfg);
+  // Any value of --full forces the full build, and the stored file is then never read.
+  const full = flags.full !== undefined;
+  const built = full ? buildAtlas(tracked, cfg) : refreshAtlas(readAtlas(), tracked, cfg);
   if (built.reason === 'error') fail('The atlas could not be built; nothing was written.');
   let saved;
   try { saved = saveAtlas(built.text); } catch (e) { fail(`Could not write .factory/atlas.json (${errorCode(e)}); the atlas on disk was not changed.`); }
   const { entries } = built.atlas;
-  // An entry is read as JavaScript or TypeScript exactly when buildAtlas gave it names or withheld them.
+  // An entry is read as JavaScript or TypeScript exactly when buildAtlas or refreshAtlas gave it names or withheld them.
   const sources = entries.filter((e) => e.names || e.withheld).length;
   const names = entries.reduce((sum, e) => sum + (e.names?.length ?? 0), 0);
   say(`Atlas ${saved}: .factory/atlas.json. Entries: ${entries.length}, read as JavaScript or TypeScript: ${sources}, names: ${names}.`);
+  if (full) say('Full rebuild (--full).');
+  else if (built.mode === 'incremental') say(`Reused: ${built.reused}, rebuilt: ${built.rebuilt}, dropped: ${built.dropped}, callers re-read: ${built.relinked}.`);
+  else say(built.why === 'no-atlas' ? 'Full rebuild (no atlas).' : 'Full rebuild (the atlas on disk could not be read).');
   const skipped = picked.length - entries.length;
   if (skipped > 0) say(`Skipped tracked paths that are not regular files or could not be read: ${skipped}.`);
   for (const w of built.withheld) say(`Withheld by the secrets scan: ${w.path} (${w.rules.join(', ')}).`);
 };
+
+/**
+ * Refreshes an existing repo atlas for create, and returns the note its report adds: '' when the atlas is off (before
+ * anything is read), when there is no .factory/atlas.json (nothing is built), or when the refresh was written; a
+ * sentence when refreshAtlas could not build it (nothing is written) or anything threw (git, a read, saveAtlas).
+ * Never throws, never fails the command, and touches no job state or tracker.
+ */
+function refreshAtlasFile() {
+  try {
+    if (atlasLimit(cfg) === 0) return '';
+    const previous = readAtlas();
+    if (previous === undefined) return '';
+    const built = refreshAtlas(previous, trackedFileBytes(ROOT, (files) => atlasModulePaths(files, cfg)), cfg);
+    if (built.reason === 'error') return ' The repo atlas was not refreshed: it could not be built.';
+    saveAtlas(built.text);
+    return '';
+  } catch (e) {
+    return ` The repo atlas was not refreshed (${errorCode(e)}); run job.mjs atlas to see why.`;
+  }
+}
 
 const NOTE_USAGE = `Usage: note add --topic <topic> --fact "<fact>" --source "<url|command|path>" [--fresh-days <1-3650>] [--job <job>]
        note update <id> [--fact "..."] [--source "..."] [--fresh-days <1-3650|default>]   (at least one)
@@ -2881,7 +2909,7 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   pr-preview <job>                        Check pr.md and print the pull request description as it will be posted
   note-check <job>                        Check build-<round>.md as the gate will, against the worktree's HEAD; exits 1 on any problem
   brief <job> [--role <role>]             Print the job's brief, or one stage's (intake, design, spec, grill, builder, reviewers)
-  atlas                                   Build the repo atlas of the main checkout into .factory/atlas.json
+  atlas [--full]                          Refresh the repo atlas of the main checkout in .factory/atlas.json; --full rebuilds it whole
   note add|update|verify|remove|list|show Research notes: facts from outside sources, with their source and when they were last verified
   stats [--split <date>]                  Totals across jobs as JSON, with overspent jobs and their causes ranked under overspend (a cause's excess is its jobs' whole excess, so it does not add up across causes); --split adds input tokens and cache-read share for jobs finished before <date> (YYYY-MM-DD or a UTC time) and on or after it
   status <job>                            One job's state, time and spend, and whether it cost over 1.5x the median of merged jobs like it, with the causes

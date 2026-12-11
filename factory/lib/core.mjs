@@ -6661,7 +6661,7 @@ export function contextPackNote(result) {
 
 // ---------------------------------------------------------------- repo atlas (#319)
 
-// Any change that makes the same bytes give a different entry bumps the version; a reader treats any other as unreadable.
+// Any change that makes the same bytes give a different entry (a parser, the secrets rules) bumps the version: refreshAtlas reuses entries by hash, and a reader treats any other version as unreadable.
 const ATLAS_VERSION = 1;
 const ATLAS_BYTES = 40000;
 // Never modules, whatever the config says: the factory's own state and the job folders.
@@ -6801,6 +6801,57 @@ function atlasUses(path, lines) {
 /** The modules a resolved specifier `r` names: `r` itself, `r` with a source extension, or `r/index` with one. */
 const specifierTargets = (r, modules) => [r, ...SOURCE_EXTENSIONS.map((e) => r + e), ...SOURCE_EXTENSIONS.map((e) => `${r}/index${e}`)].filter((p) => modules.has(p));
 
+/** Each source's bytes by path (`[{ path, bytes }]`, bytes a Uint8Array), the first source per path; others are skipped. */
+function atlasSourceBytes(sources) {
+  const bytesOf = new Map();
+  for (const s of Array.isArray(sources) ? sources : []) {
+    if (isPlain(s) && typeof s.path === 'string' && s.bytes instanceof Uint8Array && !bytesOf.has(s.path)) bytesOf.set(s.path, s.bytes);
+  }
+  return bytesOf;
+}
+
+/**
+ * One module's atlas entry from its CR LF-folded bytes and their hash: `{ entry }`, plus the decoded `lines` when the
+ * file is read (a JavaScript or TypeScript source the secrets scan did not withhold), for the caller linker.
+ */
+function atlasEntry(path, folded, hash) {
+  const entry = { path, sha256: hash, bytes: folded.length, purpose: null, names: null, withheld: null };
+  if (!isSourcePath(path)) return { entry };
+  const lines = UTF8.decode(folded).split('\n');
+  const purpose = atlasPurpose(lines);
+  const names = atlasNames(lines);
+  const rules = [...new Set(scanSecrets([purpose ?? '', ...names.map((n) => n.name)].join('\n')).map((h) => h.rule))].sort(byCodeUnit);
+  if (rules.length) return { entry: { ...entry, withheld: rules } };
+  return { entry: { ...entry, purpose, names }, lines };
+}
+
+/**
+ * Pushes each `[path, lines]` of `sources`, in the order given, onto the callers of the exported names it uses in the
+ * modules its specifiers resolve to. `read` maps every read module's path to its names, which are changed in place.
+ */
+function linkAtlasCallers(sources, read) {
+  for (const [path, lines] of sources) {
+    const { tokens, resolved } = atlasUses(path, lines);
+    const targets = new Set([...resolved].flatMap((r) => specifierTargets(r, read)));
+    targets.delete(path);
+    for (const target of targets) {
+      for (const n of read.get(target)) if (n.exported && tokens.has(n.name)) n.callers.push(path);
+    }
+  }
+}
+
+/** The read modules among `entries`, each path to its names: an entry is read exactly when it has a names array. */
+const atlasRead = (entries) => new Map(entries.filter((e) => Array.isArray(e.names)).map((e) => [e.path, e.names]));
+
+/** The `{ atlas, text, withheld, reason }` both builders return for `entries` in path order. */
+function atlasResult(entries) {
+  const atlas = { version: ATLAS_VERSION, entries };
+  const withheld = entries.filter((e) => e.withheld).map((e) => ({ path: e.path, rules: e.withheld }));
+  return { atlas, text: `${JSON.stringify(atlas, null, 2)}\n`, withheld, reason: null };
+}
+
+const atlasError = () => ({ atlas: null, text: null, withheld: [], reason: 'error' });
+
 /**
  * The repo atlas of `input` `{ files, sources }` (sources `[{ path, bytes }]`, bytes a Uint8Array): one entry per path
  * atlasModulePaths picks that has a source, with its hash and size, and for JavaScript and TypeScript its purpose and
@@ -6811,40 +6862,124 @@ const specifierTargets = (r, modules) => [r, ...SOURCE_EXTENSIONS.map((e) => r +
 export function buildAtlas(input, cfg) {
   try {
     const fields = isPlain(input) ? input : {};
-    const bytesOf = new Map();
-    for (const s of Array.isArray(fields.sources) ? fields.sources : []) {
-      if (isPlain(s) && typeof s.path === 'string' && s.bytes instanceof Uint8Array && !bytesOf.has(s.path)) bytesOf.set(s.path, s.bytes);
-    }
-    const withheld = [];
-    const read = new Map();
+    const bytesOf = atlasSourceBytes(fields.sources);
+    const lines = new Map();
     const entries = atlasModulePaths(fields.files, cfg).filter((path) => bytesOf.has(path)).map((path) => {
       const folded = foldCrlf(bytesOf.get(path));
-      const entry = { path, sha256: sha256(folded), bytes: folded.length, purpose: null, names: null, withheld: null };
-      if (!isSourcePath(path)) return entry;
-      const lines = UTF8.decode(folded).split('\n');
-      const purpose = atlasPurpose(lines);
-      const names = atlasNames(lines);
-      const rules = [...new Set(scanSecrets([purpose ?? '', ...names.map((n) => n.name)].join('\n')).map((h) => h.rule))].sort(byCodeUnit);
-      if (rules.length) {
-        withheld.push({ path, rules });
-        return { ...entry, withheld: rules };
-      }
-      read.set(path, { lines, names });
-      return { ...entry, purpose, names };
+      const built = atlasEntry(path, folded, sha256(folded));
+      if (built.lines) lines.set(path, built.lines);
+      return built.entry;
     });
     // Callers: each file that is read (path order) against the modules its specifiers resolve to.
-    for (const [path, { lines }] of read) {
-      const { tokens, resolved } = atlasUses(path, lines);
-      const targets = new Set([...resolved].flatMap((r) => specifierTargets(r, read)));
-      targets.delete(path);
-      for (const target of targets) {
-        for (const n of read.get(target).names) if (n.exported && tokens.has(n.name)) n.callers.push(path);
+    linkAtlasCallers(lines, atlasRead(entries));
+    return atlasResult(entries);
+  } catch {
+    return atlasError();
+  }
+}
+
+/** True when every index of `list` holds an item `ok` accepts; holes fail. */
+const allOf = (list, ok) => {
+  for (let i = 0; i < list.length; i++) if (!ok(list[i])) return false;
+  return true;
+};
+const isAtlasName = (n) => isPlain(n) && typeof n.name === 'string' && NAME_RUN.test(n.name) && Number.isSafeInteger(n.line) && n.line >= 1
+  && typeof n.exported === 'boolean' && Array.isArray(n.callers) && allOf(n.callers, isClean) && (n.exported || n.callers.length === 0);
+
+/**
+ * Whether a stored atlas entry has the shape buildAtlas gives: a clean path, 64 lower-case hex digits, a safe size of
+ * 0 or more; for a path that is not a source, purpose, names and withheld all null; for a source, either a non-empty
+ * list of clean rule names with purpose and names null, or withheld null, purpose null or a string, and well-formed names.
+ */
+function atlasEntryValid(e) {
+  if (!isPlain(e) || !isClean(e.path) || typeof e.sha256 !== 'string' || !SHA256_HEX.test(e.sha256) || !Number.isSafeInteger(e.bytes) || e.bytes < 0) return false;
+  if (!isSourcePath(e.path)) return e.purpose === null && e.names === null && e.withheld === null;
+  if (e.withheld !== null) return Array.isArray(e.withheld) && e.withheld.length > 0 && allOf(e.withheld, isClean) && e.purpose === null && e.names === null;
+  return (e.purpose === null || typeof e.purpose === 'string') && Array.isArray(e.names) && allOf(e.names, isAtlasName);
+}
+
+/** A copy of a stored entry that passed atlasEntryValid, field by field in buildAtlas's key order. */
+const copyAtlasEntry = (e) => ({
+  path: e.path, sha256: e.sha256, bytes: e.bytes, purpose: e.purpose,
+  names: e.names && e.names.map((n) => ({ name: n.name, line: n.line, exported: n.exported, callers: [...n.callers] })),
+  withheld: e.withheld && [...e.withheld],
+});
+
+/** Whether a maximal run of `A-Za-z0-9_$` in `bytes`, read as Latin-1 (so every byte of 128 or more is a boundary), is in `names`. */
+function holdsRun(bytes, names) {
+  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('latin1');
+  for (const m of text.matchAll(TOKEN_RUN)) if (names.has(m[0])) return true;
+  return false;
+}
+
+/**
+ * The repo atlas of `input` (as buildAtlas takes it) refreshed from `previous`, the stored atlas: byte for byte what
+ * buildAtlas(input, cfg) gives when `previous` came from buildAtlas. Returns buildAtlas's `{ atlas, text, withheld,
+ * reason }` plus `mode` ('incremental' or 'full'), `why` (null when incremental; 'no-atlas' for an undefined
+ * `previous`, 'unreadable' for one that is not version 1 with an entries array; 'error' only when this function caught
+ * a throw) and the counts: `reused` entries copied without decoding their bytes (same path and hash as the current
+ * bytes, in a stored entry that passes atlasEntryValid; the first plain-object entry per path is the one checked),
+ * `rebuilt` entries built from bytes, `dropped` stored paths the result does not hold, and `relinked` unchanged
+ * sources decoded only to relink their callers. Callers: a rebuilt module starts each name it still exports with
+ * its old callers; then every list loses the paths not read, the relink set (rebuilt read sources plus the
+ * unchanged read sources with a run equal to a newly exported name) and its own path; the relink set is linked
+ * again, and every list ends sorted by code unit, each path once. Pure: changes neither argument; never throws.
+ */
+export function refreshAtlas(previous, input, cfg) {
+  const counted = (result, mode, why, reused, rebuilt, dropped, relinked) => ({ ...result, mode, why, reused, rebuilt, dropped, relinked });
+  try {
+    if (previous === undefined || !isReadableAtlas(previous)) {
+      const built = buildAtlas(input, cfg);
+      return counted(built, 'full', previous === undefined ? 'no-atlas' : 'unreadable', 0, built.atlas ? built.atlas.entries.length : 0, 0, 0);
+    }
+    const fields = isPlain(input) ? input : {};
+    const bytesOf = atlasSourceBytes(fields.sources);
+    // Each stored path's first plain-object entry, or null when that entry fails the shape check.
+    const stored = new Map();
+    for (const e of previous.entries) {
+      if (isPlain(e) && typeof e.path === 'string' && e.path && !stored.has(e.path)) stored.set(e.path, atlasEntryValid(e) ? e : null);
+    }
+    const entries = [];
+    const relink = new Map();
+    const gained = new Set();
+    let reused = 0;
+    for (const path of atlasModulePaths(fields.files, cfg).filter((p) => bytesOf.has(p))) {
+      const folded = foldCrlf(bytesOf.get(path));
+      const hash = sha256(folded);
+      const old = stored.get(path);
+      if (old && old.sha256 === hash) {
+        entries.push(copyAtlasEntry(old));
+        reused++;
+        continue;
+      }
+      const built = atlasEntry(path, folded, hash);
+      entries.push(built.entry);
+      if (!built.lines) continue;
+      relink.set(path, built.lines);
+      const oldCallers = new Map((old?.names ?? []).filter((n) => n.exported).map((n) => [n.name, n.callers]));
+      for (const n of built.entry.names.filter((x) => x.exported)) {
+        if (oldCallers.has(n.name)) n.callers = [...oldCallers.get(n.name)];
+        else gained.add(n.name);
       }
     }
-    const atlas = { version: ATLAS_VERSION, entries };
-    return { atlas, text: `${JSON.stringify(atlas, null, 2)}\n`, withheld, reason: null };
+    const read = atlasRead(entries);
+    let relinked = 0;
+    if (gained.size) {
+      for (const path of read.keys()) {
+        if (relink.has(path) || !holdsRun(bytesOf.get(path), gained)) continue;
+        relink.set(path, UTF8.decode(foldCrlf(bytesOf.get(path))).split('\n'));
+        relinked++;
+      }
+    }
+    const lists = entries.flatMap((e) => (e.names ?? []).map((n) => [e.path, n]));
+    for (const [path, n] of lists) n.callers = n.exported ? n.callers.filter((c) => read.has(c) && !relink.has(c) && c !== path) : [];
+    linkAtlasCallers([...relink].sort(([a], [b]) => byCodeUnit(a, b)), read);
+    for (const [, n] of lists) n.callers = [...new Set(n.callers)].sort(byCodeUnit);
+    const kept = new Set(entries.map((e) => e.path));
+    const dropped = [...stored.keys()].filter((p) => !kept.has(p)).length;
+    return counted(atlasResult(entries), 'incremental', null, reused, entries.length - reused, dropped, relinked);
   } catch {
-    return { atlas: null, text: null, withheld: [], reason: 'error' };
+    return counted(atlasError(), 'full', 'error', 0, 0, 0, 0);
   }
 }
 

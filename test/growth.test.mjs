@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAtlas } from '../factory/lib/core.mjs';
+import {
+  buildAtlas,
+  refreshAtlas,
+} from '../factory/lib/core.mjs';
 import { compilePattern } from '../factory/lib/linear-match.mjs';
 import { HOSTILE_TAILS, assertLinear, growthMessage, hostileTails, linearGrowth } from './hostile-inputs.mjs';
 
@@ -105,4 +108,34 @@ test('repo atlas: buildAtlas runs in linear time on hostile sources (#319 AC14)'
     '(7) one specifier repeated': (size) => atlasOf(exports(size), source('src/b.mjs', "import './a.mjs'; ".repeat(Math.floor(size / 18)))),
   };
   for (const [label, make] of Object.entries(shapes)) assertLinear(`buildAtlas: ${label}`, make);
+});
+
+test('repo atlas: refreshAtlas runs in linear time on hostile sources (#321 AC10)', () => {
+  const LF = String.fromCharCode(10);
+  const source = (path, text) => ({ path, bytes: new TextEncoder().encode(text) });
+  const tree = (...sources) => ({ files: sources.map((s) => s.path), sources });
+  /** Times only the refresh: `previous` is built from `before` first. */
+  const refreshOf = (before, after, edit = (a) => a) => {
+    const previous = edit(buildAtlas(before).atlas);
+    return () => refreshAtlas(previous, after);
+  };
+  const names = (size) => Array.from({ length: Math.floor(size / 24) }, (_, i) => `a${i}`);
+  const z = source('src/a.mjs', 'export const z = 1;');
+  const shapes = {
+    '(1) every name gained and used by one candidate': (size) => {
+      const b = source('src/b.mjs', `import './a.mjs'; ${names(size).join(' + ')}`);
+      const a = source('src/a.mjs', names(size).map((n) => `export const ${n} = 1;`).join(LF));
+      return refreshOf(tree(z, b), tree(a, b));
+    },
+    '(2) one gained name and one long run': (size) => {
+      const b = source('src/b.mjs', '$'.repeat(size));
+      return refreshOf(tree(z, b), tree(source('src/a.mjs', `export const z = 1;${LF}export const y = 2;`), b));
+    },
+    '(3) one long scrub': (size) => {
+      const a = tree(source('src/a.mjs', 'export const a = 1;'));
+      const callers = Array.from({ length: Math.floor(size / 12) }, (_, i) => `src/c${String(i).padStart(8, '0')}.mjs`);
+      return refreshOf(a, a, (atlas) => { atlas.entries[0].names[0].callers = callers; return atlas; });
+    },
+  };
+  for (const [label, make] of Object.entries(shapes)) assertLinear(`refreshAtlas: ${label}`, make);
 });
