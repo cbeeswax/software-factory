@@ -11,6 +11,7 @@ This repository is the factory itself: a Claude Code skill, a set of subagents, 
 - `AGENTS.md`: the same guidance as this file, for Copilot and other agents. Keep the two in step.
 - `factory/lib/core.mjs`: every decision the factory makes (the plan for each kind of job, routing, review outcomes, approval rules, the slop and secrets scan, which lessons apply). Pure functions, no I/O.
 - `factory/memory/lessons.json`: the factory's memory of its own mistakes. Changed only through `node factory/bin/job.mjs lesson`; `factory/LESSONS.md` is generated from it.
+- `factory/memory/notes.json`: research notes, facts from outside sources with their source and the date they were last verified. Changed only through `node factory/bin/job.mjs note`; nothing reads them during a job yet.
 - `factory/lib/linear-match.mjs`: the linear-time matcher for the regex subset a project writes in `slop.rules`. No imports; `core.mjs` uses it.
 - `factory/lib/env.mjs`, `factory/lib/checks.mjs`: git, GitHub, the filesystem and shell commands.
 - `factory/bin/job.mjs`: the job state machine and the only writer of `job.json`. `job.mjs atlas` writes the repo atlas, `.factory/atlas.json` (uncommitted): one entry per tracked module with its hash, names and callers.
