@@ -40,7 +40,9 @@ Everything is in `factory/factory.config.json`.
 | `skills.sources` | see file | Which skills the factory expects, and the repository each comes from. |
 | `skills.optional` | see file | Skills some agents name and use when present, which the factory never installs. |
 | `checks` | auto-detected | Commands the gate runs in the job's worktree. See [Recommended checks](#recommended-checks) for external tools worth adding. |
-| `setup` | auto-detected | Commands that prepare a fresh worktree, such as `npm ci`. |
+| `setup` | auto-detected | Commands that prepare a fresh worktree, such as `npm ci`. For a bug job they also run in the regression check's base worktree at every gate (`regression.cmd`). |
+| `regression.cmd` | `null` | For bug jobs: a shell command that runs only the test files put in place of `{files}` (exactly once), such as `node --test {files}` or `python -m pytest {files}`. The gate runs it on the branch, where it must pass, and on the base code with the branch's test files laid over it, where it must fail. Paths are given with forward slashes, and every `/`-separated part of a path must be non-empty, hold only ASCII letters, digits, `.`, `_` and `-`, not start with `-`, and not be `.` or `..`. `null` turns the check off, and the gate file says it did not run. Read from the main branch only. |
+| `regression.paths` | `null` | Globs that pick the regression test files from the paths a bug job adds or changes; `null` uses `slop.testPaths`. Only these files are run and laid over the base. |
 | `models` | see file | Model per stage, and per risk level for reviewers. |
 | `approval.autoMerge` | `false` | Allow merges with no human. Off until you trust the checks and reviews. |
 | `tracker.commandPrefix` | `/factory` | What a ticket comment must start with to be read as an answer to the factory. |
