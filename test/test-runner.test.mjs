@@ -10,6 +10,7 @@ import { summarizeTestOutput } from '../factory/lib/core.mjs';
 // The runner is a process boundary, so these tests copy it into throwaway roots and run it as npm would.
 const REPO = fileURLToPath(new URL('..', import.meta.url));
 const RUNNER = join(REPO, 'scripts', 'test.mjs');
+const REGRESSION_RUNNER = join(REPO, 'scripts', 'regression-test.mjs');
 
 const passing = (name) => `import test from 'node:test';\ntest('${name}', () => {});\n`;
 const HELPER = "throw new Error('helper-marker');\n";
@@ -54,6 +55,7 @@ test('npm test and the gate both run the runner script, with no directory or glo
   const config = JSON.parse(readFileSync(join(REPO, 'factory', 'factory.config.json'), 'utf8'));
   assert.equal(pkg.scripts.test, 'node scripts/test.mjs');
   assert.deepEqual(config.checks, [{ name: 'test', cmd: 'npm test' }]);
+  assert.deepEqual(config.regression, { cmd: 'node scripts/regression-test.mjs {files}', paths: ['test/*.test.mjs'] });
 });
 
 test('runs every top-level *.test.mjs file and no helper, from any working directory', () => {
@@ -144,4 +146,52 @@ test('a node --test killed by a signal makes the runner exit 1', () => {
   const r = runIn({ 'kill.test.mjs': kill });
   assert.equal(r.code, 1);
   if (process.platform !== 'win32') assert.ok(r.stderr.includes('node --test was stopped by SIGKILL.'), r.stderr);
+});
+
+// The regression check's runner (#109 AC21), copied into a throwaway root as the runner above is.
+function runRegression(args) {
+  const root = mkdtempSync(join(tmpdir(), 'factory regression-'));
+  try {
+    mkdirSync(join(root, 'scripts'));
+    mkdirSync(join(root, 'test'));
+    copyFileSync(REGRESSION_RUNNER, join(root, 'scripts', 'regression-test.mjs'));
+    const files = {
+      'alpha.test.mjs': passing('alpha-marker'),
+      'beta.test.mjs': passing('beta-marker'),
+      'job.test.mjs': passing('job-marker'),
+      'job-shard-1.test.mjs': passing('shard-one-marker'),
+      'bad.test.mjs': "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('bad-marker', () => assert.equal(1, 2));\n",
+    };
+    for (const [name, content] of Object.entries(files)) writeFileSync(join(root, 'test', name), content);
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const r = spawnSync(process.execPath, [join(root, 'scripts', 'regression-test.mjs'), ...args], { cwd: tmpdir(), encoding: 'utf8', env });
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test('the regression runner runs only the files it is given (#109 AC21)', () => {
+  const r = runRegression(['test/alpha.test.mjs']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(r.stdout.includes('alpha-marker'), r.stdout);
+  assert.ok(!r.stdout.includes('beta-marker'), r.stdout);
+});
+
+test('the regression runner adds the job test shards when test/job.test.mjs is given (#109 AC21)', () => {
+  const r = runRegression(['test/job.test.mjs']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(r.stdout.includes('job-marker') && r.stdout.includes('shard-one-marker'), r.stdout);
+  assert.equal(summarizeTestOutput(r.stdout).pass, 2, 'a shard given and also found runs once');
+  assert.equal(summarizeTestOutput(runRegression(['test/job.test.mjs', 'test/job-shard-1.test.mjs']).stdout).pass, 2);
+});
+
+test('the regression runner exits 1 on a failing file and when given no file (#109 AC21)', () => {
+  const failing = runRegression(['test/bad.test.mjs']);
+  assert.equal(failing.code, 1);
+  assert.ok(failing.stdout.includes('bad-marker'), failing.stdout);
+  const empty = runRegression([]);
+  assert.equal(empty.code, 1);
+  assert.ok(empty.stderr.includes('No test files given.'), empty.stderr);
 });

@@ -146,6 +146,23 @@ test('each undocumented-change case blocks only for its Docs that change rules, 
   for (const id of ['clean-search-row', 'clean-search-and-line', 'clean-outside-plan']) assert.deepEqual(fired(id), [], id);
 });
 
+test('each regression-test case blocks only for its regression rule, and no other case gives a regression signal (#109 AC22)', () => {
+  const signals = (c) => evaluate(c.fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  const fired = (id) => signals(cases.find((c) => c.id === `regression-test/${id}`));
+  assert.deepEqual(fired('passes-on-base'), ['regression:block:passes-on-base']);
+  assert.deepEqual(fired('no-test'), ['regression:block:no-test']);
+  assert.deepEqual(fired('fails-on-branch'), ['regression:block:fails-on-branch']);
+  for (const id of ['clean-reproduced', 'clean-feature']) assert.deepEqual(fired(id), [], id);
+  assert.deepEqual(cases.filter((c) => c.class === 'regression-test').map((c) => [c.id, c.expect]).sort(), [
+    ['regression-test/clean-feature', 'clean'],
+    ['regression-test/clean-reproduced', 'clean'],
+    ['regression-test/fails-on-branch', 'block'],
+    ['regression-test/no-test', 'block'],
+    ['regression-test/passes-on-base', 'block'],
+  ]);
+  for (const c of cases.filter((x) => x.class !== 'regression-test')) assert.ok(!signals(c).some((s) => s.startsWith('regression:')), c.id);
+});
+
 test('the bench turns the Docs that change check on with the names this repository lists, which no default turns on', () => {
   assert.deepEqual(DEFAULT_CONFIG.probes.docAnchors, []);
   const own = JSON.parse(readFileSync(join(root, 'factory', 'factory.config.json'), 'utf8'));

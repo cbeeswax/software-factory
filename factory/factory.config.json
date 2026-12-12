@@ -15,6 +15,7 @@
       "cmd": "npm test"
     }
   ],
+  "regression": { "cmd": "node scripts/regression-test.mjs {files}", "paths": ["test/*.test.mjs"] },
   "models": {
     "intake": "fable",
     "decompose": "opus",

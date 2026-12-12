@@ -24,6 +24,9 @@ export const DEFAULT_CONFIG = {
   comments: true,
   setup: null,
   checks: [],
+  // For bug jobs (the regression check): a shell command that runs only the test files put in place of `{files}`, and the
+  // globs that pick those files from the paths the branch adds or changes (null: slop.testPaths). null cmd: the check does not run.
+  regression: { cmd: null, paths: null },
   planReview: 'high-pain',
   specReview: true,
   maxSpecRounds: 2,
@@ -96,7 +99,7 @@ export const DEFAULT_CONFIG = {
     },
     bug: {
       design: false,
-      approach: 'Reproduce it first. Write a failing test that captures the bug, find the root cause, and make the smallest fix that addresses the cause and not the symptom. The failing test stays as the regression test. Do not refactor or add features along the way.',
+      approach: 'Reproduce it first. Write a failing test that captures the bug, find the root cause, and make the smallest fix that addresses the cause and not the symptom. The failing test stays as the regression test. The gate runs the test files you add or change on the base code, where they must fail, and on the branch, where they must pass. Do not refactor or add features along the way.',
       skills: { spec: ['debugging-and-error-recovery', 'diagnosing-bugs'], builder: ['debugging-and-error-recovery', 'diagnosing-bugs', 'test-driven-development', 'tdd'] },
     },
     refactor: {
@@ -443,6 +446,15 @@ export function globToRegExp(glob, { ignoreCase = false } = {}) {
 export function matchesAny(path, globs = [], { ignoreCase = false } = {}) {
   const p = path.replace(/\\/g, '/');
   return globs.some((g) => globToRegExp(g, { ignoreCase }).test(p));
+}
+
+/** matchesAny over one glob list, compiled once: for testing many paths against the same globs. */
+function globMatcher(globs) {
+  const res = globs.map((g) => globToRegExp(g));
+  return (path) => {
+    const p = path.replace(/\\/g, '/');
+    return res.some((re) => re.test(p));
+  };
 }
 
 /** The effective charter globs: cfg.charter when it is a list of non-empty strings ([] turns the charter off), else the default. */
@@ -2722,6 +2734,10 @@ export function failureSignature(facts) {
     for (const x of objects(f.findings)) if (isBlocking(x)) raw.push(`scan ${x.set} ${x.rule}${x.file ? ` ${x.file}` : ''}`);
     if (typeof f.jobConfigError === 'string' && f.jobConfigError) raw.push(`job-config: ${f.jobConfigError}`);
     for (const c of objects(f.checks)) if (c.pass !== true && typeof c.cmd === 'string') raw.push(checkPart(c, f.roots));
+    if (isPlain(f.regression) && REGRESSION_FAILURES.includes(f.regression.rule)) {
+      const files = strings(f.regression.files);
+      raw.push(`regression ${f.regression.rule}${files.length ? `: ${files.join(' ')}` : ''}`);
+    }
     const parts = raw.map((p) => blankRoots(p, f.roots)).sort();
     return { signature: parts.length ? sha256(parts.join('\n')).slice(0, 16) : '', parts };
   } catch {
@@ -2738,6 +2754,103 @@ export function decideGateFailure({ failures, previous, signature }, cfg = DEFAU
   if (typeof signature === 'string' && signature && last === signature) return { next: 'human', rule: 'stall' };
   if (failures > cfg.maxGateFailures) return { next: 'human', rule: 'cap' };
   return { next: 'build', rule: 'retry' };
+}
+
+// The regression check's rules that fail the gate, and one `/`-separated part of a path it may pass to a shell.
+const REGRESSION_FAILURES = ['no-test', 'unsafe-path', 'fails-on-branch', 'passes-on-base'];
+const SAFE_PART = /^(?!-)(?!\.\.?$)[A-Za-z0-9._-]+$/;
+
+/**
+ * The regression check's plan for a job: `{ rule, files, cmd }`. `input` is `{ type, nameStatus }` (the branch's
+ * `git diff --name-status`); `cfg` is main's config. For a bug job with a valid `regression` entry it picks the test
+ * files the branch adds, modifies, or renames or copies to (`regression.paths`, else `slop.testPaths`, minus
+ * `slop.generated` and snapshots), sorted once each, and gives `run` with `regression.cmd` holding them in place of
+ * `{files}`; otherwise `not-bug`, `not-configured`, `config-invalid`, `no-test` or `unsafe-path`. Never throws.
+ */
+export function regressionPlan(input, cfg = DEFAULT_CONFIG) {
+  const plan = (rule, files = [], cmd = null) => ({ rule, files, cmd });
+  try {
+    if (!isPlain(input) || input.type !== 'bug') return plan('not-bug');
+    const r = cfg?.regression;
+    if (r === undefined || r === null || (isPlain(r) && (r.cmd === undefined || r.cmd === null))) return plan('not-configured');
+    if (!isPlain(r) || typeof r.cmd !== 'string' || r.cmd.split('{files}').length !== 2) return plan('config-invalid');
+    const pathsSet = r.paths !== undefined && r.paths !== null;
+    if (pathsSet && !(Array.isArray(r.paths) && r.paths.length && r.paths.every((g) => typeof g === 'string' && g))) return plan('config-invalid');
+    const slop = isPlain(cfg.slop) ? cfg.slop : {};
+    const globs = (v) => (Array.isArray(v) ? v.filter((g) => typeof g === 'string') : []);
+    const isTest = globMatcher(pathsSet ? r.paths : globs(slop.testPaths));
+    const isSkipped = globMatcher([...globs(slop.generated), ...SNAPSHOT_PATHS]);
+    const picked = new Set();
+    const text = typeof input.nameStatus === 'string' ? input.nameStatus : '';
+    for (const line of text.split('\n')) {
+      const fields = (line.endsWith('\r') ? line.slice(0, -1) : line).split('\t');
+      const status = fields[0].charAt(0);
+      const field = status === 'A' || status === 'M' ? fields[1] : status === 'R' || status === 'C' ? fields[2] : undefined;
+      const path = field === undefined ? '' : unquoteGitPath(field);
+      if (path && isTest(path) && !isSkipped(path)) picked.add(path);
+    }
+    const files = [...picked].sort();
+    if (!files.length) return plan('no-test');
+    const unsafe = files.filter((p) => !p.split('/').every((part) => SAFE_PART.test(part)));
+    if (unsafe.length) return plan('unsafe-path', unsafe);
+    return plan('run', files, r.cmd.split('{files}').join(files.join(' ')));
+  } catch {
+    return plan('config-invalid');
+  }
+}
+
+/**
+ * The regression check's verdict on `regressionPlan`'s `plan` and the two runs: `branch` is `{ code, out }` or null,
+ * `base` is `{ code, out }`, `{ setupFailed: { cmd, code } }` or null. Returns `{ pass, rule, reason, section }`: the
+ * reason for the gate file's "Must fix" list when it fails, and its `## Regression test` section (null for `not-bug`).
+ * Never throws: anything but a plan regressionPlan can return gives the `not-bug` result.
+ */
+export function decideRegressionTest(input) {
+  const notBug = { pass: true, rule: 'not-bug', reason: null, section: null };
+  try {
+    if (!isPlain(input) || !isPlain(input.plan)) return notBug;
+    const { plan, branch, base, baseRef, baseSha } = input;
+    if (!['not-configured', 'config-invalid', 'no-test', 'unsafe-path', 'run'].includes(plan.rule)) return notBug;
+    const line = (v) => String(v).replace(LINE_BREAKERS, ' ');
+    const code = (run) => (isPlain(run) && Number.isInteger(run.code) ? run.code : null);
+    const files = Array.isArray(plan.files) ? plan.files.filter((f) => typeof f === 'string') : [];
+    const list = files.map((f) => `\`${line(f)}\``).join(', ');
+    const cmd = typeof plan.cmd === 'string' ? line(plan.cmd) : '?';
+    const at = `${typeof baseRef === 'string' && baseRef ? line(baseRef) : 'the base'} at ${typeof baseSha === 'string' && baseSha ? line(baseSha.slice(0, 7)) : 'an unknown commit'}`;
+    const setup = isPlain(base) && isPlain(base.setupFailed) ? base.setupFailed : null;
+    let rule = plan.rule;
+    if (rule === 'run') {
+      if (code(branch) !== 0) rule = 'fails-on-branch';
+      else if (setup) rule = 'base-setup-failed';
+      else rule = code(base) !== null && code(base) !== 0 ? 'reproduced' : 'passes-on-base';
+    }
+    const reasons = {
+      'no-test': 'Regression check (no-test): this is a bug job, but the branch adds or changes no test file. Add a test that fails without the fix and passes with it.',
+      'unsafe-path': `Regression check (unsafe-path): the gate cannot pass ${list} to a shell command on every system. Rename each so that every part of its path is non-empty, holds only ASCII letters, digits, ".", "_" and "-", does not start with "-", and is not "." or "..".`,
+      'fails-on-branch': `Regression check (fails-on-branch): the regression test files (${list}) fail on the branch: \`${cmd}\` exited with code ${code(branch) ?? '?'}. Make them pass with the fix. If the command cannot run these files, a human must fix \`regression\` in factory/factory.config.json on the base branch.`,
+      'passes-on-base': `Regression check (passes-on-base): the regression test files (${list}) pass on ${at} with the fix left out, so they do not reproduce the bug. Change them so that at least one test fails without the fix and passes with it.`,
+    };
+    const notRun = 'WARNING: this is a bug job, but the regression check did not run: ';
+    const verdicts = {
+      reproduced: 'PASS: the regression test files fail on the base code and pass on the branch.',
+      'not-configured': `${notRun}\`regression.cmd\` is not set in factory/factory.config.json on the base branch. Set it to a command that runs only the test files put in place of \`{files}\`, such as \`node --test {files}\`.`,
+      'config-invalid': `${notRun}\`regression\` in factory/factory.config.json on the base branch is not valid. \`regression.cmd\` must be null or a string holding \`{files}\` exactly once, and \`regression.paths\` null or a non-empty list of non-empty strings.`,
+      'base-setup-failed': 'WARNING: this is a bug job, but the regression check did not finish: a setup command failed on the base code, so the test files were not run there.',
+    };
+    const pass = !REGRESSION_FAILURES.includes(rule);
+    const reason = pass ? null : reasons[rule];
+    const details = [];
+    if (files.length) details.push(`- Files: ${list}`);
+    if (typeof plan.cmd === 'string') details.push(`- Command: \`${cmd}\``);
+    if (plan.rule === 'run') details.push(`- On the branch: exit code ${code(branch) ?? '?'}`);
+    if ((rule === 'reproduced' || rule === 'passes-on-base') && code(base) !== null) details.push(`- On ${at}: exit code ${code(base)}`);
+    if (rule === 'base-setup-failed') details.push(`- On ${at}: setup \`${typeof setup.cmd === 'string' ? line(setup.cmd) : '?'}\` exit code ${Number.isInteger(setup.code) ? setup.code : '?'}`);
+    const verdict = pass ? verdicts[rule] : `FAIL: ${reason}`;
+    const section = ['## Regression test', '', verdict, ...(details.length ? ['', details.join('\n')] : [])].join('\n');
+    return { pass, rule, reason, section };
+  } catch {
+    return notBug;
+  }
 }
 
 /** The block reason for a stall: the first three parts of the failure, each shaped to one short line. */

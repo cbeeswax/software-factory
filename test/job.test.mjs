@@ -104,7 +104,11 @@ function makeRepo(config = {}) {
   // The copied index holds the template's file times and inodes; refresh it so git does not see every file as changed.
   g('update-index', '-q', '--refresh');
   const job = (...args) => {
-    const r = spawnSync(process.execPath, [JOB, ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, FACTORY_ROOT: root, ...env } });
+    const childEnv = { ...process.env, FACTORY_ROOT: root, ...env };
+    // A `node --test` run under a test file inherits NODE_TEST_CONTEXT, and a nested `node --test` (a check, or the
+    // regression check's command) then skips every file and exits 0.
+    delete childEnv.NODE_TEST_CONTEXT;
+    const r = spawnSync(process.execPath, [JOB, ...args], { cwd: root, encoding: 'utf8', env: childEnv });
     return { code: r.status, out: `${r.stdout}${r.stderr}` };
   };
   const state = (id) => JSON.parse(readFileSync(join(root, 'factory', 'jobs', id, 'job.json'), 'utf8'));
@@ -8076,5 +8080,233 @@ test('help lists the prose command after note (#323 AC21)', () => {
     const at = lines.findIndex((l) => l.startsWith('  note add|'));
     assert.equal(lines[at + 1], `${'  prose set|remove'.padEnd(42)}Module prose: a purpose line and conventions for one atlas module, stamped with its file's hash`);
     assert.ok(lines[at + 2].startsWith('  stats [--split <date>]'));
+  } finally { r.cleanup(); }
+});
+
+// The regression check (#109). Main's lib.js subtracts; a bug job fixes it to add, with a test file that fails on main
+// (ADD_FAILS), passes on both sides (ADD_PASSES) or fails on both (ADD_BROKEN).
+const RG_HEAD = "const test = require('node:test');\nconst assert = require('node:assert');\n";
+const addTest = (assertion) => `${RG_HEAD}const add = require('../lib.js');\ntest('adds', () => ${assertion});\n`;
+const ADD_FAILS = addTest('assert.equal(add(1, 2), 3)');
+const ADD_PASSES = addTest('assert.equal(add(2, 0), 2)');
+const ADD_BROKEN = addTest('assert.equal(add(1, 2), 4)');
+const RG_SUB = 'module.exports = (a, b) => a - b;\n';
+const RG_FIX = ['lib.js', 'module.exports = (a, b) => a + b;\n'];
+const RG_CONFIG = { regression: { cmd: 'node --test {files}' } };
+const RG_MAIN = [['lib.js', RG_SUB], ['test/other.test.js', `${RG_HEAD}test('other', () => assert.ok(true));\n`]];
+// The AC12 commits: the fix, the test that reproduces the bug, and a change to a test file that passes on main.
+const RG_REPRODUCED = [RG_FIX, ['test/add.test.js', ADD_FAILS], ['test/other.test.js', `${RG_HEAD}test('other', () => assert.ok(true));\ntest('other again', () => assert.ok(true));\n`]];
+
+const writeAt = (dir, path, text) => {
+  mkdirSync(dirname(join(dir, path)), { recursive: true });
+  writeFileSync(join(dir, path), text);
+};
+
+// A job of `type` after `main` ([path, text] pairs) was committed on main, with `files` committed on its branch.
+function regressionJob(r, files, { type = 'bug', main = RG_MAIN } = {}) {
+  for (const [path, text] of main) {
+    mkdirSync(dirname(join(r.root, path)), { recursive: true });
+    onMain(r, path, text);
+  }
+  const id = toBuild(r, 'Fix add', undefined, type);
+  specDone(r, id);
+  const wt = r.state(id).worktree;
+  for (const [path, text] of files) writeAt(wt, path, text);
+  const [last, text] = files.at(-1);
+  r.commit(id, last, text);
+  return id;
+}
+
+const rgBase = (r, id) => join(r.root, '.factory', 'worktrees', `${id}.base`);
+const rgWorktrees = (r, id) => r.g('worktree', 'list', '--porcelain').split(/\r?\n/).filter((l) => l.startsWith('worktree ') && l.replace(/\\/g, '/').endsWith(`${id}.base`));
+const rgLogs = (r, id) => readdirSync(join(r.root, 'factory', 'jobs', id)).filter((name) => name.startsWith('gate-1-regression-'));
+const mustFix = (text) => text.split(/\r?\n/).filter((l) => l.startsWith('- Regression check'));
+// The branch's config with `"regression": { "cmd": null }` added: the job's own config cannot turn the check off.
+const branchConfigOff = (r, id) => {
+  const config = JSON.parse(readFileSync(join(r.state(id).worktree, 'factory', 'factory.config.json'), 'utf8'));
+  return ['factory/factory.config.json', JSON.stringify({ ...config, regression: { cmd: null } }, null, 2)];
+};
+
+test('regression check: a test that fails on the base and passes on the branch passes the gate, and the base worktree is gone (#109 AC12)', () => {
+  const r = makeRepo(RG_CONFIG);
+  try {
+    const id = regressionJob(r, RG_REPRODUCED);
+    mkdirSync(rgBase(r, id), { recursive: true });
+    writeFileSync(join(rgBase(r, id), 'stale.txt'), 'left over\n');
+    const out = r.job('gate', id).out;
+    assert.match(out, /Gate PASSED/, out);
+    const main = r.g('rev-parse', 'main').trim();
+    assert.ok(jobText(r, id, 'gate-1.md').includes([
+      '## Regression test',
+      '',
+      'PASS: the regression test files fail on the base code and pass on the branch.',
+      '',
+      '- Files: `test/add.test.js`, `test/other.test.js`',
+      '- Command: `node --test test/add.test.js test/other.test.js`',
+      '- On the branch: exit code 0',
+      `- On main at ${main.slice(0, 7)}: exit code 1`,
+    ].join('\n')), jobText(r, id, 'gate-1.md'));
+    const { regression } = r.state(id).lastGate;
+    assert.deepEqual([regression.rule, regression.files, regression.base, regression.branch.code, regression.baseRun.code],
+      ['reproduced', ['test/add.test.js', 'test/other.test.js'], main, 0, 1]);
+    assert.equal(typeof regression.branch.ms, 'number');
+    assert.equal(typeof regression.baseRun.ms, 'number');
+    assert.equal(existsSync(rgBase(r, id)), false);
+    assert.deepEqual(rgWorktrees(r, id), []);
+    assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: r.state(id).worktree, encoding: 'utf8' }), '');
+  } finally { r.cleanup(); }
+});
+
+test('regression check: a test that also passes on the base fails the gate, writes its log, and stalls the second time; the branch cannot turn it off (#109 AC13)', () => {
+  const r = makeRepo(RG_CONFIG);
+  try {
+    const id = regressionJob(r, [RG_FIX, ['test/add.test.js', ADD_PASSES]]);
+    r.commit(id, ...branchConfigOff(r, id));
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.gateFailures], ['build', 1]);
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.ok(gate.split(/\r?\n/).some((l) => l.startsWith('- Regression check (passes-on-base): the regression test files (`test/add.test.js`) pass on main at')), gate);
+    assert.ok(gate.includes('gate-1-regression-base.log'));
+    assert.match(jobText(r, id, 'gate-1-regression-base.log'), /adds/);
+    const section = gate.indexOf('## Regression test');
+    assert.ok(section >= 0 && gate.indexOf('### Output of', section) > section, gate);
+    assert.equal(s.lastGate.regression.rule, 'passes-on-base');
+    r.job('gate', id);
+    const again = r.state(id);
+    assert.equal(again.stage, 'needs-human');
+    assert.ok(again.blockedReason.includes('regression passes-on-base: test/add.test.js'), again.blockedReason);
+  } finally { r.cleanup(); }
+});
+
+test('regression check: a test that fails on the branch fails the gate before any base worktree is made (#109 AC14)', () => {
+  const r = makeRepo(RG_CONFIG);
+  try {
+    const id = regressionJob(r, [RG_FIX, ['test/add.test.js', ADD_BROKEN]]);
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.ok(mustFix(jobText(r, id, 'gate-1.md')).some((l) => l.startsWith('- Regression check (fails-on-branch):')));
+    assert.match(jobText(r, id, 'gate-1-regression-branch.log'), /adds/);
+    const { regression } = r.state(id).lastGate;
+    assert.deepEqual([regression.rule, regression.files, regression.base, regression.branch.code, regression.baseRun], ['fails-on-branch', ['test/add.test.js'], null, 1, null]);
+  } finally { r.cleanup(); }
+});
+
+test('regression check: a bug job with no test file fails the gate (#109 AC15)', () => {
+  const r = makeRepo(RG_CONFIG);
+  try {
+    const id = regressionJob(r, [RG_FIX]);
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.ok(jobText(r, id, 'gate-1.md').split(/\r?\n/).includes('- Regression check (no-test): this is a bug job, but the branch adds or changes no test file. Add a test that fails without the fix and passes with it.'));
+    assert.deepEqual(r.state(id).lastGate.regression, { rule: 'no-test', files: [], base: null, branch: null, baseRun: null });
+    assert.deepEqual(rgLogs(r, id), []);
+  } finally { r.cleanup(); }
+});
+
+test('regression check: a job that is not a bug is not checked, and a bug job without the command gets a warning (#109 AC16, AC17)', () => {
+  const r = makeRepo(RG_CONFIG);
+  try {
+    const id = regressionJob(r, [RG_FIX, ['test/add.test.js', ADD_PASSES]], { type: 'chore' });
+    r.commit(id, ...branchConfigOff(r, id));
+    const out = r.job('gate', id).out;
+    assert.match(out, /Gate PASSED/, out);
+    const lines = jobText(r, id, 'gate-1.md').split(/\r?\n/);
+    assert.equal(lines.includes('## Regression test'), false);
+    assert.deepEqual(mustFix(lines.join('\n')), []);
+    assert.equal(Object.hasOwn(r.state(id).lastGate, 'regression'), false);
+    assert.equal(existsSync(rgBase(r, id)), false);
+  } finally { r.cleanup(); }
+  const plain = makeRepo();
+  try {
+    const id = regressionJob(plain, RG_REPRODUCED);
+    const out = plain.job('gate', id).out;
+    assert.match(out, /Gate PASSED/, out);
+    assert.ok(jobText(plain, id, 'gate-1.md').includes('## Regression test\n\nWARNING: this is a bug job, but the regression check did not run: `regression.cmd` is not set in factory/factory.config.json on the base branch. Set it to a command that runs only the test files put in place of `{files}`, such as `node --test {files}`.'));
+    assert.deepEqual(plain.state(id).lastGate.regression, { rule: 'not-configured', files: [], base: null, branch: null, baseRun: null });
+  } finally { plain.cleanup(); }
+});
+
+test('regression check: a setup that fails on the base code leaves a warning and passes (#109 AC18)', () => {
+  const setup = 'node -e "process.exit(3)"';
+  const r = makeRepo({ ...RG_CONFIG, setup: [setup] });
+  try {
+    const id = regressionJob(r, RG_REPRODUCED);
+    const out = r.job('gate', id).out;
+    assert.match(out, /Gate PASSED/, out);
+    const main = r.g('rev-parse', 'main').trim();
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.ok(gate.includes('WARNING: this is a bug job, but the regression check did not finish: a setup command failed on the base code, so the test files were not run there.'), gate);
+    assert.ok(gate.split(/\r?\n/).includes(`- On main at ${main.slice(0, 7)}: setup \`${setup}\` exit code 3`), gate);
+    const { regression } = r.state(id).lastGate;
+    assert.deepEqual(regression.baseRun, { setupFailed: { cmd: setup, code: 3 } });
+    assert.deepEqual([regression.rule, regression.base], ['base-setup-failed', main]);
+  } finally { r.cleanup(); }
+});
+
+test('regression check: a test file the base worktree cannot take stops the gate with an error and removes the worktree (#109 AC19)', () => {
+  const r = makeRepo(RG_CONFIG);
+  try {
+    onMain(r, 'lib.js', RG_SUB);
+    const main = onMain(r, 'test', 'x\n');
+    const id = toBuild(r, 'Fix add', undefined, 'bug');
+    specDone(r, id);
+    const wt = r.state(id).worktree;
+    rmSync(join(wt, 'test'));
+    writeAt(wt, ...RG_FIX);
+    writeAt(wt, 'test/add.test.js', ADD_FAILS);
+    r.commit(id, 'test/add.test.js', ADD_FAILS);
+    const res = r.job('gate', id);
+    assert.equal(res.code, 1, res.out);
+    assert.match(res.out, new RegExp(`ERROR: Could not lay the branch's test files over main at ${main.slice(0, 7)} for the regression check \\([A-Za-z]+\\)\\.`));
+    assert.equal(r.state(id).stage, 'gate');
+    assert.equal(existsSync(join(r.root, 'factory', 'jobs', id, 'gate-1.md')), false);
+    assert.equal(existsSync(rgBase(r, id)), false);
+    assert.deepEqual(rgWorktrees(r, id), []);
+  } finally { r.cleanup(); }
+});
+
+test('regression check: the base check at merge time runs it again (#109 AC20)', () => {
+  const r = makeRepo(RG_CONFIG);
+  try {
+    const id = regressionJob(r, [['lib.js', 'module.exports = (a, b) => a + b;\n'], ['test/add.test.js', ADD_FAILS]], {
+      main: [['lib.js', "module.exports = require('./impl.js');\n"], ['impl.js', RG_SUB]],
+    });
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.equal(r.state(id).lastGate.regression.rule, 'reproduced');
+    passAllReviews(r, id);
+    onMain(r, 'impl.js', 'module.exports = (a, b) => a + b;\n');
+    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Base check FAILED/);
+    const s = r.state(id);
+    assert.deepEqual([s.stage, s.round], ['build', 2]);
+    assert.ok(jobText(r, id, 'base-1.md').split(/\r?\n/).some((l) => l.startsWith('- Regression check (passes-on-base):')), jobText(r, id, 'base-1.md'));
+  } finally { r.cleanup(); }
+});
+
+test('regression check: a gate that stops before its checks runs no regression check (#109 AC33)', () => {
+  const r = makeRepo(RG_CONFIG);
+  try {
+    const id = regressionJob(r, RG_REPRODUCED);
+    rmSync(join(r.root, 'factory', 'jobs', id, 'pr.md'));
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.ok(gate.split(/\r?\n/).some((l) => l.startsWith('- The pull request description (pr.md in the job folder) is missing')), gate);
+    assert.equal(gate.split(/\r?\n/).includes('## Regression test'), false);
+    assert.deepEqual(mustFix(gate), []);
+    assert.equal(Object.hasOwn(r.state(id).lastGate, 'regression'), false);
+    assert.deepEqual(rgLogs(r, id), []);
+    assert.equal(existsSync(rgBase(r, id)), false);
+  } finally { r.cleanup(); }
+});
+
+test('regression check: a regression log that cannot be written stops the gate with an error (#109 AC34)', () => {
+  const r = makeRepo(RG_CONFIG);
+  try {
+    const id = regressionJob(r, [RG_FIX, ['test/add.test.js', ADD_PASSES]]);
+    mkdirSync(join(r.root, 'factory', 'jobs', id, 'gate-1-regression-base.log'));
+    const res = r.job('gate', id);
+    assert.equal(res.code, 1, res.out);
+    assert.ok(res.out.includes('ERROR: Could not write gate-1-regression-base.log in the job folder (EISDIR).'), res.out);
+    assert.equal(r.state(id).stage, 'gate');
+    assert.equal(existsSync(join(r.root, 'factory', 'jobs', id, 'gate-1.md')), false);
+    assert.equal(existsSync(rgBase(r, id)), false);
   } finally { r.cleanup(); }
 });
