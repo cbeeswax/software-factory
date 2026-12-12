@@ -93,6 +93,8 @@ import {
   finishPrDescription,
   formatDuration,
   grillFormatProblems,
+  growthRules,
+  growthStatus,
   hostWaitDeadline,
   hostWaitSlice,
   inputTokenStats,
@@ -148,6 +150,7 @@ import {
   readAtlasProse,
   readLessonSet,
   readNotes,
+  readSizeEstimate,
   refreshAtlas,
   regressionPlan,
   removeAtlasProse,
@@ -167,6 +170,7 @@ import {
   renderReroute,
   renderResolvedConflicts,
   renderStall,
+  repoSizeFrom,
   restatedSettledItems,
   resumeDecision,
   retroBatch,
@@ -1181,12 +1185,16 @@ commands['spec-done'] = ({ _ }) => {
     const detail = failed.map((c) => c.lesson ?? c.key).join(', ');
     refuseSloppy(job, [{ kind: 'spec-checks-refused', detail }], `spec.md does not pass ${checks}. Fix these, listed in ${file}:\n${failed.flatMap((c) => c.problems).map((p) => `- ${p.message}`).join('\n')}`);
   }
+  const { estimate, problem } = readSizeEstimate(spec);
+  // Recorded on every accepted spec, never refused on: a later round's estimate replaces the earlier one.
+  job.estimate = estimate ? { ...estimate, specRound: job.specRound } : null;
+  const sizeLine = estimate ? `Size estimate: +${estimate.added} -${estimate.removed}.` : `No size estimate read: ${problem}.`;
   const note = writeContextPack(job, spec, read);
   if (job.plan ? job.plan.specCheck : cfg.specReview) {
     transition(job, 'grill');
-    return report(job, 'Spec written. It goes to the spec check next.' + note);
+    return report(job, `Spec written. It goes to the spec check next.${note}\n${sizeLine}`);
   }
-  specAccepted(job, 'Spec written.' + note);
+  specAccepted(job, 'Spec written.' + note, sizeLine);
 };
 
 /**
@@ -1247,13 +1255,15 @@ function knownGapsText(job) {
 
 const PLAN_REASON = 'Plan review: read spec.md and approve it, or give feedback, before any code is written.';
 
-function specAccepted(job, headline) {
+/** Moves an accepted spec on to build, or to a plan review. `sizeLine`, when a non-empty string, is printed on its own line after the headline. */
+function specAccepted(job, headline, sizeLine) {
+  const size = typeof sizeLine === 'string' && sizeLine ? `\n${sizeLine}` : '';
   if (planReviewAhead(job, cfg)) {
     blockJob(job, PLAN_REASON, 'plan');
-    return report(job, headline + ' Waiting for a human to approve the plan.');
+    return report(job, `${headline} Waiting for a human to approve the plan.${size}`);
   }
   transition(job, 'build');
-  report(job, headline);
+  report(job, headline + size);
 }
 
 commands.grill = ({ _, flags }) => {
@@ -2197,6 +2207,7 @@ function enterChecksWait(job, by, h) {
 
 /** Records a merge the host or git has made. `files` is read before a local merge removes the worktree. */
 function recordMerged(job, by, files = changedFiles(job)) {
+  measureRepo(job);
   cleanupWorktree(job);
   if (job.pr && GH_ENABLED) gitTry(['push', 'origin', '--delete', job.branch]);
   job.mergedBy = by;
@@ -2210,6 +2221,23 @@ function recordMerged(job, by, files = changedFiles(job)) {
 function landedBody(job, pinned) {
   const commits = commitRecords(git(['log', '-z', '--no-merges', '--reverse', `--format=${COMMIT_LOG_FORMAT}`, pinned, `^${job.baseRef}`]));
   return mergeMessage({ jobId: job.id, commits });
+}
+
+/**
+ * Sets job.repoSize to the size of the merged commit's tree (repoSizeFrom), read from the object store before the
+ * worktree is cleaned up. Measuring must never block recording a merge: any failure leaves the key unset.
+ */
+function measureRepo(job) {
+  try {
+    const head = job.lastGate?.head;
+    if (typeof head !== 'string' || !head) return;
+    // The empty tree's id, from git so it holds for SHA-1 and SHA-256 repositories alike; stdin is empty.
+    const empty = gitTry(['hash-object', '-t', 'tree', '--stdin']);
+    if (!empty.ok || !empty.out) return;
+    const diff = gitRaw(['diff', '--numstat', '-z', '--no-renames', '--no-textconv', '--no-ext-diff', empty.out, head]);
+    const size = diff.ok ? repoSizeFrom(diff.out, cfg) : null;
+    if (size) job.repoSize = { commit: head, ...size, at: new Date().toISOString() };
+  } catch { /* no size is recorded; the merge is */ }
 }
 
 /** Merges exactly the pinned head (job.lastGate.head), with mergeMessage as the landed commit's body (none for the rebase method), and records it only once the host or git says it merged. */
@@ -2692,6 +2720,7 @@ commands.status = ({ _, flags }) => {
       job.url ? `issue: ${job.url}` : null,
       job.pr ? `pr:    ${job.pr.url}` : null,
       `time:  ${Object.entries(d).map(([s, ms]) => `${s} ${formatDuration(ms)}`).join(', ')}`,
+      growthStatus(job, growthRules(cfg.growth)),
       ...usageLines(job),
       ...spendLines(Object.hasOwn(report.byJob, job.id) ? report.byJob[job.id] : null, report.rules),
       `files: ${jobFiles(job.id).join(', ')}`,
@@ -2727,7 +2756,7 @@ commands.stats = ({ flags }) => {
   const jobs = listJobs();
   // byJob is left out: it would repeat every job, and status <job> prints one job's verdict.
   const { byJob, ...overspend } = spendReport(jobs);
-  say(JSON.stringify({ ...computeStats(jobs, cfg.pricing), lessons: lessons.length, lessonsToPromote: promoted, lessonsLanded, overspend, inputTokens: inputTokenStats(jobs, split) }, null, 2));
+  say(JSON.stringify({ ...computeStats(jobs, cfg.pricing, growthRules(cfg.growth)), lessons: lessons.length, lessonsToPromote: promoted, lessonsLanded, overspend, inputTokens: inputTokenStats(jobs, split) }, null, 2));
 };
 
 // Prints the pull request description exactly as it will be posted, for a human or an agent to check.
