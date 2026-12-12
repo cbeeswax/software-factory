@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   computeStats,
+  growthRules,
   jobTimeline,
   stageDurations,
   summarizeUsage,
@@ -26,7 +27,7 @@ function state() {
   const jobs = listJobs();
   return {
     concurrency: cfg.concurrency,
-    stats: computeStats(jobs, cfg.pricing),
+    stats: computeStats(jobs, cfg.pricing, growthRules(cfg.growth)),
     jobs: jobs.map((j) => ({ ...j, files: jobFiles(j.id), durations: stageDurations(j), usage: summarizeUsage(j.usage, cfg.pricing).total })),
   };
 }
