@@ -3122,6 +3122,61 @@ test('Known gaps: spec-done stays silent without a readable document or with the
   }
 });
 
+// A Root cause section that passes missingRootCause (#108), to follow CRITERIA in a bug job's spec.
+const ROOT_CAUSE = '\n## Root cause\n\n- Reproduction: reading a.txt before the job writes it fails with ENOENT.\n- Cause: the reader opens a.txt without checking that the file exists.\n- Why the fix removes it: the job now writes a.txt before the reader runs, so the reader always finds it.\n';
+// The message missingRootCause gives a bug spec with no Root cause section.
+const RC_MISSING = 'A bug spec names the cause of the bug and why the planned change removes it, not only the symptom. Add a "## Root cause" section. The section holds three column-0 list items, each once and each saying something: "- Reproduction: <how the bug was reproduced>", "- Cause: <why it happens, in the code>" and "- Why the fix removes it: <why the planned change removes that cause>". See "Root cause" in .claude/agents/factory-spec.md.';
+
+test('Root cause: spec-done refuses a bug spec without the section, writes probes-1.md, and a spec with it moves on (#108 AC12)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Rootless bug', undefined, 'bug');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    const before = readFileSync(join(dir, 'job.json'), 'utf8');
+    const refused = r.job('spec-done', id);
+    assert.deepEqual([refused.code, unrecorded(dir)], [1, unrecorded(before)], 'refused, no state change but the record');
+    assert.equal(r.state(id).stage, 'spec');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'root-cause']]);
+    assert.ok(refused.out.includes(`spec.md does not pass the Root cause check. Fix these, listed in probes-1.md:\n- ${RC_MISSING}`), refused.out);
+    assert.ok(!refused.out.includes('(lesson'), refused.out);
+    assert.equal(readFileSync(join(dir, 'probes-1.md'), 'utf8'), [
+      '# Root cause, spec round 1: FAIL', '', 'Applies to: bug jobs.', '', '## Problems', '',
+      `- ${RC_MISSING}`, '', 'The format is under "Root cause" in `.claude/agents/factory-spec.md`.', '',
+    ].join('\n'));
+    r.jobFile(id, 'spec.md', `# Spec\n${CRITERIA}${ROOT_CAUSE}`);
+    assert.equal(r.job('spec-done', id).code, 0);
+    assert.equal(r.state(id).stage, 'grill');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'root-cause']], 'a passing spec-done records nothing');
+  } finally { r.cleanup(); }
+});
+
+test('Root cause: spec-done does not ask a feature or chore spec for the section (#108 AC13)', () => {
+  const r = makeRepo();
+  try {
+    for (const type of ['feature', 'chore']) {
+      const id = toBuild(r, `No root cause, ${type}`, undefined, type);
+      assert.equal(r.job('spec-done', id).code, 0, type);
+      if (type === 'feature') assert.equal(r.state(id).stage, 'grill');
+    }
+  } finally { r.cleanup(); }
+});
+
+test('Root cause: spec-done names a check with a lesson and one without in one sentence (#108 AC14)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Undecided rootless bug', undefined, 'bug');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    r.jobFile(id, 'spec.md', `# Spec\n${UNDECIDED_CRITERIA}`);
+    const refused = r.job('spec-done', id);
+    assert.equal(refused.code, 1);
+    assert.ok(refused.out.includes('spec.md does not pass the Decision tables check (lesson L41) and the Root cause check. Fix these, listed in probes-1.md:'), refused.out);
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L41, root-cause']]);
+    const blocks = readFileSync(join(dir, 'probes-1.md'), 'utf8').split(/\n(?=# )/);
+    assert.deepEqual(blocks.map((b) => b.split('\n')[0]), ['# Decision tables, spec round 1: FAIL', '# Root cause, spec round 1: FAIL']);
+    assert.equal(blocks[1].split('\n').filter(Boolean)[1], 'Applies to: bug jobs.');
+  } finally { r.cleanup(); }
+});
+
 test('spec-done still refuses when its sloppy-work record cannot be saved, and leaves job.json as it was', () => {
   const r = makeRepo();
   try {
@@ -8054,6 +8109,7 @@ function regressionJob(r, files, { type = 'bug', main = RG_MAIN } = {}) {
     onMain(r, path, text);
   }
   const id = toBuild(r, 'Fix add', undefined, type);
+  if (type === 'bug') r.jobFile(id, 'spec.md', `# Spec\n${CRITERIA}${ROOT_CAUSE}`);
   specDone(r, id);
   const wt = r.state(id).worktree;
   for (const [path, text] of files) writeAt(wt, path, text);
@@ -8193,6 +8249,7 @@ test('regression check: a test file the base worktree cannot take stops the gate
     onMain(r, 'lib.js', RG_SUB);
     const main = onMain(r, 'test', 'x\n');
     const id = toBuild(r, 'Fix add', undefined, 'bug');
+    r.jobFile(id, 'spec.md', `# Spec\n${CRITERIA}${ROOT_CAUSE}`);
     specDone(r, id);
     const wt = r.state(id).worktree;
     rmSync(join(wt, 'test'));

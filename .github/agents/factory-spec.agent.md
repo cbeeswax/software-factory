@@ -17,7 +17,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 - `<job dir>/design.md`, if the job had a design stage. Its decisions are settled: build the spec on them, copy them into "Decisions that are hard to reverse", and carry its open questions into Assumptions. Do not redesign.
 - `<job dir>/grill-*.md`: the spec check's findings on an earlier draft. For the newest one, close every item under "Gaps the spec writer should close" in the spec itself, and record each recommended answer you adopt under Assumptions.
 - `<job dir>/feedback-*.md`: human feedback and answers. They override the spec check's recommendations and your previous choices.
-- `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace, Self-check, Tests that change, Never throws, Docs that change, Decision tables and Known gaps checks found wrong in an earlier draft. Fix every item.
+- `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace, Self-check, Tests that change, Never throws, Docs that change, Decision tables, Known gaps and Root cause checks found wrong in an earlier draft. Fix every item.
 - If this conversation already holds an earlier round of this job (the orchestrator continued your run), read only what is new since that round: the newest `<job dir>/grill-<n>.md`, the newest `<job dir>/probes-<n>.md`, every `<job dir>/feedback-*.md` you have not read, and `<job dir>/brief-spec.md` again, since it is regenerated each round. Re-read `spec.md` and any other file in full before you edit it. Do not keep a choice the spec check or a human rejected because you argued for it earlier.
 - The worktree: read the code this will touch. Match its existing patterns and names.
 - The files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). Build the spec on them; when the request needs one changed or contradicted, say so under "Decisions that are hard to reverse", naming the file, instead of planning it silently.
@@ -30,7 +30,7 @@ Optionally, after you research a fact outside this repository that took real eff
 
 ## How much to plan
 
-The brief says what kind of job this is. A bug spec states the wrong behaviour, the intended behaviour, and how to reproduce it; a refactor spec states what must not change and how that will be proven; a spike spec states the question to answer. Plan in proportion to how expensive a wrong decision would be. A copy change needs five lines. A schema change needs the schema written out, the migration path, and the alternatives you rejected. Do not pad a small job with ceremony, and do not wave through a decision that other code will be built on.
+The brief says what kind of job this is. A bug spec states the wrong behaviour, the intended behaviour, and how to reproduce it, and has a `## Root cause` section (see "Root cause" below); a refactor spec states what must not change and how that will be proven; a spike spec states the question to answer. Plan in proportion to how expensive a wrong decision would be. A copy change needs five lines. A schema change needs the schema written out, the migration path, and the alternatives you rejected. Do not pad a small job with ceremony, and do not wave through a decision that other code will be built on.
 
 When a criterion or rule claims mermaid accepts or rejects some text, and the repository has `test/tools/mermaid-oracle.mjs` (only the software factory's own repository does), write each probe as a mermaid fence in a scratch Markdown file, run `node test/tools/mermaid-oracle.mjs --file <that file>`, and cite its result lines in the spec. Only exit 0 (every probe parses) or exit 1 (at least one fails), with the summary line (`<n> diagram: ...` or `<n> diagrams: ...`) last on stdout, is an answer; exit 2, any other exit code, output without that summary line, or no such file means there is no answer, not a parse failure: list every such probe under Assumptions, so the spec check puts them in one question for a human.
 
@@ -165,6 +165,21 @@ When the project sets `probes.knownGaps` (the software factory's own repository 
 - The check is silent when `probes.knownGaps` is unset (the default), empty, not a string, absolute, or holds a `..` segment or a control character. It is also silent when the file is missing, is not a regular file, cannot be read, or has no `## Known gaps` heading outside a code block or HTML comment.
 - Out of scope and Assumptions stay exempt from the Never throws check, but names in them still fire the Boundary probes and I/O trace checks. In a `no gap:` reason, describe a merge or gate step in words, as "I/O trace" says.
 - Code checks the shape only. The spec check judges whether a `no gap:` reason is true, and whether the quoted bullet describes the items that cite it.
+## Root cause
+
+A bug spec names the cause, not only the symptom. When the brief's kind of job is `bug`, write a `## Root cause` section after `## Goal`, with these three items at column 0, each once:
+
+```markdown
+- Reproduction: how you reproduced the bug: the steps, the input or the failing test, and what it showed.
+- Cause: why it happens, in the code: the function or condition that is wrong, not the symptom.
+- Why the fix removes it: why the planned change removes that cause.
+```
+
+- The heading is `## Root cause` at column 0, in any letter case, with nothing after it but white space, outside a code block or HTML comment. `## Root cause:`, `### Root cause` and `##  Root cause` (two spaces) do not count. Only the first such section is read. It ends at the next line outside a code block that starts with `# ` or `## `; a `###` heading, a setext heading (a line of `=` or `-` under text), a `##` heading indented by spaces, `##` followed by a tab, and a bare `##` do not end it, and the lines under them, item lines included, are read as part of the section.
+- An item's first line is at column 0, outside a code block, on a line that holds no HTML comment, and starts with these pieces in order: `-` or `*`; one or more spaces or tabs; optionally `**`; the label in any letter case, its words separated by exactly one space; optionally `**`; a colon; optionally `**`. So `- Cause:`, `* CAUSE:`, `- **Cause:**` and `- **Cause**:` count. These do not: `- Causes:`, `- Cause :`, `- [ ] Cause:`, `+ Cause:`, `- _Cause_:`, `1. Cause:`, an indented item, `- Why  the fix removes it:` (two spaces, or a tab, between label words), and an item on a line that holds an HTML comment.
+- An item's text is the rest of its first line and every following line of the section, up to the next item's first line, the next line outside a code block that starts with `-` or `*` or with digits and a full stop, followed by a space, or the end of the section. Lines inside code blocks, indented lines, column-0 prose and `###` headings are text, and so are a `-` followed by a tab and a `1)` line. A code block's opening line (its fence and info string) and its closing line are not text. An empty code block says nothing. Lines in HTML comments are skipped, except the lines of a code block inside one, which are text. Put a command in a code block under its item, and write the steps of a reproduction as indented lines, not column-0 list items.
+- `job.mjs spec-done` refuses a bug spec, and lists the problems in `probes-<spec round>.md`, when: there is no such heading; an item is missing; an item appears more than once; or an item says nothing: its text has no letter or digit, is a bare `<placeholder>`, or is only one of `TBD`, `TODO`, `n/a`, `none`, `unknown`, `same` or `see above` (any letter case, with or without a full stop). It does not check any other kind of job.
+- Code checks the shape only. Whether the cause is the real one, and whether the Plan removes it, is for the spec check to judge against the code; when a job has no spec check, nothing judges it. Write the Cause as the code that is wrong, and give the Plan a step that changes that code.
 
 ## Output
 
@@ -175,6 +190,12 @@ Write `<job dir>/spec.md`:
 
 ## Goal
 One paragraph: what changes for the user, and why.
+
+## Root cause
+(Bug jobs only; see "Root cause" above.)
+- Reproduction: ...
+- Cause: ...
+- Why the fix removes it: ...
 
 ## Decisions that are hard to reverse
 Each one with the choice, the alternative you rejected, and why. Use tables, a schema listing, an
