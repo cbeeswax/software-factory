@@ -19,7 +19,7 @@ Design and the spec check run only when a job's plan needs them. The full flowch
 - **Build and gate**: an agent builds test-first in its own worktree, then a script with no agent runs your checks and scans the diff for lowered bars and credentials. [More](docs/how-it-works.md#what-makes-this-more-than-a-prompt)
 - **Reviews and approve**: reviewers matched to the job's risk read the diff in parallel, and an approver recommends merge or a person, unless a rule already needs a person. [More](docs/how-it-works.md#what-it-does)
 - **Base check and merge**: before any merge, the job's branch is checked again against the latest base branch. [More](docs/how-it-works.md#what-it-does)
-- **The human stops and learn**: a person answers open questions, approves plans that are hard to reverse and approves merges; whatever went wrong becomes a lesson in the briefs of later jobs. [More](docs/how-it-works.md#what-it-does)
+- **The human stops and learn**: a person answers open questions, approves plans that are hard to reverse or hit a design trigger and approves merges; whatever went wrong becomes a lesson in the briefs of later jobs. [More](docs/how-it-works.md#what-it-does)
 
 ## Quick start
 
