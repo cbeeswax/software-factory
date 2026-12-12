@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 155,
+  "detected": 163,
   "falsePositivesMax": 0,
   "replayFindingsMax": 1,
   "byClass": {
@@ -23,7 +23,9 @@
     "prescoped-tracker-child": { "detected": 4 },
     "reasked-item": { "detected": 3 },
     "recurring-lesson": { "detected": 4 },
+    "regression-test": { "detected": 3 },
     "rework-scope": { "detected": 3 },
+    "rootless-bug": { "detected": 5 },
     "run-claim": { "detected": 3 },
     "stale-base": { "detected": 7 },
     "stall": { "detected": 12 },

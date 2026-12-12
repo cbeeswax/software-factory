@@ -25,6 +25,7 @@ import {
   decideHeadPin,
   decideHostMerge,
   decidePanel,
+  decideRegressionTest,
   decideReplacement,
   decideReroute,
   decideReviewRanges,
@@ -53,12 +54,14 @@ import {
   missingKnownGaps,
   missingLessonRows,
   missingNullSafety,
+  missingRootCause,
   missingSectionsChecked,
   missingSelfCheck,
   missingTestImpact,
   parseGrill,
   planJob,
   readLessonSet,
+  regressionPlan,
   renderBrief,
   renderCheck,
   renderCheckOutput,
@@ -138,7 +141,7 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
       : [];
     const evidence = [...noteProblems];
     if (fixture.spec !== undefined) {
-      for (const p of [...missingBoundaryProbes(fixture.spec, cfg, callerSources(fixture.blobs, cfg)).problems, ...missingIoTrace(fixture.spec, cfg).problems, ...missingSelfCheck(fixture.spec).problems, ...missingTestImpact(fixture.spec, cfg).problems, ...missingNullSafety(fixture.spec, cfg).problems, ...missingDocImpact(fixture.spec, cfg).problems, ...missingDecisionTables(fixture.spec).problems, ...missingKnownGaps({ spec: fixture.spec, design: knownGapsBlob(fixture.blobs, cfg) }, cfg).problems]) signals.push({ probe: 'spec', outcome: 'block', rule: p.rule });
+      for (const p of [...missingBoundaryProbes(fixture.spec, cfg, callerSources(fixture.blobs, cfg)).problems, ...missingIoTrace(fixture.spec, cfg).problems, ...missingSelfCheck(fixture.spec).problems, ...missingTestImpact(fixture.spec, cfg).problems, ...missingNullSafety(fixture.spec, cfg).problems, ...missingDocImpact(fixture.spec, cfg).problems, ...missingDecisionTables(fixture.spec).problems, ...missingKnownGaps({ spec: fixture.spec, design: knownGapsBlob(fixture.blobs, cfg) }, cfg).problems, ...missingRootCause(fixture.spec, fixture.job.type).problems]) signals.push({ probe: 'spec', outcome: 'block', rule: p.rule });
     }
     // The pull request description, as the gate and pr-preview check pr.md: every problem blocks.
     if (fixture.pr !== undefined) signals.push(...validatePrDescription(fixture.pr).map(() => ({ probe: 'pr', outcome: 'block', rule: 'pr-description' })));
@@ -149,6 +152,12 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     const { type, risk, pain, surfaces } = fixture.job;
     const frontPage = typeof fixture.intake === 'string' ? acceptedPlan({ type, risk, pain, surfaces }, cfg, jobFiles({ intake: fixture.intake })).fields.plan.frontPage : undefined;
     if (frontPage) signals.push({ probe: 'plan', outcome: 'human', rule: 'front-page-spec-check' });
+    // The regression check (#109), as the gate decides it: the fixture carries the two runs' results as data.
+    if (fixture.regression) {
+      const plan = regressionPlan({ type: fixture.job.type, nameStatus: fixture.nameStatus }, mergeConfig(cfg, { regression: { cmd: fixture.regression.cmd ?? 'node --test {files}' } }));
+      const decision = decideRegressionTest({ plan, branch: fixture.regression.branch ?? null, base: fixture.regression.base ?? null, baseRef: 'main', baseSha: null });
+      if (!decision.pass) signals.push({ probe: 'regression', outcome: 'block', rule: decision.rule });
+    }
     const job = { id: 'bench', title: 'bench', ...fixture.job, lastGate: fixture.checkSwap ? swapGate(fixture.checkSwap, cfg) : fixture.gate ?? { none: false, checks: [] }, plan: { autoMerge: true, ...(frontPage && { frontPage }) } };
     // Run claims (#243), as the gate and verdict judge them: the detector only counts, so each item is a `count` signal.
     // The gate judges the build note only when it reached its checks, and verdict only an accepted review.

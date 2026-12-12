@@ -65,6 +65,16 @@ test('a new install leaves the Known gaps check off, though this repository opts
   });
 });
 
+test('a new install leaves the regression check off, though this repository sets its command (#109 AC1)', () => {
+  const own = JSON.parse(readFileSync(configPath(root), 'utf8'));
+  assert.deepEqual(own.regression, { cmd: 'node scripts/regression-test.mjs {files}', paths: ['test/*.test.mjs'] });
+  withRepo((dir) => {
+    install(dir);
+    const cfg = JSON.parse(readFileSync(configPath(dir), 'utf8'));
+    assert.equal(cfg.regression, undefined);
+  });
+});
+
 test('an existing config is left byte for byte as it was', () => {
   withRepo((dir) => {
     mkdirSync(join(dir, 'factory'), { recursive: true });

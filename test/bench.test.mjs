@@ -102,6 +102,15 @@ test('each undecided-table case blocks only for its Decision tables rule, and th
   for (const id of ['clean-cited', 'clean-does-not-apply', 'clean-none', 'clean-fenced-example']) assert.deepEqual(fired(id), [], id);
 });
 
+test('each rootless-bug case blocks only for its Root cause rule, and the clean twins fire nothing', () => {
+  const fired = (id) => evaluate(cases.find((c) => c.id === `rootless-bug/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  assert.deepEqual(fired('no-section'), ['spec:block:root-cause-missing']);
+  assert.deepEqual(fired('cause-missing'), ['spec:block:root-cause-part-missing']);
+  for (const id of ['cause-placeholder', 'fix-part-empty']) assert.deepEqual(fired(id), ['spec:block:root-cause-part-empty'], id);
+  assert.deepEqual(fired('cause-twice'), ['spec:block:root-cause-part-twice']);
+  for (const id of ['clean-full', 'clean-bold-labels', 'clean-fenced-repro', 'clean-fenced-example', 'clean-feature-no-section']) assert.deepEqual(fired(id), [], id);
+});
+
 test('each untested-change case blocks only for its Tests that change rules, and the clean twins fire nothing', () => {
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `untested-change/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   assert.deepEqual(fired('no-section'), ['spec:block:tests-change-missing', 'spec:block:tests-change-row-missing']);
@@ -141,6 +150,23 @@ test('each unattributed-commit case blocks only for its commit-attribution rule,
   const fired = (id) => evaluate(cases.find((c) => c.id === `unattributed-commit/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
   for (const id of ['missing-trailers', 'other-job', 'unknown-stage']) assert.deepEqual(fired(id), ['attribution:block:commit-attribution'], id);
   for (const id of ['clean-attributed', 'clean-person-pushed', 'clean-in-flight']) assert.deepEqual(fired(id), [], id);
+});
+
+test('each regression-test case blocks only for its regression rule, and no other case gives a regression signal (#109 AC22)', () => {
+  const signals = (c) => evaluate(c.fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  const fired = (id) => signals(cases.find((c) => c.id === `regression-test/${id}`));
+  assert.deepEqual(fired('passes-on-base'), ['regression:block:passes-on-base']);
+  assert.deepEqual(fired('no-test'), ['regression:block:no-test']);
+  assert.deepEqual(fired('fails-on-branch'), ['regression:block:fails-on-branch']);
+  for (const id of ['clean-reproduced', 'clean-feature']) assert.deepEqual(fired(id), [], id);
+  assert.deepEqual(cases.filter((c) => c.class === 'regression-test').map((c) => [c.id, c.expect]).sort(), [
+    ['regression-test/clean-feature', 'clean'],
+    ['regression-test/clean-reproduced', 'clean'],
+    ['regression-test/fails-on-branch', 'block'],
+    ['regression-test/no-test', 'block'],
+    ['regression-test/passes-on-base', 'block'],
+  ]);
+  for (const c of cases.filter((x) => x.class !== 'regression-test')) assert.ok(!signals(c).some((s) => s.startsWith('regression:')), c.id);
 });
 
 test('the bench turns the Docs that change check on with the names this repository lists, which no default turns on', () => {

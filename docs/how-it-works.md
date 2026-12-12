@@ -72,6 +72,8 @@ Purple: where work comes from. Blue: an agent does the work. Grey: code decides,
 6. **Gate.** No agent involved. A script runs your real checks (lint, types, tests, build) and scans the diff for committed credentials, suppressed lint rules, skipped or deleted tests, oversized files and runaway diffs, and flags a diff over its target size for the reviewers. A failing build goes straight back to the builder and never reaches a reviewer. It also fails a build with a commit the job added that does not end in this job's `Factory-Job: <id>` and `Factory-Stage: <stage>` trailers.
 
    A failed check shows its first 40 and last 80 lines in the gate file, with the number of lines left out between them, and its full output is saved to a log in the job folder that the gate file names.
+
+   For a bug job, the gate also runs the test files the branch added or changed on the base code, where they must fail, and on the branch, where they must pass, with the command the config names as `regression.cmd` ([Configuration](configuration.md)). A test that also passes on the old code fails the gate. Until a project sets the command, the gate file says the check did not run.
 7. **Reviews.** Reviewers are chosen per job and run in parallel:
 
    | Reviewer | Runs when | Looks for |
@@ -161,7 +163,8 @@ A gate that ran no checks never auto-merges.
   - Rust's `#[ignore]` attribute at the start of a line (`skipped-test`);
   - istanbul, c8 and Python no-cover markers (`coverage-exclusion`);
   - a JavaScript line that is only a `debugger` statement and Rust's `dbg!` macro (`debugger-statement`, which ignores comment lines);
-  - an added or renamed-in file ending in `.orig`, `.rej` or `.bak` (`merge-leftover-file`).
+  - an added or renamed-in file ending in `.orig`, `.rej` or `.bak` (`merge-leftover-file`);
+  - for a `bug` job, a regression test that also passes on the base code, or no regression test at all (`passes-on-base`, `no-test`; once `regression.cmd` is set).
 - `stub-marker` catches a function shipped as a stub: Rust's `todo!()` and `unimplemented!()`, C#'s `NotImplementedException`, and a statement that throws or raises with a message ending "not implemented" or "not yet implemented"; it skips test paths and comment lines.
 - `gate-bypass` catches a switch that turns the gate off, and runs only on fixed lists of paths in `core.mjs`:
   - in CI files (GitHub Actions, GitLab, CircleCI, Azure Pipelines, Bitbucket, Jenkins), a step allowed to fail (`continue-on-error: true` and its spellings);
