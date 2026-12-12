@@ -13,11 +13,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   BRIEF_ROLES,
   CODE_DECISION_TITLE,
+  COMMIT_LOG_FORMAT,
   DEFAULT_CONFIG,
   afterGrill,
   atlasHash,
   atlasProseText,
   buildAtlas,
+  commitRecords,
   growthRules,
   growthStats,
   isCodeDecision,
@@ -125,7 +127,7 @@ function makeRepo(config = {}) {
     jobFile(id, `build-${round}.md`, file.startsWith('factory/') ? `${BUILD_NOTE}\n${PROBES_BEYOND}` : BUILD_NOTE);
     writeFileSync(join(wt, file), text);
     execFileSync('git', ['add', '-A'], { cwd: wt });
-    execFileSync('git', ['commit', '-q', '-m', msg], { cwd: wt });
+    execFileSync('git', ['commit', '-q', '-m', msg, '--trailer', 'Factory-Job: ' + id, '--trailer', 'Factory-Stage: build'], { cwd: wt });
   };
   return { root, env, g, job, state, jobFile, commit, cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 5 }) };
 }
@@ -309,6 +311,8 @@ test('happy path: a low-risk local job is built, gated, reviewed and auto-merged
     assert.equal(s.learn, 'none', 'a job with no mistakes has nothing to learn');
     assert.deepEqual(parents(r, 'main')[1], lastGate.head, 'the merge names the pinned commit');
     assert.equal(r.g('log', '-1', '--format=%s', 'main').trim(), `Merge ${s.branch}: Add hello file`);
+    assert.equal(r.g('log', '-1', '--format=%B', 'main').trim(), `Merge ${s.branch}: Add hello file\n\n* work\n\nFactory-Job: ${id}\nFactory-Stage: approve`, 'the landed commit lists the work and ends in the trailers (#105 AC20)');
+    assert.deepEqual(attrHead(r.root, 'main').stages, ['approve']);
     assert.equal(s.hostCheck, undefined);
     assert.equal(readFileSync(join(r.root, 'hello.txt'), 'utf8'), 'hello\n');
     assert.equal(existsSync(s.worktree), false, 'worktree is removed after merge');
@@ -643,6 +647,7 @@ test('gate: a base conflict only inside a core.mjs import list is resolved by th
     const head = worktreeHead(r, id);
     assert.deepEqual(parents(r, head), [built, tip]);
     assert.equal(r.g('log', '-1', '--format=%s', head).trim(), `Merge main into ${s.branch}`);
+    assert.deepEqual([attrHead(r.root, head).jobs, attrHead(r.root, head).stages], [[id], ['gate']], 'the resolved merge carries the trailers (#105 AC16)');
     assert.deepEqual(s.lastGate.merged, { base: tip, commit: head, resolved: [{ path: 'app.mjs', kind: 'core-import-list', blocks: [{ start: 3, end: 8, resolved: ['beta', 'charlie'] }] }] });
     assert.deepEqual(s.lastGate.checks.map((c) => c.pass), [true]);
     const gate = jobText(r, id, 'gate-1.md');
@@ -896,7 +901,8 @@ function hostStub() {
   const { FACTORY_GH_STATE: file, FACTORY_GH_ORIGIN: origin } = process.env;
   const args = process.argv.slice(2);
   const st = JSON.parse(fs.readFileSync(file, 'utf8'));
-  fs.appendFileSync(`${file}.log`, `${args.join(' ')}\n${args.includes('--body-file') ? fs.readFileSync(0, 'utf8') : ''}`);
+  const body = args.includes('--body-file') ? fs.readFileSync(0, 'utf8') : '';
+  fs.appendFileSync(`${file}.log`, `${args.join(' ')}\n${body}${body && !body.endsWith('\n') ? '\n' : ''}`);
   const tip = require('child_process').execFileSync('git', ['for-each-ref', '--format=%(objectname)', 'refs/heads/factory/'], { cwd: origin, encoding: 'utf8' }).trim();
   const call = args.slice(0, 2).join(' ');
   if (call === 'issue view') console.log(JSON.stringify({ number: 7, title: 'Add a', body: '', url: 'https://example.invalid/o/r/issues/7', ...st.issue }));
@@ -1044,7 +1050,7 @@ test('host: the merge is pinned to the reviewed commit, a refusal waits, and a s
     h.host({ view: { headRefOid: 'f'.repeat(40) } });
     assert.match(r.job('approve-human', id).out, /Merged \(human\)/);
     s = r.state(id);
-    assert.ok(h.log().includes(`pr merge 7 --squash --match-head-commit ${pinned}\n`));
+    assert.ok(h.log().includes(`pr merge 7 --squash --match-head-commit ${pinned} --body-file -\n`));
     assert.deepEqual([s.stage, existsSync(s.worktree), h.tip(id)], ['merged', false, ''], 'the worktree and the remote branch go only after MERGED');
   } finally { r.cleanup(); }
 });
@@ -1065,7 +1071,10 @@ test('host: a commit pushed after review re-gates before the base check, and a f
     assert.deepEqual([s.stage, s.round, s.reopened.rule, worktreeHead(r, id), s.lastGate.head], ['gate', 2, 'head-moved', pushed, lastGate.head]);
     assert.equal(existsSync(join(r.root, 'factory', 'jobs', id, 'base-1.md')), false, 'recheckBase did not run');
     assert.doesNotMatch(h.log(), /pr merge/);
+    assert.deepEqual(s.attribution, { exemptHead: pushed }, 'the adopted head is exempt (#105 AC15)');
     assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.equal(r.state(id).lastGate.attribution.failed, 0);
+    assert.ok(jobText(r, id, 'gate-2.md').includes(`\n- \`${pushed.slice(0, 7)}\` pushed after review`), 'the person commit is listed as exempt');
     const main = r.g('rev-parse', 'main').trim();
     r.g('push', '-q', '-f', 'origin', `${r.g('commit-tree', `${main}^{tree}`, '-p', main, '-m', 'force').trim()}:refs/heads/${branch}`);
     passAllReviews(r, id);
@@ -1162,7 +1171,7 @@ test('host: running checks wait in approve and merge once they pass (#211)', () 
     refuses(r, id, 'gate', id);
     h.host({ view: { mergeStateStatus: 'BLOCKED', statusCheckRollup: [] }, checks: { view: {} } });
     assert.match(r.job('merge', id).out, /Merged \(factory\)/);
-    const [watched, merged] = ['pr checks 7 --required --watch --fail-fast --interval 15\n', `pr merge 7 --squash --match-head-commit ${s.lastGate.head}\n`].map((line) => h.log().indexOf(line));
+    const [watched, merged] = ['pr checks 7 --required --watch --fail-fast --interval 15\n', `pr merge 7 --squash --match-head-commit ${s.lastGate.head} --body-file -\n`].map((line) => h.log().indexOf(line));
     assert.ok(watched >= 0 && merged > watched, h.log());
     assert.deepEqual([r.state(id).stage, r.state(id).mergedBy, r.state(id).checksWait, existsSync(lockFile(r, id))], ['merged', 'factory', undefined, false]);
   } finally { r.cleanup(); }
@@ -1771,7 +1780,7 @@ test('stall: a passing gate starts fresh, so the same failure after review rewor
     assert.match(r.job('gate', id).out, /Gate FAILED/);
     const first = r.state(id).gateSignatures[0];
     execFileSync('git', ['rm', '-q', 'BROKEN'], { cwd: r.state(id).worktree });
-    execFileSync('git', ['commit', '-q', '-m', 'fix'], { cwd: r.state(id).worktree });
+    execFileSync('git', ['commit', '-q', '-m', 'fix', '--trailer', 'Factory-Job: ' + id, '--trailer', 'Factory-Stage: build'], { cwd: r.state(id).worktree });
     assert.match(r.job('gate', id).out, /Gate PASSED/);
     assert.deepEqual(r.state(id).gateSignatures, []);
     r.jobFile(id, 'review-1-code.md', review('fail', 'say more'));
@@ -1867,7 +1876,7 @@ test('gate: a dependency added far below its header without the tracked lockfile
     specDone(r, gone);
     r.commit(gone, 'a.js', 'export const a = 1;\n');
     execFileSync('git', ['rm', '-q', 'package.json'], { cwd: r.state(gone).worktree });
-    execFileSync('git', ['commit', '-q', '-m', 'drop'], { cwd: r.state(gone).worktree });
+    execFileSync('git', ['commit', '-q', '-m', 'drop', '--trailer', 'Factory-Job: ' + gone, '--trailer', 'Factory-Stage: build'], { cwd: r.state(gone).worktree });
     assert.match(r.job('gate', gone).out, /Gate PASSED/);
     assert.doesNotMatch(jobText(r, gone, 'gate-1.md'), /dependency/);
   } finally { r.cleanup(); }
@@ -1888,7 +1897,7 @@ test('re-route: the gate adds the surfaces and reviewers the diff touches, and e
 
     const wt = s.worktree;
     execFileSync('git', ['rm', '-q', 'BROKEN'], { cwd: wt });
-    execFileSync('git', ['commit', '-q', '-m', 'fix'], { cwd: wt });
+    execFileSync('git', ['commit', '-q', '-m', 'fix', '--trailer', 'Factory-Job: ' + id, '--trailer', 'Factory-Stage: build'], { cwd: wt });
     const frozen = readFileSync(setPath(r, id), 'utf8');
     const gate1 = r.job('gate', id).out;
     assert.match(gate1, /Gate PASSED\./);
@@ -2258,7 +2267,7 @@ test('help lists note-check directly after pr-preview, in the description column
     const lines = r.job('help').out.split(/\r?\n/);
     const column = lines.find((l) => l.startsWith('  queue ')).indexOf('What is running');
     const at = lines.findIndex((l) => l.startsWith('  pr-preview <job> '));
-    assert.equal(lines[at + 1], `${'  note-check <job>'.padEnd(column)}Check build-<round>.md as the gate will, against the worktree's HEAD; exits 1 on any problem`);
+    assert.equal(lines[at + 1], `${'  note-check <job>'.padEnd(column)}Check build-<round>.md and the commit trailers as the gate will, against the worktree's HEAD; exits 1 on any problem`);
   } finally { r.cleanup(); }
 });
 
@@ -5050,7 +5059,7 @@ test('charter: approve escalates a job that edits or renames a charter file', ()
     const wt = r.state(rename).worktree;
     mkdirSync(join(wt, 'docs'), { recursive: true });
     execFileSync('git', ['mv', 'PRODUCT.md', 'docs/product.md'], { cwd: wt });
-    execFileSync('git', ['commit', '-q', '-m', 'move'], { cwd: wt });
+    execFileSync('git', ['commit', '-q', '-m', 'move', '--trailer', 'Factory-Job: ' + rename, '--trailer', 'Factory-Stage: build'], { cwd: wt });
     r.jobFile(rename, 'pr.md', PR_DESCRIPTION);
     r.jobFile(rename, 'build-1.md', BUILD_NOTE);
     assert.match(r.job('gate', rename).out, /Gate PASSED/);
@@ -5873,7 +5882,7 @@ test('host: a lesson that starts waiting for a check gets one ticket, found agai
     const log = h.log();
     assert.equal(creates().length, 1);
     assert.ok(creates()[0].endsWith(' --label factory:triage --body-file -'), creates()[0]);
-    assert.match(log, /\n---\nFiled automatically by the software factory from its lessons\.\nFactory-Source: lesson:L1:\d{17}$/);
+    assert.match(log, /\n---\nFiled automatically by the software factory from its lessons\.\nFactory-Source: lesson:L1:\d{17}\n$/);
     const posted = log.slice(log.indexOf('issue create '));
     for (const f of forms) assert.ok(!posted.toLowerCase().includes(f), f);
     assert.ok(titleOf(creates()[0]).includes('<root>/notes/x.md') && posted.includes('\nAgent notes live in <root>/notes/x.md and are never committed.\n'), posted);
@@ -6754,7 +6763,7 @@ const CLAIM_ENTRY = ['run-claim-unbacked', 'build', 1, '1 claim, line 6'];
 test('run claims: a gate that ran its checks records the build note\'s unbacked claim and changes nothing else (#243 AC17)', () => {
   const r = makeRepo();
   try {
-    const id = toBuild(r, 'Claims');
+    const id = toBuild(r, 'Gate a note');
     specDone(r, id);
     r.commit(id, 'a.txt', 'v1\n');
     r.jobFile(id, 'build-1.md', CLAIM_NOTE);
@@ -6869,7 +6878,7 @@ const CITE_ENTRY = ['citation-contradicted', 'build', 1, '2 citations, lines 5, 
 test('citations: a gate that ran its checks records the build note\'s contradicted citations and changes nothing else (#244 AC13)', () => {
   const r = makeRepo();
   try {
-    const id = toBuild(r, 'Citations');
+    const id = toBuild(r, 'Gate cited files');
     specDone(r, id);
     r.commit(id, 'a.txt', 'v1\n');
     r.jobFile(id, 'build-1.md', CITE_NOTE);
@@ -6987,7 +6996,7 @@ function failedCiting(r, title, where) {
 test('rework scope: a rework that touches no cited file is counted once at its gate (#245 AC9)', () => {
   const r = makeRepo();
   try {
-    const id = failedCiting(r, 'Rework scope', '`./a.txt:1`');
+    const id = failedCiting(r, 'Rework once', '`./a.txt:1`');
     r.commit(id, 'b.txt', 'b\n');
     assert.match(r.job('gate', id).out, /Gate PASSED/);
     assert.deepEqual(sloppyOf(r, id), [UNTOUCHED]);
@@ -8211,6 +8220,215 @@ test('help lists the prose command after note (#323 AC21)', () => {
     const at = lines.findIndex((l) => l.startsWith('  note add|'));
     assert.equal(lines[at + 1], `${'  prose set|remove'.padEnd(42)}Module prose: a purpose line and conventions for one atlas module, stamped with its file's hash`);
     assert.ok(lines[at + 2].startsWith('  stats [--split <date>]'));
+  } finally { r.cleanup(); }
+});
+
+// ---------------------------------------------------------------- commit attribution: Factory-Job and Factory-Stage trailers (#105)
+
+const attrHead = (cwd, ref = 'HEAD') => commitRecords(execFileSync('git', ['log', '-1', '-z', `--format=${COMMIT_LOG_FORMAT}`, ref], { cwd, encoding: 'utf8' }))[0];
+const attrSummary = (id, checked, failed, exempt) => `Checked ${checked} commit(s) the job added for \`Factory-Job: ${id}\` and a \`Factory-Stage\` that names a factory stage: ${failed} failed, ${exempt} exempt.`;
+const attrProblem = (branch) => `- Commits on ${branch} do not carry this job's Factory-Job and Factory-Stage trailers (listed under "Commit attribution"). Add them as the builder instructions say: \`git commit --amend\` or \`git rebase --exec\` with \`--trailer\`, over your own commits only.`;
+const attrMissing = (sha, subject) => `- \`${sha.slice(0, 7)}\` ${subject}: no Factory-Job or no Factory-Stage trailer`;
+// A commit in the job's worktree, made as a person or a careless builder would: `extra` are more `git commit` arguments.
+const attrCommit = (r, id, subject, ...extra) => {
+  execFileSync('git', ['commit', '-q', '--allow-empty', '-m', subject, ...extra], { cwd: r.state(id).worktree });
+  return worktreeHead(r, id);
+};
+const attrTrailers = (id, stage = 'build') => ['--trailer', `Factory-Job: ${id}`, '--trailer', `Factory-Stage: ${stage}`];
+const mustFixItems = (text) => text.split('\n## Must fix\n\n')[1].split('\n\n')[0].split('\n');
+
+test('a new job records attribution with no exempt head, directly after pr (#105 AC10)', () => {
+  const r = makeRepo();
+  try {
+    assert.equal(r.job('create', '--title', 'Attribute it', '--no-setup').code, 0);
+    const s = r.state(JSON.parse(r.job('list', '--json').out).at(-1).id);
+    assert.deepEqual(s.attribution, { exemptHead: null });
+    const keys = Object.keys(s);
+    assert.deepEqual(keys.slice(keys.indexOf('pr'), keys.indexOf('pr') + 3), ['pr', 'attribution', 'createdAt']);
+  } finally { r.cleanup(); }
+});
+
+test('gate: commits with this job trailers pass, and the gate merge of a moved base carries them too (#105 AC11)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Attributed work');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'a\n');
+    onMain(r, 'm.txt', 'm\n');
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    const s = r.state(id);
+    const merge = attrHead(s.worktree);
+    assert.deepEqual([merge.subject, merge.jobs, merge.stages], [`Merge main into ${s.branch}`, [id], ['gate']]);
+    assert.deepEqual(s.lastGate.attribution, { checked: 2, exempt: 0, failed: 0 });
+    assert.ok(s.lastGate.merged, 'the base was merged');
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.ok(gate.includes(`\n\n## Commit attribution\n\n${attrSummary(id, 2, 0, 0)}\n\n## Re-route\n`), gate);
+  } finally { r.cleanup(); }
+});
+
+test('gate: a commit without trailers fails the gate after the checks, the base is not merged, and a repeat stalls (#105 AC12)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Loose commit');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'a\n');
+    const loose = attrCommit(r, id, 'loose');
+    onMain(r, 'm.txt', 'm\n');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    let s = r.state(id);
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.equal(mustFixItems(gate).at(-1), attrProblem(s.branch));
+    assert.ok(gate.includes(`\nFailed:\n${attrMissing(loose, 'loose')}`), gate);
+    assert.ok(gate.includes('\n## Checks\n'), 'the checks ran');
+    assert.deepEqual([worktreeHead(r, id), s.lastGate.merged, s.stage, s.lastGate.attribution.failed], [loose, undefined, 'build', 1]);
+    r.job('gate', id);
+    s = r.state(id);
+    assert.equal(s.stage, 'needs-human');
+    assert.ok(s.blockedReason.startsWith(`The gate failed the same way twice in a row, so the build is not converging: attribution ${loose}`), s.blockedReason);
+  } finally { r.cleanup(); }
+});
+
+test('gate: commits are judged by git reading of their trailers, not by the text of the message (#105 AC13)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Trailer reading');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'a\n');
+    const typed = attrCommit(r, id, ['typed', '', 'not a trailer line', `Factory-Job: ${id}`, 'Factory-Stage: build'].join('\n'));
+    assert.ok(r.g('log', '-1', '--format=%B', typed).includes('Factory-Stage: build'), 'a text search finds the keys');
+    attrCommit(r, id, 'lower', '--trailer', `factory-job: ${id}`, '--trailer', 'factory-stage: build');
+    const other = attrCommit(r, id, 'other', '--trailer', 'Factory-Job: 99-other', '--trailer', 'Factory-Stage: build');
+    const deploy = attrCommit(r, id, 'deploy', ...attrTrailers(id, 'deploy'));
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    const gate = jobText(r, id, 'gate-1.md');
+    assert.ok(gate.includes(`${attrSummary(id, 5, 3, 0)}\n\nFailed:\n${attrMissing(typed, 'typed')}\n- \`${other.slice(0, 7)}\` other: Factory-Job 99-other is not this job\n- \`${deploy.slice(0, 7)}\` deploy: Factory-Stage deploy is not a factory stage\n`), gate);
+    assert.doesNotMatch(gate, /` lower:/);
+  } finally { r.cleanup(); }
+});
+
+test('gate: a job from before the check exempts what its branch already holds, once; an exempt head that is not a full sha checks everything (#105 AC14)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'In flight');
+    specDone(r, id);
+    r.commit(id, 'BROKEN', 'x\n');
+    const broken = worktreeHead(r, id);
+    editJob(r, id, (s) => { delete s.attribution; });
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.deepEqual(r.state(id).attribution, { exemptHead: broken });
+    assert.ok(jobText(r, id, 'gate-1.md').includes(`${attrSummary(id, 0, 0, 1)}\n\nExempt (`), 'the earlier commit is exempt');
+    execFileSync('git', ['rm', '-q', 'BROKEN'], { cwd: r.state(id).worktree });
+    const fix = attrCommit(r, id, 'fix');
+    assert.match(r.job('gate', id).out, /Gate FAILED/);
+    assert.ok(jobText(r, id, 'gate-1.md').includes(`Failed:\n${attrMissing(fix, 'fix')}`));
+    assert.deepEqual(r.state(id).attribution, { exemptHead: broken }, 'a later gate does not rewrite the field');
+    execFileSync('git', ['commit', '-q', '--amend', '--no-edit', ...attrTrailers(id)], { cwd: r.state(id).worktree });
+    assert.match(r.job('gate', id).out, /Gate PASSED/);
+    assert.deepEqual([r.state(id).attribution, r.state(id).lastGate.attribution], [{ exemptHead: broken }, { checked: 1, exempt: 1, failed: 0 }]);
+
+    const relative = toBuild(r, 'Relative exempt head');
+    specDone(r, relative);
+    r.commit(relative, 'b.txt', 'b\n');
+    editJob(r, relative, (s) => { s.attribution = { exemptHead: 'HEAD~1' }; });
+    assert.match(r.job('gate', relative).out, /Gate PASSED/);
+    assert.deepEqual([r.state(relative).attribution, r.state(relative).lastGate.attribution], [{ exemptHead: 'HEAD~1' }, { checked: 1, exempt: 0, failed: 0 }]);
+
+    for (const [title, value] of [['Null attribution', null], ['Array attribution', []], ['String attribution', 'x']]) {
+      const other = toBuild(r, title);
+      specDone(r, other);
+      r.commit(other, `${title.split(' ')[0]}.txt`, 'c\n');
+      editJob(r, other, (s) => { s.attribution = value; });
+      assert.match(r.job('gate', other).out, /Gate PASSED/, title);
+      assert.deepEqual([r.state(other).attribution, r.state(other).lastGate.attribution], [{ exemptHead: worktreeHead(r, other) }, { checked: 0, exempt: 1, failed: 0 }], title);
+    }
+  } finally { r.cleanup(); }
+});
+
+test('gate: when listing the commits fails, gate, note-check and the base check stop with the error (#105 AC18)', () => {
+  const r = makeRepo();
+  try {
+    const id = toBuild(r, 'Unknown exempt head');
+    specDone(r, id);
+    r.commit(id, 'a.txt', 'a\n');
+    editJob(r, id, (s) => { s.attribution = { exemptHead: 'f'.repeat(40) }; });
+    const gate = r.job('gate', id);
+    assert.notEqual(gate.code, 0);
+    assert.ok(gate.out.startsWith('ERROR: Could not list the commits for the attribution check:'), gate.out);
+    assert.equal(r.state(id).stage, 'gate');
+    const check = r.job('note-check', id);
+    assert.notEqual(check.code, 0);
+    assert.ok(check.out.includes('ERROR: Could not list the commits for the attribution check:'), check.out);
+
+    const later = toApprove(r, 'Unknown exempt head at the base check', 'b.txt', 'b\n');
+    editJob(r, later, (s) => { s.attribution = { exemptHead: 'f'.repeat(40) }; });
+    onMain(r, 'm.txt', 'm\n');
+    r.job('approve', later, '--decision', 'merge', '--reason', 'ok');
+    const s = r.state(later);
+    assert.deepEqual([s.stage, s.waitingFor, s.prevStage], ['needs-human', 'approval', 'approve']);
+    assert.ok(s.blockedReason.startsWith('Merge failed: Could not list the commits for the attribution check:'), s.blockedReason);
+  } finally { r.cleanup(); }
+});
+
+test('base check: its merge carries the approve trailers, and a job from before the check exempts its earlier commits (#105 AC17)', () => {
+  const r = makeRepo();
+  try {
+    const id = toApprove(r, 'Add a', 'a.txt', 'a\n');
+    onMain(r, 'b.txt', 'b\n');
+    assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Merged \(factory\)/);
+    const s = r.state(id);
+    const merge = attrHead(r.root, s.lastGate.head);
+    assert.deepEqual([merge.subject, merge.jobs, merge.stages], [`Merge main into ${s.branch}`, [id], ['approve']]);
+    assert.ok(jobText(r, id, 'base-1.md').includes(`\n## Commit attribution\n\n${attrSummary(id, 2, 0, 0)}`));
+
+    const legacy = toApprove(r, 'Add c', 'c.txt', 'c\n');
+    editJob(r, legacy, (j) => { delete j.attribution; });
+    const before = worktreeHead(r, legacy);
+    onMain(r, 'd.txt', 'd\n');
+    assert.match(r.job('approve', legacy, '--decision', 'merge', '--reason', 'ok').out, /Merged \(factory\)/);
+    assert.deepEqual(r.state(legacy).attribution, { exemptHead: before });
+    assert.ok(jobText(r, legacy, 'base-1.md').includes(attrSummary(legacy, 1, 0, 1)));
+  } finally { r.cleanup(); }
+});
+
+test('host: the landed commit body is the commit subjects and the trailers, and the rebase method sends none (#105 AC19)', () => {
+  for (const method of ['squash', 'rebase']) {
+    const r = makeRepo({ approval: { auditRate: 0, autoMerge: true, mergeMethod: method } });
+    const h = makeHost(r);
+    try {
+      const id = toApprove(r, 7, 'a.txt', 'a\n');
+      const pinned = r.state(id).lastGate.head;
+      assert.match(r.job('approve', id, '--decision', 'merge', '--reason', 'ok').out, /Merged \(factory\)/, method);
+      const lines = h.log().split('\n');
+      const at = lines.indexOf(method === 'rebase' ? `pr merge 7 --rebase --match-head-commit ${pinned}` : `pr merge 7 --squash --match-head-commit ${pinned} --body-file -`);
+      assert.ok(at >= 0, h.log());
+      const body = method === 'rebase' ? [] : ['* work', '', `Factory-Job: ${id}`, 'Factory-Stage: approve'];
+      assert.deepEqual(lines.slice(at + 1, at + 1 + body.length), body, method);
+      assert.match(lines[at + 1 + body.length], /^(pr|issue) /, 'the next logged call starts its own line');
+    } finally { r.cleanup(); }
+  }
+});
+
+test('note-check prints the commit attribution section, counts a failure once, and explains a job from before the check (#105 AC21)', () => {
+  const r = makeRepo();
+  try {
+    const id = noteCheckJob(r, 'Note check attribution');
+    r.jobFile(id, 'build-1.md', NOTE_A);
+    const shas = ['one', 'two'].map((subject) => attrCommit(r, id, subject));
+    const before = { folder: jobFolder(r, id), status: wtGit(r, id, 'status', '--porcelain'), head: worktreeHead(r, id), job: r.state(id) };
+    const out = r.job('note-check', id);
+    assert.equal(out.code, 1, out.out);
+    assert.ok(out.out.includes(`## Commit attribution\n\n${attrSummary(id, 3, 2, 0)}\n\nFailed:\n${attrMissing(shas[1], 'two')}\n${attrMissing(shas[0], 'one')}\n`), out.out);
+    assert.ok(out.out.trimEnd().endsWith(noteProblems(1)), out.out);
+    r.jobFile(id, 'build-1.md', NOTE_B);
+    assert.ok(r.job('note-check', id).out.trimEnd().endsWith(noteProblems(2)));
+    r.jobFile(id, 'build-1.md', NOTE_A);
+    assert.deepEqual({ folder: jobFolder(r, id), status: wtGit(r, id, 'status', '--porcelain'), head: worktreeHead(r, id), job: r.state(id) }, before, 'note-check writes nothing');
+
+    editJob(r, id, (s) => { delete s.attribution; });
+    const legacy = r.job('note-check', id);
+    assert.equal(legacy.code, 0, legacy.out);
+    assert.ok(legacy.out.includes('\nCommit attribution: not checked, because this job has not been through the gate since the check was added. The next gate exempts the commits already on the branch.\n'), legacy.out);
+    assert.ok(legacy.out.trimEnd().endsWith("No problems: build-1.md passes the gate's build-note check."));
   } finally { r.cleanup(); }
 });
 

@@ -1504,11 +1504,11 @@ export function decideBaseCheck({ gatedHead, head, keepsPinned = null, baseInHea
 /**
  * At the gate: does a moved base need merging before the checks run? job.mjs gathers the facts; this decides.
  * Called first with merge null, and again with merge filled in when a merge was tried.
- * The factory never merges into a dirty tree or into a branch with nothing built: the gate fails on those itself.
+ * The factory never merges into a dirty tree, into a branch with nothing built, or above a commit that fails the attribution check (unattributed present and anything but the number 0): the gate fails on those itself.
  * A conflict with `conflicted` (an array of job.mjs's conflict facts) that classifyBaseConflict finds mechanical is
  * resolved by the gate itself (`next: 'resolve'`); without the array the answer is today's.
  */
-export function decideGateBase({ baseInHead, dirty, ahead, merge, conflicted, bench }, kinds = MECHANICAL_KINDS) {
+export function decideGateBase({ baseInHead, dirty, ahead, merge, conflicted, bench, unattributed }, kinds = MECHANICAL_KINDS) {
   if (merge === 'conflict') {
     if (!Array.isArray(conflicted)) return { next: 'build', rule: 'gate-base-conflict' };
     const resolution = classifyBaseConflict(conflicted, kinds, { bench });
@@ -1516,7 +1516,113 @@ export function decideGateBase({ baseInHead, dirty, ahead, merge, conflicted, be
     return { next: 'build', rule: 'gate-base-conflict', refused: resolution.refused };
   }
   if (merge === 'clean' || dirty || !ahead || baseInHead) return { next: 'gate' };
+  if (unattributed !== undefined && unattributed !== 0) return { next: 'gate' };
   return { next: 'merge' };
+}
+
+// ---------------------------------------------------------------- commit attribution
+
+/** The git trailers that tie a commit to its job: every commit the factory puts on a job's branch, and the one that lands, end in both. */
+export const TRAILER_JOB = 'Factory-Job';
+export const TRAILER_STAGE = 'Factory-Stage';
+
+/**
+ * How job.mjs reads commits, with `git log -z`: sha, subject, then git's own reading of the Factory-Job, Factory-Stage
+ * and Co-authored-by trailers. Fields are split by US (code 31), a trailer's values by RS (code 30); commitRecords splits it.
+ */
+export const COMMIT_LOG_FORMAT = '%H%x1f%s%x1f%(trailers:key=Factory-Job,valueonly,unfold,separator=%x1e)%x1f%(trailers:key=Factory-Stage,valueonly,unfold,separator=%x1e)%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1e)';
+const [RECORD_END, FIELD_SEP, VALUE_SEP] = [0, 31, 30].map((code) => String.fromCharCode(code));
+
+/** The two trailer lines for a commit `stage` makes for job `jobId`. Throws on a job id that is empty or not one line, or a stage not in STAGES. */
+export function commitTrailers(jobId, stage) {
+  if (typeof jobId !== 'string' || !jobId || jobId.replace(LINE_BREAKERS, '') !== jobId) throw new Error('A Factory-Job trailer needs the job id: a non-empty string on one line.');
+  if (!STAGES.includes(stage)) throw new Error(`A Factory-Stage trailer names one of the factory's stages: ${STAGES.join(', ')}.`);
+  return `${TRAILER_JOB}: ${jobId}\n${TRAILER_STAGE}: ${stage}`;
+}
+
+/** `message` with its trailing white space removed, a blank line, then commitTrailers: the last paragraph, where git reads trailers. */
+export function withTrailers(message, jobId, stage) {
+  return `${String(message).trimEnd()}\n\n${commitTrailers(jobId, stage)}`;
+}
+
+/**
+ * The commits in `git log -z --format=<COMMIT_LOG_FORMAT>` output, in its order: `[{ sha, subject, jobs, stages, coAuthors }]`.
+ * A record that does not split into exactly five fields (a US in a subject or a value shifts them) keeps its sha and
+ * subject and gets no trailer values, so decideAttribution lists it as missing. Anything but a string gives [].
+ */
+export function commitRecords(text) {
+  if (typeof text !== 'string') return [];
+  const values = (field) => field.split(VALUE_SEP).filter(Boolean);
+  return text.split(RECORD_END).filter(Boolean).map((record) => {
+    const fields = record.split(FIELD_SEP);
+    const [sha, subject = ''] = fields;
+    if (fields.length !== 5) return { sha, subject, jobs: [], stages: [], coAuthors: [] };
+    return { sha, subject, jobs: values(fields[2]), stages: values(fields[3]), coAuthors: values(fields[4]) };
+  });
+}
+
+/**
+ * Do the commits a job added carry its trailers? `input` is `{ jobId, commits, exempt }`, the commits as commitRecords
+ * reads them. Each commit is missing (no Factory-Job or no Factory-Stage value), else foreign (a Factory-Job value that
+ * is not jobId), else badStage (a Factory-Stage value not in STAGES), else passes. Exempt commits are listed, never
+ * classified. Never throws for a JSON value.
+ */
+export function decideAttribution(input) {
+  const i = isPlain(input) ? input : {};
+  const jobId = typeof i.jobId === 'string' ? i.jobId : '';
+  const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+  const counting = (v) => (Array.isArray(v) ? v : []).filter((c) => isPlain(c) && typeof c.sha === 'string')
+    .map((c) => ({ sha: c.sha, subject: typeof c.subject === 'string' ? c.subject : '', jobs: strings(c.jobs), stages: strings(c.stages) }));
+  const commits = counting(i.commits);
+  const [missing, foreign, badStage] = [[], [], []];
+  for (const { sha, subject, jobs, stages } of commits) {
+    const others = jobs.filter((j) => j !== jobId);
+    const unknown = stages.filter((s) => !STAGES.includes(s));
+    if (!jobs.length || !stages.length) missing.push({ sha, subject });
+    else if (!jobId || others.length) foreign.push({ sha, subject, jobs: others });
+    else if (unknown.length) badStage.push({ sha, subject, stages: unknown });
+  }
+  const exempt = counting(i.exempt).map(({ sha, subject }) => ({ sha, subject }));
+  return { pass: !missing.length && !foreign.length && !badStage.length, jobId, checked: commits.length, missing, foreign, badStage, exempt };
+}
+
+const ATTRIBUTION_LINES = 20;
+
+/** The `## Commit attribution` section of a gate file, for a decideAttribution result. '' for anything but a plain object; never throws for a JSON value. */
+export function renderAttribution(result) {
+  if (!isPlain(result)) return '';
+  const one = (v) => (typeof v === 'string' ? v.replace(LINE_BREAKERS, ' ') : '');
+  const list = (v) => (Array.isArray(v) ? v.filter(isPlain) : []);
+  const joined = (v) => (Array.isArray(v) ? v.map(one).join(', ') : '');
+  const commit = (e) => `- \`${one(e.sha).slice(0, 7)}\` ${one(e.subject) || '(no subject)'}`;
+  const capped = (lines) => (lines.length > ATTRIBUTION_LINES ? [...lines.slice(0, ATTRIBUTION_LINES), `- and ${lines.length - ATTRIBUTION_LINES} more`] : lines);
+  const checked = Number.isSafeInteger(result.checked) && result.checked >= 0 ? result.checked : 0;
+  const failed = [
+    ...list(result.missing).map((e) => `${commit(e)}: no Factory-Job or no Factory-Stage trailer`),
+    ...list(result.foreign).map((e) => `${commit(e)}: Factory-Job ${joined(e.jobs)} is not this job`),
+    ...list(result.badStage).map((e) => `${commit(e)}: Factory-Stage ${joined(e.stages)} is not a factory stage`),
+  ];
+  const exempt = list(result.exempt).map(commit);
+  const out = ['## Commit attribution', '', `Checked ${checked} commit(s) the job added for \`${TRAILER_JOB}: ${one(result.jobId)}\` and a \`${TRAILER_STAGE}\` that names a factory stage: ${failed.length} failed, ${exempt.length} exempt.`];
+  if (failed.length) out.push('', 'Failed:', ...capped(failed));
+  if (exempt.length) out.push('', "Exempt (reachable from `attribution.exemptHead`: on the branch before this job's trailers were checked, or before a head the factory adopted after review):", ...capped(exempt));
+  return out.join('\n');
+}
+
+/**
+ * The body of the commit that lands on the base: one `* <subject>` line per commit (`input.commits`, oldest first),
+ * a blank line, then one trailer paragraph: commitTrailers for `input.jobId` at approve, and each distinct Co-authored-by.
+ * Throws whenever commitTrailers does.
+ */
+export function mergeMessage(input) {
+  const i = isPlain(input) ? input : {};
+  const trailers = commitTrailers(i.jobId, 'approve');
+  const one = (v) => v.replace(LINE_BREAKERS, ' ');
+  const commits = (Array.isArray(i.commits) ? i.commits : []).filter(isPlain);
+  const coAuthors = new Set();
+  for (const c of commits) for (const a of Array.isArray(c.coAuthors) ? c.coAuthors : []) if (typeof a === 'string') coAuthors.add(one(a));
+  const subjects = commits.map((c) => `* ${typeof c.subject === 'string' ? one(c.subject) : ''}`);
+  return [...subjects, ...(subjects.length ? [''] : []), trailers, ...[...coAuthors].map((a) => `Co-authored-by: ${a}`)].join('\n');
 }
 
 /** Line ranges (1-based, inclusive, marker lines included) of the conflict blocks git wrote into a file. */
@@ -2769,6 +2875,7 @@ export function failureSignature(facts) {
     for (const x of objects(f.findings)) if (isBlocking(x)) raw.push(`scan ${x.set} ${x.rule}${x.file ? ` ${x.file}` : ''}`);
     if (typeof f.jobConfigError === 'string' && f.jobConfigError) raw.push(`job-config: ${f.jobConfigError}`);
     for (const c of objects(f.checks)) if (c.pass !== true && typeof c.cmd === 'string') raw.push(checkPart(c, f.roots));
+    for (const sha of strings(f.attribution)) raw.push(`attribution ${sha}`);
     if (isPlain(f.regression) && REGRESSION_FAILURES.includes(f.regression.rule)) {
       const files = strings(f.regression.files);
       raw.push(`regression ${f.regression.rule}${files.length ? `: ${files.join(' ')}` : ''}`);
