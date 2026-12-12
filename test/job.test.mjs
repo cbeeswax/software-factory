@@ -8109,6 +8109,7 @@ function regressionJob(r, files, { type = 'bug', main = RG_MAIN } = {}) {
     onMain(r, path, text);
   }
   const id = toBuild(r, 'Fix add', undefined, type);
+  if (type === 'bug') r.jobFile(id, 'spec.md', `# Spec\n${CRITERIA}${ROOT_CAUSE}`);
   specDone(r, id);
   const wt = r.state(id).worktree;
   for (const [path, text] of files) writeAt(wt, path, text);
@@ -8248,6 +8249,7 @@ test('regression check: a test file the base worktree cannot take stops the gate
     onMain(r, 'lib.js', RG_SUB);
     const main = onMain(r, 'test', 'x\n');
     const id = toBuild(r, 'Fix add', undefined, 'bug');
+    r.jobFile(id, 'spec.md', `# Spec\n${CRITERIA}${ROOT_CAUSE}`);
     specDone(r, id);
     const wt = r.state(id).worktree;
     rmSync(join(wt, 'test'));
