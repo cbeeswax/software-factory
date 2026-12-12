@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_CONFIG,
+  growthRules,
+  growthStats,
   jobTimeline,
 } from '../factory/lib/core.mjs';
 import { TL1 } from './timeline-fixtures.mjs';
@@ -58,4 +60,8 @@ test('the dashboard serves one job\'s timeline at /api/timeline and leaves /api/
   const { jobs } = JSON.parse(state.body);
   assert.equal(jobs.length, 1);
   assert.ok(jobs.every((j) => !Object.hasOwn(j, 'timeline')), 'no job in /api/state gains a timeline');
+  const { growth } = JSON.parse(state.body).stats;
+  assert.deepEqual(growth, growthStats([TL1], growthRules(undefined)), 'stats.growth comes from the config\'s growth rules (#110 AC21)');
+  assert.deepEqual(growth, { merged: 1, measured: 0, estimated: 0, added: 0, removed: 0, net: 0, netPerJob: null, over: [], repo: { first: null, last: null },
+    byMonth: [{ month: '2026-12', merged: 1, measured: 0, net: 0, netPerJob: null, repoLines: null, repoDelta: null, outsideNet: null }], undated: 0, dropped: 0 });
 });

@@ -181,6 +181,10 @@ A bug spec names the cause, not only the symptom. When the brief's kind of job i
 - `job.mjs spec-done` refuses a bug spec, and lists the problems in `probes-<spec round>.md`, when: there is no such heading; an item is missing; an item appears more than once; or an item says nothing: its text has no letter or digit, is a bare `<placeholder>`, or is only one of `TBD`, `TODO`, `n/a`, `none`, `unknown`, `same` or `see above` (any letter case, with or without a full stop). It does not check any other kind of job.
 - Code checks the shape only. Whether the cause is the real one, and whether the Plan removes it, is for the spec check to judge against the code; when a job has no spec check, nothing judges it. Write the Cause as the code that is wrong, and give the Plan a step that changes that code.
 
+## Size estimate
+
+Give the spec a `## Size estimate` section, after `## Docs that change` and before `## Test plan`: the lines the branch's diff against the base will add and remove, counted as the gate counts them, tests and docs included and files matching `slop.generated` left out. Write one `- Added: <lines>` and one `- Removed: <lines>` list item, each starting its line with `-` or `*`, the label in any letter case, the value a whole number of 0 or more in digits only (no `~`, `+`, commas, ranges or unit words). The section's heading is `## Size estimate` at level two (letter case aside), only the first such section is read, and it ends at the next level one or two heading; each item starts at the beginning of its line, outside any code fence, and a line inside an HTML comment is read like any other. A missing, indented or repeated `Added:` or `Removed:` item, a value that is not digits only, or a section missing or inside a code fence stores no estimate. `spec-done` stores the estimate on the job and refuses no spec for it: when it cannot read one, it stores none and its output says why. `job.mjs status <job>`, `job.mjs stats` and the dashboard set it against the lines the job's last gate counted, and report a job as over its estimate when it added at least `growth.minExcess` lines more than planned and more than `growth.overFactor` times the planned lines. Nothing the factory decides reads that report.
+
 ## Output
 
 Write `<job dir>/spec.md`:
@@ -226,6 +230,11 @@ Ordered, small tasks. Each names the files it touches and the test that proves i
 |---|---|---|
 | `<name>` | search | `<the search you ran>` |
 | `<name>` | `<file>` | the line's new text |
+
+## Size estimate
+(The lines the branch will add and remove, counted as the gate counts them; see "Size estimate" above.)
+- Added: <lines>
+- Removed: <lines>
 
 ## Test plan
 Which criteria are proven by unit tests, which by integration tests, and which need a browser or a
