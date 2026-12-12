@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 160,
+  "detected": 163,
   "falsePositivesMax": 0,
   "replayFindingsMax": 1,
   "byClass": {
@@ -15,6 +15,7 @@
     "frozen-lessons": { "detected": 4 },
     "gate-off": { "detected": 2 },
     "host-pending": { "detected": 4 },
+    "large-change": { "detected": 3 },
     "lowered-bar": { "detected": 8 },
     "null-unsafe-claim": { "detected": 5 },
     "oversized-diff": { "detected": 3 },
