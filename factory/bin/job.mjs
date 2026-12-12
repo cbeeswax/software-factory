@@ -3,7 +3,7 @@
 // Agents never edit job state. They do their work, then the orchestrator calls a command here,
 // and this script decides what stage the job is in and what happens next.
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
@@ -68,6 +68,7 @@ import {
   decideHeadPin,
   decideHostMerge,
   decidePanel,
+  decideRegressionTest,
   decideReplacement,
   decideReroute,
   decideReviewRanges,
@@ -143,6 +144,7 @@ import {
   readLessonSet,
   readNotes,
   refreshAtlas,
+  regressionPlan,
   removeAtlasProse,
   removeNote,
   renderBrief,
@@ -380,6 +382,80 @@ function cleanupWorktree(job) {
   if (job.worktree && existsSync(job.worktree)) gitTry(['worktree', 'remove', '--force', job.worktree]);
   gitTry(['worktree', 'prune']);
   gitTry(['branch', '-D', job.branch]);
+}
+
+/** Removes the regression check's base worktree at `path`, and prunes. Never throws: a folder left behind is removed by the next run. */
+function removeRegressionBase(path) {
+  try { gitTry(['worktree', 'remove', '--force', path]); } catch { /* the next step removes the folder */ }
+  try { rmSync(path, { recursive: true, force: true, maxRetries: 5 }); } catch { /* left for the next run's removal */ }
+  try { gitTry(['worktree', 'prune']); } catch { /* the next run prunes again */ }
+}
+
+/**
+ * The regression check's run on the base code: a detached worktree at `mergeBase`, beside the job's, with the plan's
+ * test files from the `gated` commit laid over it and the project's setup run, then `plan.cmd` in it. Returns the run
+ * (`{ code, out, ms }`) or `{ setupFailed: { cmd, code } }`. The worktree is removed on every path; a git error throws
+ * as git throws it, and a file that cannot be written throws a message that names no local path.
+ */
+function regressionBase(job, mergeBase, gated, plan) {
+  const path = resolve(ROOT, cfg.worktreeDir, `${job.id}.base`);
+  removeRegressionBase(path);
+  git(['worktree', 'add', '--detach', path, mergeBase]);
+  try {
+    for (const file of plan.files) {
+      const bytes = execFileSync('git', ['cat-file', 'blob', `${gated}:${file}`], { cwd: job.worktree, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+      try {
+        mkdirSync(dirname(join(path, file)), { recursive: true });
+        writeFileSync(join(path, file), bytes);
+      } catch (e) {
+        throw new Error(`Could not lay the branch's test files over ${job.baseRef} at ${mergeBase.slice(0, 7)} for the regression check (${e.code || 'error'}).`);
+      }
+    }
+    for (const cmd of cfg.setup === null ? detectSetup(path) : cfg.setup) {
+      const r = sh(cmd, path);
+      if (r.code !== 0) return { setupFailed: { cmd, code: r.code } };
+    }
+    return sh(plan.cmd, path);
+  } finally {
+    removeRegressionBase(path);
+  }
+}
+
+/**
+ * The regression check of a gate that reached its checks, with main's config: regressionPlan, the run on the branch,
+ * then, when it passes, the run on the base code (regressionBase), and decideRegressionTest. A failing run's output goes
+ * to `<stem>-regression-<side>.log` in the job folder. Returns the decision, its gate file sections and `record`, the
+ * gate record's `regression` entry (null for a job that is not a bug).
+ */
+function regressionCheck(job, { gated, baseSha, nameStatus, stem }) {
+  const plan = regressionPlan({ type: job.type, nameStatus }, cfg);
+  let mergeBase = null;
+  let branchRun = null;
+  let baseRun = null;
+  if (plan.rule === 'run') {
+    branchRun = sh(plan.cmd, job.worktree);
+    if (branchRun.code === 0) {
+      mergeBase = git(['merge-base', gated, baseSha], job.worktree);
+      baseRun = regressionBase(job, mergeBase, gated, plan);
+    }
+  }
+  const decision = decideRegressionTest({ plan, branch: branchRun, base: baseRun, baseRef: job.baseRef, baseSha: mergeBase ?? baseSha });
+  const sections = decision.section ? [decision.section] : [];
+  const failed = decision.rule === 'fails-on-branch' ? ['branch', branchRun] : decision.rule === 'passes-on-base' ? ['base', baseRun] : null;
+  if (failed) {
+    const [side, run] = failed;
+    const name = `${stem}-regression-${side}.log`;
+    const out = String(run?.out ?? '');
+    try { writeJobFile(job, name, out); }
+    catch (e) { throw new Error(`Could not write ${name} in the job folder (${e.code || 'error'}).`); }
+    sections.push(renderCheckOutput({ cmd: plan.cmd, out }, join(jobDir(job.id), name)));
+  }
+  const ran = (run) => (run ? { code: run.code, ms: run.ms } : null);
+  const record = decision.rule === 'not-bug' ? null : {
+    rule: decision.rule, files: plan.files, base: mergeBase, branch: ran(branchRun),
+    baseRun: baseRun?.setupFailed ? { setupFailed: baseRun.setupFailed } : ran(baseRun),
+  };
+  return { decision, sections, record, files: plan.files };
 }
 
 function blockJob(job, reason, waitingFor = null) {
@@ -1317,6 +1393,7 @@ function noteEvidence(job, { diff, tracked }) {
  * none is configured), or [] when the gate stopped before its checks.
  * It also returns `citations`: contradictedCitations of build-<round>.md against the branch diff and the cited files' text
  * at the gated commit, or [] when the gate stopped before its checks.
+ * For a bug job that reaches its checks it also runs the regression check (regressionPlan, decideRegressionTest) and returns record.regression.
  */
 function runGate(job, file, title, { intro = '', base, sections: first = [] } = {}) {
   const wt = job.worktree;
@@ -1363,6 +1440,7 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
   let checks = { results: [], pass: true, none: false };
   let ownChecks = { results: [], pass: true };
   const skipped = [];
+  let regression = null; // regressionCheck's result, when the gate reached its checks
   const ranChecks = !problems.length; // true also when no check is configured: the gate then ran none, and showed it
   if (ranChecks) {
     // Main's checks in main's order; a replacement runs in its main check's place, and main's runs too only when the
@@ -1406,6 +1484,10 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
     sections.push(...output.slice(0, listedFailed.length));
     if (decisions.size) sections.push(`## Checks replaced by this job's config\n\n${own.checks.filter((c) => decisions.has(c)).map((c) => decisions.get(c).line).join('\n')}`);
     if (ownListed.length) sections.push(`## Checks (this job's config)\n\n${ownListed.map(renderCheck).join('\n')}`, ...output.slice(listedFailed.length));
+    // The regression check runs whether or not a check failed, so the builder sees every failure in one round.
+    regression = regressionCheck(job, { gated, baseSha, nameStatus, stem: file.replace(/\.md$/, '') });
+    if (!regression.decision.pass) problems.push(regression.decision.reason);
+    sections.push(...regression.sections);
   }
   const ownScanBlocking = ownFindings.some(isBlocking);
   const sets = combineRuleSets({ main: { scanBlocking: scan.blocking, checksPass: checks.pass }, job: { scanBlocking: ownScanBlocking, checksPass: ownChecks.pass, error: ownError } });
@@ -1425,6 +1507,7 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
     return counts;
   };
   const record = { round: job.round, stats: scan.stats, none: checks.none, checks: [...checks.results, ...ownChecks.results].map((r) => ({ name: r.name, cmd: r.cmd, set: r.set, pass: r.pass, code: r.code, ms: r.ms, tests: testCounts(r.out) })), skipped, base: baseSha, head: gated };
+  if (regression?.record) record.regression = regression.record;
   const runClaims = unbackedRunClaims({ document: 'build-note', text: noteText, checks: ranChecks ? record.checks : null });
   const cited = { document: 'build-note', text: noteText ?? '', files: tracked };
   const citations = ranChecks
@@ -1436,6 +1519,7 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
     prProblems: pr === null ? ['pr.md is missing'] : prProblems, evidence: evidence.problems,
     findings: [...scan.findings.map((f) => ({ ...f, set: 'main' })), ...ownFindings.map((f) => ({ ...f, set: 'job' }))],
     jobConfigError: ownError || null, checks: [...checks.results, ...ownChecks.results],
+    regression: regression ? { rule: regression.decision.rule, files: regression.files } : null,
   };
   return { pass, problems, record, specProblem, files: changedPaths(nameStatus), failure, runClaims, citations };
 }
