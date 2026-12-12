@@ -149,6 +149,20 @@ test('the bench turns the Docs that change check on with the names this reposito
   assert.deepEqual(BENCH_CONFIG.probes.docAnchors, own.probes.docAnchors);
 });
 
+test('each unrecorded-gap case blocks only for its Known gaps rule, and the clean twins fire nothing', () => {
+  const fired = (id) => evaluate(cases.find((c) => c.id === `unrecorded-gap/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  for (const id of ['uncovered-out-of-scope', 'uncovered-prose-assumption']) assert.deepEqual(fired(id), ['spec:block:known-gaps-uncovered'], id);
+  assert.deepEqual(fired('short-reason'), ['spec:block:known-gaps-no-reason']);
+  assert.deepEqual(fired('unqualified-criterion'), ['spec:block:known-gaps-criterion-unqualified']);
+  for (const id of ['clean-covered', 'clean-no-design', 'clean-fenced-heading', 'clean-none', 'clean-commented']) assert.deepEqual(fired(id), [], id);
+});
+
+test('the bench turns the Known gaps check on with the path this repository sets, which no default turns on', () => {
+  assert.equal(DEFAULT_CONFIG.probes.knownGaps, null);
+  const own = JSON.parse(readFileSync(join(root, 'factory', 'factory.config.json'), 'utf8'));
+  assert.equal(BENCH_CONFIG.probes.knownGaps, own.probes.knownGaps);
+});
+
 test('each prescoped-ticket case blocks only for an invalid classification, and the clean twins fire nothing', () => {
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `prescoped-ticket/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   for (const id of ['no-pain', 'unknown-surface', 'unknown-risk', 'surfaces-string', 'extra-key']) assert.deepEqual(fired(id), ['prescope:block:invalid-classification'], id);

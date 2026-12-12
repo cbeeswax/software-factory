@@ -3072,6 +3072,61 @@ test('Decision tables: spec-done names all six failed checks in one sentence and
   } finally { r.cleanup(); }
 });
 
+// The Known gaps check (lesson L119): this repository's config turns it on, and DG is the design document's text.
+const KNOWN_GAPS_ON = { probes: { knownGaps: 'factory/DESIGN.md' } };
+const KNOWN_GAPS_DG = '# Design\n\n## Known gaps\n\n- **Exports are not streamed.** A large export is built in memory.\n';
+const KNOWN_GAPS_SPEC = `# Spec\n${CRITERIA}\n## Out of scope\n\n- Streaming large exports.\n`;
+const KNOWN_GAPS_UNCOVERED = 'Lesson L119: each limit a spec accepts gets a bullet under "## Known gaps" in factory/DESIGN.md, quoted in an acceptance criterion, or says why it is no gap. The Out of scope item "Streaming large exports." records a limit with no Known gaps bullet. Cite an acceptance criterion that names factory/DESIGN.md, says Known gaps and quotes the bullet\'s text in a code span of at least 20 letters, or write no gap: and the reason in at least 20 letters. See "Known gaps" in .claude/agents/factory-spec.md.';
+const writeDesign = (r, id, make = (file) => writeFileSync(file, KNOWN_GAPS_DG)) => {
+  const file = join(r.state(id).worktree, 'factory', 'DESIGN.md');
+  mkdirSync(dirname(file), { recursive: true });
+  make(file);
+};
+
+test('Known gaps: spec-done refuses an uncovered item, writes probes-1.md, and a no gap: reason moves on (#337 AC13)', () => {
+  const r = makeRepo(KNOWN_GAPS_ON);
+  try {
+    const id = toBuild(r, 'Unrecorded gap', undefined, 'feature');
+    const dir = join(r.root, 'factory', 'jobs', id);
+    writeDesign(r, id);
+    r.jobFile(id, 'spec.md', KNOWN_GAPS_SPEC);
+    const before = readFileSync(join(dir, 'job.json'), 'utf8');
+    const refused = r.job('spec-done', id);
+    assert.deepEqual([refused.code, unrecorded(dir)], [1, unrecorded(before)], 'refused, no state change but the record');
+    assert.equal(r.state(id).stage, 'spec');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L119']]);
+    assert.ok(refused.out.includes(`spec.md does not pass the Known gaps check (lesson L119). Fix these, listed in probes-1.md:\n- ${KNOWN_GAPS_UNCOVERED}`), refused.out);
+    assert.deepEqual(readFileSync(join(dir, 'probes-1.md'), 'utf8').split(/\r?\n/), [
+      '# Known gaps, spec round 1: FAIL', '', 'Applies to: every spec, when probes.knownGaps names a file with a ## Known gaps heading.', '', '## Problems', '',
+      `- ${KNOWN_GAPS_UNCOVERED}`, '', 'The format is under "Known gaps" in `.claude/agents/factory-spec.md`.', '',
+    ]);
+    r.jobFile(id, 'spec.md', KNOWN_GAPS_SPEC.replace('- Streaming large exports.', '- Streaming large exports. no gap: the tests write one small file and stop.'));
+    assert.equal(r.job('spec-done', id).code, 0);
+    assert.equal(r.state(id).stage, 'grill');
+    assert.deepEqual(refusals(dir), [['spec-checks-refused', 'L119']], 'a passing spec-done records nothing');
+  } finally { r.cleanup(); }
+});
+
+test('Known gaps: spec-done stays silent without a readable document or with the key unset (#337 AC14)', () => {
+  const cases = [
+    ['no file', KNOWN_GAPS_ON, () => {}],
+    ['a directory', KNOWN_GAPS_ON, (r, id) => writeDesign(r, id, (file) => mkdirSync(file))],
+    ['the key unset', {}, (r, id) => writeDesign(r, id)],
+  ];
+  for (const [label, config, setup] of cases) {
+    const r = makeRepo(config);
+    try {
+      const id = toBuild(r, `Silent ${label}`, undefined, 'feature');
+      const dir = join(r.root, 'factory', 'jobs', id);
+      setup(r, id);
+      r.jobFile(id, 'spec.md', KNOWN_GAPS_SPEC);
+      assert.equal(r.job('spec-done', id).code, 0, label);
+      assert.equal(r.state(id).stage, 'grill', label);
+      assert.deepEqual(refusals(dir), [], label);
+    } finally { r.cleanup(); }
+  }
+});
+
 test('spec-done still refuses when its sloppy-work record cannot be saved, and leaves job.json as it was', () => {
   const r = makeRepo();
   try {

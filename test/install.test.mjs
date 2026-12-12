@@ -55,6 +55,16 @@ test('a new install leaves the Docs that change check off, though this repositor
   });
 });
 
+test('a new install leaves the Known gaps check off, though this repository opts in (lesson L119)', () => {
+  const own = JSON.parse(readFileSync(configPath(root), 'utf8'));
+  assert.equal(own.probes.knownGaps, 'factory/DESIGN.md');
+  withRepo((dir) => {
+    install(dir);
+    const cfg = JSON.parse(readFileSync(configPath(dir), 'utf8'));
+    assert.equal(cfg.probes, undefined);
+  });
+});
+
 test('an existing config is left byte for byte as it was', () => {
   withRepo((dir) => {
     mkdirSync(join(dir, 'factory'), { recursive: true });

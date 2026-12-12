@@ -34,7 +34,7 @@ if (!existsSync(join(target, 'factory/factory.config.json'))) {
   cfg.checks = [];
   cfg.slop.ignorePaths = [];
   cfg.memory.maxLessonsInBrief = DEFAULT_CONFIG.memory.maxLessonsInBrief; // this repository raises its own cap; a new project starts at the default
-  delete cfg.probes; // this repository opts into the JavaScript-only Never throws check (lesson L78) and the Docs that change check (lesson L51); a new project starts with both off
+  delete cfg.probes; // this repository opts into the JavaScript-only Never throws check (lesson L78), the Docs that change check (lesson L51) and the Known gaps check (lesson L119); a new project starts with all three off
   writeFileSync(join(target, 'factory/factory.config.json'), `${JSON.stringify(cfg, null, 2)}\n`);
   done.push('factory/factory.config.json (new)');
 }

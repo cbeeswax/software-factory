@@ -17,7 +17,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path. You r
 - `<job dir>/design.md`, if the job had a design stage. Its decisions are settled: build the spec on them, copy them into "Decisions that are hard to reverse", and carry its open questions into Assumptions. Do not redesign.
 - `<job dir>/grill-*.md`: the spec check's findings on an earlier draft. For the newest one, close every item under "Gaps the spec writer should close" in the spec itself, and record each recommended answer you adopt under Assumptions.
 - `<job dir>/feedback-*.md`: human feedback and answers. They override the spec check's recommendations and your previous choices.
-- `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace, Self-check, Tests that change, Never throws, Docs that change and Decision tables checks found wrong in an earlier draft. Fix every item.
+- `<job dir>/probes-*.md`: what the factory's Boundary probes, I/O trace, Self-check, Tests that change, Never throws, Docs that change, Decision tables and Known gaps checks found wrong in an earlier draft. Fix every item.
 - If this conversation already holds an earlier round of this job (the orchestrator continued your run), read only what is new since that round: the newest `<job dir>/grill-<n>.md`, the newest `<job dir>/probes-<n>.md`, every `<job dir>/feedback-*.md` you have not read, and `<job dir>/brief-spec.md` again, since it is regenerated each round. Re-read `spec.md` and any other file in full before you edit it. Do not keep a choice the spec check or a human rejected because you argued for it earlier.
 - The worktree: read the code this will touch. Match its existing patterns and names.
 - The files the brief's "Product charter" section lists (if it says the list could not be made, whichever of the root files it names exist). Build the spec on them; when the request needs one changed or contradicted, say so under "Decisions that are hard to reverse", naming the file, instead of planning it silently.
@@ -139,6 +139,33 @@ When the spec changes what a command refuses, writes or prints (in the software 
 - Names in this section still fire Boundary probes and I/O trace anchors.
 - Code checks the shape only. The spec check re-runs each search and widens it to the whole documentation, and a line it finds with no row is a gap.
 
+## Known gaps
+
+When the project sets `probes.knownGaps` (the software factory's own repository sets `factory/DESIGN.md`) and that file in the worktree has a `## Known gaps` heading, record every limit the spec accepts there (lesson L119). Each item of the spec's `## Out of scope` and `## Assumptions` sections does one of two things:
+
+- It cites an acceptance criterion by its id as a whole word, in any letter case (`AC7` and `ac7` cite AC7; `AC7a` and `AC70` do not). That criterion names the file exactly as configured, says Known gaps, and quotes the new bullet's exact text in a code span holding at least 20 ASCII letters. Use a double-backtick span when the bullet holds backticks. Several items may cite one criterion.
+- Or it says `no gap:` (the two words and the colon, in any letter case; bold or code allowed), followed in the same item by why the item is not a limit, in at least 20 ASCII letters.
+
+```markdown
+- [ ] AC7: `factory/DESIGN.md` gains, under `## Known gaps`, the bullet `- **Exports are not streamed.** A large export is built in memory.`
+
+## Out of scope
+
+- Streaming large exports (AC7).
+- Excel output. no gap: nobody asked for it and nothing here promises it.
+```
+
+- An item is a list item at column 0 (`-`, `*`, or a number and a full stop, then a space or a tab), with every line after it up to the next item: its indented lines and nested items, a code block, and lines that follow it with no blank line between. Text that is not a list item is an item too, one per paragraph, so a limit written as prose is still read. A line holding only white space is blank, and an indented first line loses its list marker as a column 0 one does. A criterion's list marker is followed by a space, never a tab. A line break, a tab or another control character inside an item or a criterion reads as a space. These are not items: `None` or `None.` alone, as a list item or not (bold or code allowed); text with no letter or digit (a `---` line); a heading at level three or deeper; and any line an HTML comment touches, which is a line holding `<!--` anywhere outside inline code and every line after it up to the line holding the next `-->`. So an item with a trailing HTML comment is not read at all, and neither is a criterion whose first line has one.
+- A criterion is its list item in the first `## Acceptance criteria` section with its indented lines, blank lines and code blocks, up to the next line at column 0. The file name may be anywhere in it. The quote must be a code span on a line outside a code block, and a span holding only the file name does not count.
+- `job.mjs spec-done` refuses the spec in three cases, and lists the problems in `probes-<spec round>.md`, naming each item by its section and first eight words. Each item gives at most one problem:
+  - the item holds `no gap:` with a reason under 20 letters and cites no criterion that qualifies;
+  - the item cites only criteria that lack the file name, the words Known gaps or the quote (the message names the first such criterion and what it lacks);
+  - the item cites no criterion of the spec and holds no `no gap:`.
+- Only the first `## Out of scope` and `## Assumptions` sections are read, each up to the next `#` or `##` heading at column 0. A heading with a colon, at another level, or inside a code block or HTML comment does not count. A spec without either section owes nothing.
+- The check is silent when `probes.knownGaps` is unset (the default), empty, not a string, absolute, or holds a `..` segment or a control character. It is also silent when the file is missing, is not a regular file, cannot be read, or has no `## Known gaps` heading outside a code block or HTML comment.
+- Out of scope and Assumptions stay exempt from the Never throws check, but names in them still fire the Boundary probes and I/O trace checks. In a `no gap:` reason, describe a merge or gate step in words, as "I/O trace" says.
+- Code checks the shape only. The spec check judges whether a `no gap:` reason is true, and whether the quoted bullet describes the items that cite it.
+
 ## Output
 
 Write `<job dir>/spec.md`:
@@ -160,7 +187,7 @@ if there are none.
 Include the failure cases and empty states, not only the happy path. Criteria are list items in this section, numbered `AC1`, `AC2`...: the gate checks the builder's note against exactly these ids. A spike has at least one: the question it answers, stated so the build note can show the answer.
 
 ## Out of scope
-What this job deliberately does not do.
+What this job deliberately does not do. When the project sets probes.knownGaps, each item cites the criterion that quotes its Known gaps bullet, or says no gap: and why; see "Known gaps" above.
 
 ## Plan
 Ordered, small tasks. Each names the files it touches and the test that proves it.
@@ -203,7 +230,7 @@ manual check. Prefer the lowest level that proves the behaviour.
 1. ...
 
 ## Assumptions
-Anything you decided without being told.
+Anything you decided without being told. Each item, too, cites the criterion that quotes its Known gaps bullet, or says no gap: and why, when the project sets probes.knownGaps.
 ```
 
 Before you hand back with your final `RESULT:` line, stop or wait for every background command you started, and never hand back while one is still running: once you have handed back, nobody acts on its result, and nobody is left to stop it.
