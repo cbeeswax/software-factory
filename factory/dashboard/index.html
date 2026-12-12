@@ -67,6 +67,7 @@
   <span class="stat" id="s-rework"></span>
   <span class="stat" id="s-sloppy"></span>
   <span class="stat" id="s-sloppy-months"></span>
+  <span class="stat" id="s-growth"></span>
   <span class="stat" id="s-cost"></span>
   <span class="stat" id="s-updated"></span>
   <span class="stat" id="s-by-stage"></span>
@@ -268,6 +269,30 @@ function sloppyTrend(byMonth) {
   }
 }
 
+// stats.growth as one line, { text, title }: net lines over the measured merged jobs and per job, the repository's size
+// at the last measured merge, and how many jobs went over their size estimate, whose ids are the title. Empty when no
+// job has merged. Uses only built-ins and never throws, since a throw in refresh() would leave every later stat stale.
+function growthTrend(growth) {
+  const plain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+  const finite = (n) => typeof n === 'number' && Number.isFinite(n);
+  const sign = (n) => (n >= 0 ? '+' + n : String(n));
+  const jobs = (n) => n + ' merged job' + (n === 1 ? '' : 's');
+  try {
+    if (!plain(growth) || !finite(growth.merged) || growth.merged <= 0) return { text: '', title: '' };
+    const { merged, measured, net, netPerJob, repo, over } = growth;
+    let text = finite(measured) && measured > 0 && finite(net) && finite(netPerJob)
+      ? sign(net) + ' net lines over ' + jobs(measured) + ' (' + sign(Math.round(netPerJob)) + ' per job)'
+      : 'no line counts for ' + jobs(merged);
+    if (plain(repo) && plain(repo.last) && finite(repo.last.lines)) text += ' · repo ' + repo.last.lines + ' lines';
+    const list = Array.isArray(over) ? over : [];
+    if (list.length) text += ' · ' + list.length + ' over estimate';
+    const ids = list.filter((o) => plain(o) && typeof o.id === 'string').map((o) => o.id);
+    return { text, title: ids.length ? 'Over estimate: ' + ids.join(', ') : '' };
+  } catch {
+    return { text: '', title: '' };
+  }
+}
+
 async function refresh() {
   try {
     const s = await (await fetch('/api/state')).json();
@@ -299,6 +324,9 @@ async function refresh() {
     const sloppyStage = ([name, x]) => (name === 'grill' ? 'spec check' : name) + ' ' + x.occurrences + ' in ' + x.visits + ' visits (' + Math.round(x.rate * 100) + '%)';
     setOrClear('s-sloppy', 'Sloppy work', sloppy.some(([, x]) => x.occurrences > 0) ? sloppy.map(sloppyStage).join(' · ') : '');
     setOrClear('s-sloppy-months', 'Sloppy work by month', sloppyTrend(s.stats.sloppyWorkByMonth));
+    const growth = growthTrend(s.stats.growth);
+    setOrClear('s-growth', 'Growth', growth.text);
+    document.getElementById('s-growth').title = growth.title;
   } catch (e) {
     document.getElementById('s-updated').textContent = 'Dashboard server is not responding';
   }

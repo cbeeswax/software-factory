@@ -409,6 +409,8 @@ export const DEFAULT_CONFIG = {
     },
   },
   dashboard: { port: 4317 },
+  // Code growth against the spec's size estimate (growthOf). Reporting, not gating: nothing the factory decides reads it.
+  growth: { overFactor: 2, minExcess: 150 },
 };
 
 export function mergeConfig(base, over) {
@@ -3983,8 +3985,8 @@ export function gapsPerSpecRound(jobs) {
   }
 }
 
-/** Aggregate numbers across jobs: the raw material for a factory retro. */
-export function computeStats(jobs, pricing = {}) {
+/** Aggregate numbers across jobs: the raw material for a factory retro. `growth` is the rules growthStats applies. */
+export function computeStats(jobs, pricing = {}, growth = DEFAULT_CONFIG.growth) {
   const stats = { jobs: jobs.length, byStage: {}, merged: 0, rejected: 0, autoMerged: 0, humanMerged: 0, reworkRounds: 0, gateFailures: 0, reviewerFails: {}, blockedReasons: {}, specEscalationsAvoided: 0, avgStageMs: {} };
   const sums = {};
   const counts = {};
@@ -4002,7 +4004,7 @@ export function computeStats(jobs, pricing = {}) {
     for (const [stage, ms] of Object.entries(stageDurations(j))) { sums[stage] = (sums[stage] || 0) + ms; counts[stage] = (counts[stage] || 0) + 1; }
   }
   for (const s of Object.keys(sums)) stats.avgStageMs[s] = Math.round(sums[s] / counts[s]);
-  return { ...stats, ...usageStats(jobs, pricing), passCost: passCost(jobs, pricing), sloppyWork: sloppyRates(jobs), sloppyWorkByMonth: sloppyRatesByMonth(jobs), gapsPerSpecRound: gapsPerSpecRound(jobs) };
+  return { ...stats, ...usageStats(jobs, pricing), passCost: passCost(jobs, pricing), sloppyWork: sloppyRates(jobs), sloppyWorkByMonth: sloppyRatesByMonth(jobs), gapsPerSpecRound: gapsPerSpecRound(jobs), growth: growthStats(jobs, growth) };
 }
 
 /**
@@ -4113,6 +4115,243 @@ export function retroReason(job) {
       : `it handed on ${total} piece(s) of sloppy work along the way: ${list}`;
   } catch {
     return 'it was picked for a routine retro';
+  }
+}
+
+// ---------------------------------------------------------------- code growth: lines against the spec's size estimate (#110)
+
+const DIGITS_ONLY = /^[0-9]+$/;
+
+/**
+ * Usable growth rules: each value of `raw` when usable (overFactor a finite number above 1, minExcess a count), else
+ * its default. Each value is read in its own try, so a throwing getter costs only that value. Never throws.
+ */
+export function growthRules(raw) {
+  const rules = { ...DEFAULT_CONFIG.growth };
+  if (!isPlain(raw)) return rules;
+  try {
+    const v = raw.overFactor;
+    if (typeof v === 'number' && Number.isFinite(v) && v > 1) rules.overFactor = v;
+  } catch { /* the default stays */ }
+  try {
+    const v = raw.minExcess;
+    if (isCount(v)) rules.minExcess = v;
+  } catch { /* the default stays */ }
+  return rules;
+}
+
+// A column-0 `- Added:` or `* removed :` item of the size estimate; the value is the rest of the line.
+const SIZE_ITEM = /^[-*][ \t]+(added|removed)[ \t]*:/i;
+
+/** `s` without spaces and tabs at either end (only those), by index so a long run costs one pass. */
+function trimSpaceTab(s) {
+  let from = 0;
+  let to = s.length;
+  while (from < to && (s[from] === ' ' || s[from] === '\t')) from++;
+  while (to > from && (s[to - 1] === ' ' || s[to - 1] === '\t')) to--;
+  return s.slice(from, to);
+}
+
+/**
+ * The spec's size estimate, from its first `## Size estimate` section outside a code fence: exactly one `Added:` and
+ * one `Removed:` item, each a whole number in digits only. `{ estimate: { added, removed } | null, problem }`, where
+ * problem names the first rule broken (null when read). Never throws.
+ */
+export function readSizeEstimate(spec) {
+  const none = (problem) => ({ estimate: null, problem });
+  if (typeof spec !== 'string') return none('not text');
+  const section = sectionLines(fenced(spec), 'Size estimate');
+  if (!section) return none('no ## Size estimate section');
+  const values = { added: [], removed: [] };
+  for (const { line, inFence } of section) {
+    const m = inFence ? null : SIZE_ITEM.exec(line);
+    if (m) values[m[1].toLowerCase()].push(trimSpaceTab(line.slice(m[0].length)));
+  }
+  const estimate = {};
+  for (const [key, label] of [['added', 'Added'], ['removed', 'Removed']]) {
+    const found = values[key];
+    if (!found.length) return none(`no ${label}: item`);
+    if (found.length > 1) return none(`more than one ${label}: item`);
+    const n = Number(found[0]);
+    if (!DIGITS_ONLY.test(found[0]) || !Number.isSafeInteger(n)) return none(`the ${label}: value is not a whole number of lines`);
+    estimate[key] = n;
+  }
+  return { estimate, problem: null };
+}
+
+/**
+ * The size of a tree from `git diff --numstat -z --no-renames <empty tree> <commit>`: `{ files, lines, binary }`, the
+ * files matching the generated globs (cfg.slop.generated when a list of strings, else the default) left out. A text
+ * file counts its added column as its lines; a binary one (`-` in both columns) counts as a file with no lines. Null
+ * when the text is not a string or any record is malformed. Never throws: a throw anywhere gives null.
+ */
+export function repoSizeFrom(numstatZ, cfg = DEFAULT_CONFIG) {
+  try {
+    if (typeof numstatZ !== 'string') return null;
+    const own = isPlain(cfg) && isPlain(cfg.slop) ? cfg.slop.generated : undefined;
+    const generated = globMatcher(Array.isArray(own) && own.every((g) => typeof g === 'string') ? own : DEFAULT_CONFIG.slop.generated);
+    const records = numstatZ.split('\0');
+    if (records.at(-1) === '') records.pop();
+    const size = { files: 0, lines: 0, binary: 0 };
+    for (const record of records) {
+      const a = record.indexOf('\t');
+      const b = a < 0 ? -1 : record.indexOf('\t', a + 1);
+      if (b < 0) return null;
+      const [added, removed, path] = [record.slice(0, a), record.slice(a + 1, b), record.slice(b + 1)];
+      const binary = added === '-' && removed === '-';
+      if (!path || !(binary || (DIGITS_ONLY.test(added) && DIGITS_ONLY.test(removed)))) return null;
+      if (generated(path)) continue;
+      size.files += 1;
+      if (binary) size.binary += 1;
+      else size.lines += Number(added);
+    }
+    return size;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One job's growth against its spec's size estimate: `{ estimate, actual, verdict, factor, excess }`. The actual is the
+ * last gate's count (none on a conflict record); the verdict is 'no-actual', 'no-estimate', 'over' or 'within', in that
+ * order. Over: at least rules.minExcess added lines past the estimate and more than rules.overFactor times it. Advisory:
+ * nothing the factory decides reads it. Never throws: a throwing read gives the no-actual result with no estimate.
+ */
+export function growthOf(job, rules) {
+  const result = (estimate, actual, verdict, factor = null, excess = null) => ({ estimate, actual, verdict, factor, excess });
+  try {
+    if (!isPlain(job)) return result(null, null, 'no-actual');
+    const [e, gate] = [job.estimate, job.lastGate];
+    let estimate = null;
+    if (isPlain(e)) {
+      const [added, removed] = [e.added, e.removed];
+      if (isCount(added) && isCount(removed)) estimate = { added, removed };
+    }
+    let actual = null;
+    const stats = isPlain(gate) && gate.conflict !== true ? gate.stats : undefined;
+    if (isPlain(stats)) {
+      const [added, removed] = [stats.added, stats.removed];
+      if (isCount(added) && isCount(removed)) actual = { added, removed, net: added - removed };
+    }
+    if (!actual) return result(estimate, null, 'no-actual');
+    if (!estimate) return result(null, actual, 'no-estimate');
+    const { overFactor, minExcess } = growthRules(rules);
+    const excess = actual.added - estimate.added;
+    const factor = estimate.added > 0 ? actual.added / estimate.added : null;
+    const over = excess >= minExcess && actual.added > overFactor * estimate.added;
+    return result(estimate, actual, over ? 'over' : 'within', factor, excess);
+  } catch {
+    return result(null, null, 'no-actual');
+  }
+}
+
+/** One job's `growth:` line for `job.mjs status`, from growthOf; ` so far` until the job is merged. Never throws. */
+export function growthStatus(job, rules) {
+  const { estimate, actual, verdict, factor, excess } = growthOf(job, rules);
+  const planned = estimate ? `+${estimate.added} -${estimate.removed}` : '';
+  if (!actual) return estimate ? `growth: no gate count yet, estimate ${planned}` : 'growth: no gate count yet, no size estimate';
+  let soFar = ' so far';
+  try {
+    if (isPlain(job) && job.stage === 'merged') soFar = '';
+  } catch { /* an unreadable stage is not merged */ }
+  const net = actual.net >= 0 ? `+${actual.net}` : String(actual.net);
+  const counted = `growth: +${actual.added} -${actual.removed} (net ${net})${soFar}`;
+  if (!estimate) return `${counted}, no size estimate`;
+  const against = `${counted} against an estimate of ${planned}`;
+  if (verdict === 'within') return `${against}: within`;
+  return `${against}: over, ${factor === null ? '' : `${factor.toFixed(1)}x, `}${excess} lines past it`;
+}
+
+// A time job.mjs could have written: exactly its own toISOString().
+const isOwnTime = (at) => creationMonth(at) !== null;
+
+/** `{ at, lines, files }` of a usable job.repoSize, else null. */
+function usableRepoSize(size) {
+  if (!isPlain(size)) return null;
+  const { commit, files, lines, binary, at } = size;
+  return typeof commit === 'string' && isCount(files) && isCount(lines) && isCount(binary) && isOwnTime(at) ? { at, lines, files } : null;
+}
+
+/** When a job merged: the `at` of its last merged history entry, else its repoSize's `at`, each only when an ISO time; else null. */
+function mergeTime({ history, repoSize }) {
+  let entry = null;
+  for (const h of Array.isArray(history) ? history : []) if (isPlain(h) && h.stage === 'merged') entry = h;
+  if (entry && isOwnTime(entry.at)) return entry.at;
+  return isPlain(repoSize) && isOwnTime(repoSize.at) ? repoSize.at : null;
+}
+
+/**
+ * Code growth over the merged jobs: totals of their last gates' counts, netPerJob over the measured ones, the jobs over
+ * their estimate (newest merge first), the repository's size at the first and last measured merge, and per UTC month of
+ * merge (at most SLOPPY_MONTHS_MAX, no gaps) the jobs' net beside the repository's own growth since the nearest earlier
+ * measured month. undated and dropped count merged jobs with no merge time, or older than the window; both still count
+ * in every total. Never throws: a throw while reading a job gives the empty result.
+ */
+export function growthStats(jobs, rules) {
+  const empty = () => ({ merged: 0, measured: 0, estimated: 0, added: 0, removed: 0, net: 0, netPerJob: null, over: [], repo: { first: null, last: null }, byMonth: [], undated: 0, dropped: 0 });
+  try {
+    if (!Array.isArray(jobs)) return empty();
+    // Each field is read once, here, so a getter's throw reaches this catch and everything after works on snapshots.
+    const snapshots = jobs.filter(isPlain).map((job) => ({ id: job.id, stage: job.stage, history: job.history, estimate: job.estimate, lastGate: job.lastGate, repoSize: job.repoSize }));
+    const merged = snapshots.filter((s) => s.stage === 'merged')
+      .map((s) => ({ id: s.id, growth: growthOf(s, rules), at: mergeTime(s), size: usableRepoSize(s.repoSize) }));
+    const sum = (list) => {
+      const measured = list.filter((m) => m.growth.actual);
+      const net = measured.reduce((n, m) => n + m.growth.actual.net, 0);
+      return { measured: measured.length, net, netPerJob: measured.length ? net / measured.length : null };
+    };
+    const total = sum(merged);
+    const actuals = merged.filter((m) => m.growth.actual).map((m) => m.growth.actual);
+    const newestFirst = (a, b) => (a.at === null) - (b.at === null) || (a.at === null || a.at === b.at ? 0 : a.at < b.at ? 1 : -1);
+    const over = merged.filter((m) => m.growth.verdict === 'over').sort(newestFirst)
+      .map(({ id, growth: { estimate, actual, factor, excess } }) => ({ id, estimate, actual, factor, excess }));
+    const sizes = merged.filter((m) => m.size).map((m) => m.size).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+    const stats = {
+      merged: merged.length,
+      measured: total.measured,
+      estimated: merged.filter((m) => m.growth.estimate).length,
+      added: actuals.reduce((n, a) => n + a.added, 0),
+      removed: actuals.reduce((n, a) => n + a.removed, 0),
+      net: total.net,
+      netPerJob: total.netPerJob,
+      over,
+      repo: { first: sizes[0] ?? null, last: sizes.at(-1) ?? null },
+      byMonth: [],
+      undated: merged.filter((m) => m.at === null).length,
+      dropped: 0,
+    };
+    const dated = merged.filter((m) => m.at !== null);
+    if (!dated.length) return stats;
+    const index = (at) => Number(at.slice(0, 4)) * 12 + Number(at.slice(5, 7)) - 1;
+    const spell = (i) => `${String(Math.floor(i / 12)).padStart(4, '0')}-${String((i % 12) + 1).padStart(2, '0')}`;
+    const indices = dated.map((m) => index(m.at));
+    const last = indices.reduce((a, b) => Math.max(a, b));
+    const first = Math.max(indices.reduce((a, b) => Math.min(a, b)), last - SLOPPY_MONTHS_MAX + 1);
+    const groups = new Map();
+    for (let i = first; i <= last; i++) groups.set(spell(i), []);
+    for (const m of dated) {
+      const group = groups.get(m.at.slice(0, 7));
+      if (group) group.push(m);
+      else stats.dropped += 1;
+    }
+    stats.byMonth = [...groups].map(([month, group]) => {
+      // The month's last measurement: the latest `at`, and of equal ones the later in input order.
+      const latest = group.reduce((best, m) => (m.size && (!best || m.size.at >= best.at) ? m.size : best), null);
+      return { month, merged: group.length, ...sum(group), repoLines: latest ? latest.lines : null, repoDelta: null, outsideNet: null };
+    });
+    // Each measured month against the nearest earlier measured one; outsideNet is the growth no merged job's net explains.
+    let before = -1;
+    stats.byMonth.forEach((entry, i) => {
+      if (entry.repoLines === null) return;
+      if (before >= 0) {
+        entry.repoDelta = entry.repoLines - stats.byMonth[before].repoLines;
+        entry.outsideNet = entry.repoDelta - stats.byMonth.slice(before + 1, i + 1).reduce((n, e) => n + e.net, 0);
+      }
+      before = i;
+    });
+    return stats;
+  } catch {
+    return empty();
   }
 }
 
