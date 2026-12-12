@@ -1769,22 +1769,27 @@ function reworkScopeFacts(job) {
 }
 
 /**
- * Adds the surfaces and reviewers the diff touches but the job's classification missed (decideReroute, add-only), records them in
- * job.reroutes, and, for a job with a lesson set, adds the lessons for the new surfaces (extendLessonSet) and saves job.json at once;
+ * Adds the surfaces and reviewers the diff touches but the job's classification missed, and the simplification reviewer a large
+ * diff brings (decideReroute, add-only), records them in job.reroutes (with size when the size rule fired), and, for an entry
+ * that added surfaces and a job with a lesson set, adds the lessons for the new surfaces (extendLessonSet) and saves job.json at once;
  * a problem is stored as the entry's lessonsProblem. Says what was added under "## Re-route" in the gate file. Returns what was added.
  */
 function applyReroute(job, file, files) {
-  const d = decideReroute({ job, files }, cfg);
-  const { surfaces, reviewers } = d.added;
-  const entry = surfaces.length ? { round: job.round, at: new Date().toISOString(), gated: job.lastGate.head, surfaces: surfaces.map((s) => ({ name: s.name, paths: s.paths.slice(0, 20) })), reviewers } : null;
+  const stats = job.lastGate.stats;
+  const lines = stats && typeof stats === 'object' ? stats.added + stats.removed : NaN;
+  const d = decideReroute({ job, files, lines }, cfg);
+  const { surfaces, reviewers, size } = d.added;
+  const entry = surfaces.length || reviewers.length
+    ? { round: job.round, at: new Date().toISOString(), gated: job.lastGate.head, surfaces: surfaces.map((s) => ({ name: s.name, paths: s.paths.slice(0, 20) })), reviewers, ...(size && { size }) }
+    : null;
+  if (surfaces.length) job.surfaces = d.surfaces;
   if (entry) {
-    job.surfaces = d.surfaces;
     job.reroutes = job.reroutes || [];
     job.reroutes.push(entry);
   }
   if (reviewers.length) job.reviewers = d.reviewers;
   if (d.stages) job.plan.stages = d.stages;
-  if (entry && hasLessonSet(job)) {
+  if (surfaces.length && hasLessonSet(job)) {
     const problem = extendLessons(job, entry);
     if (problem) entry.lessonsProblem = problem;
   }
@@ -1817,10 +1822,15 @@ function extendLessons(job, entry) {
   }
 }
 
-/** The ticket comment for reviewers added at the gate. */
-function rerouteComment(job, { surfaces, reviewers }) {
+/** The ticket comment for reviewers added at the gate: those the touched surfaces brought, and the one a large diff brought. */
+function rerouteComment(job, { surfaces, reviewers, size }) {
   const touched = surfaces.map((s) => `${s.name} (${s.paths[0]})`).join(', ');
-  return `the build touches ${touched}, so ${reviewers.map((r) => r.name).join(', ')} now review it, from round ${job.round}. Pipeline: ${(job.plan?.stages || []).join(' → ')}.`;
+  const bySurface = reviewers.filter((r) => !size || r.name !== 'simplification').map((r) => r.name);
+  const why = [
+    ...(bySurface.length ? [`the build touches ${touched}, so ${bySurface.join(', ')} now review it`] : []),
+    ...(size ? [`the diff has ${size.lines} changed lines, so simplification now reviews it`] : []),
+  ];
+  return `${why.join(', and ')}, from round ${job.round}. Pipeline: ${(job.plan?.stages || []).join(' → ')}.`;
 }
 
 /** Decides who reviews this round and what each reads, records both, and says so at the end of the gate file the approver reads. */
