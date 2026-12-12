@@ -85,6 +85,7 @@ Purple: where work comes from. Blue: an agent does the work. Grey: code decides,
    | ux and ui | the job touches the interface | flows, states and wording; design consistency and accessibility |
    | architecture | refactors, high risk, or hard-to-reverse designs | boundaries, dependencies, invariants, whether the build follows the design |
    | performance | intake flagged a hot path or cost that grows with data | regressions at realistic scale, measured where possible |
+   | simplification | the gate counts at least `routing.simplification.minLines` changed lines (600 by default), unless the job stays in the fast lane | code that could be deleted, or reused from what the repository already has, instead of added |
    | doubt | high risk | takes every claim the builder made and tries to prove it false |
 
    Any failure sends the job back to the builder for another round, up to a limit, or to you sooner when a round fails the same way as the one before it (a finding its reviewer marks as not fixed, or the same commit reviewed again).
@@ -193,7 +194,7 @@ The gate runs again at merge time when the base branch moved after it ran (the b
 
 **Review matched to risk.** A copy change gets two reviewers on a faster model. A high-risk change to personal data gets security, privacy and doubt reviewers on the strongest model.
 
-The routing is one function in `factory/lib/core.mjs`, and the gate corrects it from the files the build actually changed: a build that touches a dependency manifest, an auth module or a stylesheet gains the reviewers for it.
+The routing is one function in `factory/lib/core.mjs`, and the gate corrects it from the files the build actually changed: a build that touches a dependency manifest, an auth module or a stylesheet gains the reviewers for it, and a build of at least `routing.simplification.minLines` changed lines (600 by default) gains the simplification reviewer.
 
 **Humans where judgement matters.** A human is asked at three points, each for a reason:
 

@@ -1938,6 +1938,83 @@ test('re-route: the gate adds the surfaces and reviewers the diff touches, and e
   } finally { r.cleanup(); }
 });
 
+test('re-route: a diff of routing.simplification.minLines changed lines brings the simplification reviewer (#111)', () => {
+  const r = makeRepo({ routing: { simplification: { minLines: 5 } } });
+  const h = makeHost(r);
+  const sizeLine = 'Reviewer added: simplification, because the diff has 6 changed lines (at least routing.simplification.minLines, 5).';
+  const sixLines = (line) => Array.from({ length: 6 }, (_, i) => `${line(i)}\n`).join('');
+  // Builds a job (from issue `issue`, or a title without one), commits `file` and gates it; returns its gate output, its
+  // gate-1.md, its state and the issue comments the gate posted.
+  const gated = (issue, file, text) => {
+    if (typeof issue === 'number') h.host({ issue: { number: issue, title: `Add ${issue}` } });
+    const id = toBuild(r, issue);
+    specDone(r, id);
+    r.commit(id, file, text);
+    const before = h.log().length;
+    const out = r.job('gate', id).out;
+    const comments = h.log().slice(before).split('\n').filter((l) => l.startsWith(`issue comment ${issue} --body `));
+    return { out, gate: jobText(r, id, 'gate-1.md'), s: r.state(id), comments };
+  };
+  const reroute = (lines) => `\n## Re-route\n\n${lines.join('\n')}\n\n## Review panel\n`;
+  try {
+    // AC10: a surface reason and the size reason together.
+    const pkg = ['{', '  "name": "demo",', '  "version": "1.0.0",', '  "private": true,', '  "license": "MIT"', '}'].map((l) => `${l}\n`).join('');
+    let g = gated(7, 'package.json', pkg);
+    assert.equal(g.s.lastGate.stats.added + g.s.lastGate.stats.removed, 6);
+    assert.ok(g.out.includes('Gate PASSED. Re-routed: added security, simplification.'), g.out);
+    assert.match(g.out, /"factory-reviewer-simplification" \(model sonnet, whole diff\)/);
+    assert.ok(g.gate.includes(reroute(['Surface added: deps (package.json).', 'Reviewer added: security, because of deps.', sizeLine])), g.gate);
+    assert.ok(g.gate.includes('Reviewers: code, qa, security, simplification.'), g.gate);
+    const { at, ...entry } = g.s.reroutes[0];
+    assert.ok(at);
+    assert.deepEqual(entry, {
+      round: 1, gated: g.s.lastGate.head, surfaces: [{ name: 'deps', paths: ['package.json'] }],
+      reviewers: [{ name: 'security', model: 'sonnet', because: ['deps'] }, { name: 'simplification', model: 'sonnet', because: ['size'] }],
+      size: { lines: 6, minLines: 5 },
+    });
+    assert.ok(g.s.plan.stages.includes('review (code, qa, security, simplification)'), g.s.plan.stages.join(' | '));
+    assert.equal(g.comments.length, 1);
+    assert.ok(g.comments[0].includes('the build touches deps (package.json), so security now review it, and the diff has 6 changed lines, so simplification now reviews it, from round 1. Pipeline: '), g.comments[0]);
+
+    // AC11: the size reason alone.
+    g = gated(8, 'a.js', sixLines((i) => `const v${i} = ${i};`));
+    assert.ok(g.out.includes('Gate PASSED. Re-routed: added simplification.'), g.out);
+    assert.ok(g.gate.includes(reroute([sizeLine])), g.gate);
+    assert.deepEqual(g.s.surfaces, ['logic']);
+    assert.deepEqual(Object.keys(g.s.reroutes[0]), ['round', 'at', 'gated', 'surfaces', 'reviewers', 'size']);
+    assert.deepEqual(g.s.reroutes[0].surfaces, []);
+    assert.equal(g.comments.length, 1);
+    assert.ok(g.comments[0].includes('the diff has 6 changed lines, so simplification now reviews it, from round 1. Pipeline: '), g.comments[0]);
+    assert.ok(!g.comments[0].includes('the build touches'), g.comments[0]);
+
+    // AC12: under the threshold, nothing is added.
+    g = gated('Small change', 'b.js', 'const v0 = 0;\nconst v1 = 1;\n');
+    assert.doesNotMatch(g.out, /Re-routed/);
+    assert.ok(g.gate.includes(reroute(['Nothing added: the diff touches no surface this job lacks.'])), g.gate);
+    assert.equal(g.s.reroutes, undefined);
+    assert.deepEqual(g.s.reviewers.map((x) => x.name), ['code', 'qa']);
+
+    // AC11a: a surface reason alone, under the threshold, keeps today's text.
+    g = gated(9, 'package.json', '{"name":"demo"}\n');
+    assert.ok(g.out.includes('Gate PASSED. Re-routed: added security.'), g.out);
+    assert.ok(g.gate.includes(reroute(['Surface added: deps (package.json).', 'Reviewer added: security, because of deps.'])), g.gate);
+    assert.equal(Object.hasOwn(g.s.reroutes[0], 'size'), false);
+    assert.equal(g.comments.length, 1);
+    assert.ok(g.comments[0].includes('the build touches deps (package.json), so security now review it, from round 1. Pipeline: '), g.comments[0]);
+    assert.ok(!g.comments[0].includes('changed lines'), g.comments[0]);
+
+    // AC11b: a surface that routes no reviewer, plus the size reason.
+    g = gated(10, 'notes.md', sixLines((i) => `note ${i}`));
+    assert.ok(g.out.includes('Gate PASSED. Re-routed: added simplification.'), g.out);
+    assert.ok(g.gate.includes(reroute(['Surface added: docs (notes.md).', 'No reviewer is routed from docs.', sizeLine])), g.gate);
+    assert.deepEqual(g.s.reroutes[0].surfaces, [{ name: 'docs', paths: ['notes.md'] }]);
+    assert.deepEqual(g.s.reroutes[0].size, { lines: 6, minLines: 5 });
+    assert.equal(g.comments.length, 1);
+    assert.ok(g.comments[0].includes('the diff has 6 changed lines, so simplification now reviews it, from round 1. Pipeline: '), g.comments[0]);
+    assert.ok(!g.comments[0].includes('the build touches'), g.comments[0]);
+  } finally { r.cleanup(); }
+});
+
 test('fast lane: a docs-only chore skips the spec check, and the gate brings qa back when it touches CLAUDE.md (#276)', () => {
   const r = makeRepo();
   try {

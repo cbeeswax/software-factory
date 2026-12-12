@@ -28,7 +28,7 @@ The orchestrator gives you a job id, a job directory, and a worktree path.
 - It is easy to undo: reverting the merge restores the old behaviour, with no data migrated, deleted or sent anywhere.
 - The reviewers looked deeply enough. Read their "What I checked" sections. A pass that came from skimming is not a pass.
 - A round whose `gate-N.md` "Review panel" says `conflict-only` was reviewed by fewer reviewers by design, because only the base conflict's lines changed: check that reviewer's file, and do not escalate because the other reviewers' files for that round are missing.
-- A reviewer named under `## Re-route` in `gate-N.md` joined the job in that round, because the diff touched a surface intake did not flag. Its review starts there, and its absence from earlier rounds is not a missing review.
+- A reviewer named under `## Re-route` in `gate-N.md` joined the job in that round, because the diff touched a surface intake did not flag or reached the size that brings the `simplification` reviewer. Its review starts there, and its absence from earlier rounds is not a missing review.
 - From round 2 on, a reviewer may have read only the change since its last review, as the "Range for" lines in each `gate-N.md` record. That is the factory's rule, not a missing review, so do not escalate for it.
 - A reviewer that relied on a gate record matching HEAD, as the review contract allows, and did not re-run the whole suite has not skipped a check.
 - No reviewer passed while listing something in "Minor" that is not minor.

@@ -17,6 +17,9 @@ export function fileDiff(path, { add = [], remove = [], status = 'M', from = pat
   return { diff: `${lines.join('\n')}\n`, nameStatus: status === 'R' ? `R100\t${from}\t${path}` : `${status}\t${path}` };
 }
 
+/** `n` changed lines, one plain declaration each, so no rule fires on their text (#232). */
+export const declarations = (n) => Array.from({ length: n }, (_, i) => `const v${i} = ${i};`);
+
 /** Joins file changes into one fixture; a last argument without a diff adds job, spec, build, reviews, gate or files. */
 export function fixture(...parts) {
   const extra = parts.length && !('diff' in parts.at(-1)) ? parts.pop() : {};

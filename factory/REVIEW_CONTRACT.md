@@ -36,7 +36,7 @@ The orchestrator gives you a job id, a job directory, a worktree path, and a rou
     3. Open the whole diff, `git diff <baseRef>...HEAD`, and the surrounding code wherever the delta touches code you passed or changes how it is called. The delta is where reading starts, not where it stops.
   - In every other case (no such line, two of them, any other form, or a `Review range:` in your prompt that disagrees with the gate file), read the whole diff: `git diff <baseRef>...HEAD`. After round 1, still read your most recent `<job dir>/review-<round>-<you>.md` and check that each point was fixed.
 
-  If `## Re-route` in the round's `gate-N.md` names you, you joined this job in this round because the diff touched a surface intake did not flag: review the whole diff, not only the latest change.
+  If `## Re-route` in the round's `gate-N.md` names you, you joined this job in this round because the diff touched a surface intake did not flag, or because it reached the size that brings the `simplification` reviewer: review the whole diff, not only the latest change.
 
   Do not raise new nits on code you already passed; new findings must be about what changed or about something that is actually broken.
 

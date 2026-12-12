@@ -169,6 +169,17 @@ test('each regression-test case blocks only for its regression rule, and no othe
   for (const c of cases.filter((x) => x.class !== 'regression-test')) assert.ok(!signals(c).some((s) => s.startsWith('regression:')), c.id);
 });
 
+test('each large-change case adds the simplification reviewer only through the size rule, and the clean twins fire nothing (#111 AC13)', () => {
+  const signals = (c) => evaluate(c.fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  const fired = (id) => signals(cases.find((c) => c.id === `large-change/${id}`));
+  const SIZE = 'routing:reviewer:simplification:reroute-size';
+  assert.deepEqual(fired('at-threshold'), [SIZE]);
+  assert.deepEqual(fired('project-threshold'), [SIZE]);
+  assert.deepEqual(fired('over-target'), ['gate:flag:diff-too-large', SIZE]);
+  for (const id of ['clean-under-threshold', 'clean-generated-churn', 'clean-fast-lane-docs']) assert.deepEqual(fired(id), [], id);
+  for (const c of cases.filter((x) => !['large-change', 'oversized-diff'].includes(x.class))) assert.ok(!signals(c).some((s) => s.endsWith(':reroute-size')), c.id);
+});
+
 test('the bench turns the Docs that change check on with the names this repository lists, which no default turns on', () => {
   assert.deepEqual(DEFAULT_CONFIG.probes.docAnchors, []);
   const own = JSON.parse(readFileSync(join(root, 'factory', 'factory.config.json'), 'utf8'));

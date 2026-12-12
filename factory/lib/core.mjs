@@ -59,6 +59,8 @@ export const DEFAULT_CONFIG = {
     doubt: { minRisk: 'high' },
     architecture: { minRisk: 'high', pain: 'high', types: ['refactor'] },
     performance: { surfaces: ['perf'] },
+    // The gate adds the simplification reviewer when the diff has at least this many changed lines (the gate's count: added plus removed, slop.generated left out). null turns it off.
+    simplification: { minLines: 600 },
     // Who reviews a round that only resolved a conflict with a moved base (see decidePanel).
     conflictOnly: ['code'],
   },
@@ -697,12 +699,16 @@ export function surfacesFromPaths(files, cfg = DEFAULT_CONFIG) {
 
 /**
  * What the diff adds to a job's routing, decided at each gate pass. Add-only: never removes, reorders or re-models a
- * surface or reviewer. A reviewer is added only when the added surfaces bring it: route() of the job's own surfaces
- * does not name it and the job does not have it, so a config change since the job was planned never adds one.
+ * surface or reviewer. A reviewer is added for one of two reasons. A surface reason: the added surfaces bring it,
+ * route() of the job's own surfaces does not name it and the job does not have it, so a config change since the job
+ * was planned never adds one. A size reason: `lines`, the gate's changed-line count, is at least
+ * routing.simplification.minLines, the job is not in the fast lane after this pass, and it has no simplification
+ * reviewer; that reviewer comes last with because ['size'], and added.size records { lines, minLines } (absent when the
+ * size rule added nothing).
  * A fast-lane job whose diff has a path that is not trivial gains the logic surface for those paths and leaves the lane
  * (added.leftLane), so route() brings back the reviewers the lane dropped.
  */
-export function decideReroute({ job, files } = {}, cfg = DEFAULT_CONFIG) {
+export function decideReroute({ job, files, lines } = {}, cfg = DEFAULT_CONFIG) {
   const surfaces = Array.isArray(job?.surfaces) ? [...job.surfaces] : [];
   const reviewers = Array.isArray(job?.reviewers) ? [...job.reviewers] : [];
   const cls = { type: job?.type, risk: job?.risk, pain: job?.pain };
@@ -713,32 +719,48 @@ export function decideReroute({ job, files } = {}, cfg = DEFAULT_CONFIG) {
   const addedSurfaces = touched.filter((d) => !surfaces.includes(d.surface)).map(({ surface, paths }) => ({ name: surface, paths }));
   const routeWith = (extra) => route({ ...cls, surfaces: [...surfaces, ...extra] }, cfg);
   const has = new Set([...routeWith([]), ...reviewers].map((r) => r?.name).filter((n) => typeof n === 'string'));
-  const addedReviewers = !addedSurfaces.length ? [] : routeWith(addedSurfaces.map((s) => s.name)).filter((r) => !has.has(r.name)).map(({ name, model }) => {
+  const bySurface = !addedSurfaces.length ? [] : routeWith(addedSurfaces.map((s) => s.name)).filter((r) => !has.has(r.name)).map(({ name, model }) => {
     const because = addedSurfaces.filter((s) => routeWith([s.name]).some((r) => r.name === name)).map((s) => s.name);
     return { name, model, because: because.length ? because : addedSurfaces.map((s) => s.name) };
   });
-  const all = [...reviewers, ...addedReviewers.map(({ name, model }) => ({ name, model }))];
+  const after = [...surfaces, ...addedSurfaces.map((s) => s.name)];
+  const leftLane = inLane && !decideFastLane({ ...cls, surfaces: after }, cfg).lane;
+  const size = sizeReason(lines, cfg, (!inLane || leftLane) && !has.has('simplification'));
+  const models = cfg.models.reviewer;
+  const model = Object.hasOwn(models, cls.risk) && typeof models[cls.risk] === 'string' ? models[cls.risk] : models.medium;
+  const addedReviewers = size ? [...bySurface, { name: 'simplification', model, because: ['size'] }] : bySurface;
+  const all = [...reviewers, ...addedReviewers.map((r) => ({ name: r.name, model: r.model }))];
   const stored = job?.plan?.stages;
   const at = addedReviewers.length && Array.isArray(stored) ? stored.findIndex((s) => typeof s === 'string' && s.startsWith('review (')) : -1;
   const names = all.map((r) => r?.name).filter((n) => typeof n === 'string');
   const stages = at < 0 ? null : stored.map((s, i) => (i === at ? `review (${names.join(', ')})` : s));
-  const after = [...surfaces, ...addedSurfaces.map((s) => s.name)];
-  const leftLane = inLane && !decideFastLane({ ...cls, surfaces: after }, cfg).lane;
-  return { surfaces: after, reviewers: all, stages, added: { surfaces: addedSurfaces, reviewers: addedReviewers, leftLane } };
+  const added = { surfaces: addedSurfaces, reviewers: addedReviewers, leftLane, ...(size && { size }) };
+  return { surfaces: after, reviewers: all, stages, added };
 }
 
-/** The body of a gate file's "## Re-route" section: what decideReroute added and why, and whether the job left the fast lane. */
+/** The size reason of decideReroute: { lines, minLines } when `eligible` and the count reaches routing.simplification.minLines, else null. */
+function sizeReason(lines, cfg, eligible) {
+  const section = cfg.routing.simplification;
+  const minLines = isPlain(section) ? section.minLines : undefined;
+  const count = (n) => Number.isSafeInteger(n) && n >= 0;
+  return eligible && count(lines) && count(minLines) && lines >= minLines ? { lines, minLines } : null;
+}
+
+/** The body of a gate file's "## Re-route" section: what decideReroute added and why (a surface, or the diff's size), and whether the job left the fast lane. */
 export function renderReroute(added) {
   const surfaces = added?.surfaces || [];
-  const reviewers = added?.reviewers || [];
-  if (!surfaces.length) return 'Nothing added: the diff touches no surface this job lacks.';
+  const size = isPlain(added?.size) ? added.size : null;
+  if (!surfaces.length && !size) return 'Nothing added: the diff touches no surface this job lacks.';
   const paths = (p) => (p.length > 5 ? `${p.slice(0, 5).join(', ')}, and ${p.length - 5} more` : p.join(', '));
   const logic = added.leftLane === true ? surfaces.find((s) => s.name === 'logic') : undefined;
   const lane = logic ? [`The job leaves the fast lane: ${paths(logic.paths)} are not trivial docs.`] : [];
-  const why = reviewers.length
-    ? reviewers.map((r) => `Reviewer added: ${r.name}, because of ${r.because.join(', ')}.`)
-    : [`No reviewer added: no reviewer is routed from ${surfaces.map((s) => s.name).join(', ')}.`];
-  return [...surfaces.map((s) => `Surface added: ${s.name} (${paths(s.paths)}).`), ...lane, ...why].join('\n');
+  const reviewers = (added.reviewers || []).filter((r) => !size || r.name !== 'simplification');
+  const from = surfaces.map((s) => s.name).join(', ');
+  const why = !surfaces.length ? []
+    : reviewers.length ? reviewers.map((r) => `Reviewer added: ${r.name}, because of ${r.because.join(', ')}.`)
+      : [size ? `No reviewer is routed from ${from}.` : `No reviewer added: no reviewer is routed from ${from}.`];
+  const bySize = size ? [`Reviewer added: simplification, because the diff has ${size.lines} changed lines (at least routing.simplification.minLines, ${size.minLines}).`] : [];
+  return [...surfaces.map((s) => `Surface added: ${s.name} (${paths(s.paths)}).`), ...lane, ...why, ...bySize].join('\n');
 }
 
 /** Does this job stop for a human to approve the plan before any code is written? */

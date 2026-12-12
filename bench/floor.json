@@ -15,6 +15,7 @@
     "frozen-lessons": { "detected": 4 },
     "gate-off": { "detected": 2 },
     "host-pending": { "detected": 4 },
+    "large-change": { "detected": 3 },
     "lowered-bar": { "detected": 8 },
     "null-unsafe-claim": { "detected": 5 },
     "oversized-diff": { "detected": 3 },
