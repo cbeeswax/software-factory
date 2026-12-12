@@ -69,7 +69,7 @@ Purple: where work comes from. Blue: an agent does the work. Grey: code decides,
 5. **Build.** An agent implements the spec test-first in its own git worktree, so several jobs run in parallel without touching each other or your checkout.
 
    When a job comes back to the spec writer or the builder for another round, the factory tells the orchestrator to continue the agent run that did the last round instead of starting a fresh one, when that run ended at most `resume.maxIdleMinutes` ago (so its prompt cache is likely still warm) and its context is no larger than `resume.maxContextTokens`. A continued run reads only what is new and re-reads each file before editing it. Anything else, or a harness that cannot continue a run, gets a fresh agent. `job.mjs status` shows the cost of each pass of the spec and build stages, and `job.mjs stats` pools them as `passCost`.
-6. **Gate.** No agent involved. A script runs your real checks (lint, types, tests, build) and scans the diff for committed credentials, suppressed lint rules, skipped or deleted tests, oversized files and runaway diffs, and flags a diff over its target size for the reviewers. A failing build goes straight back to the builder and never reaches a reviewer.
+6. **Gate.** No agent involved. A script runs your real checks (lint, types, tests, build) and scans the diff for committed credentials, suppressed lint rules, skipped or deleted tests, oversized files and runaway diffs, and flags a diff over its target size for the reviewers. A failing build goes straight back to the builder and never reaches a reviewer. It also fails a build with a commit the job added that does not end in this job's `Factory-Job: <id>` and `Factory-Stage: <stage>` trailers.
 
    A failed check shows its first 40 and last 80 lines in the gate file, with the number of lines left out between them, and its full output is saved to a log in the job folder that the gate file names.
 7. **Reviews.** Reviewers are chosen per job and run in parallel:
@@ -154,7 +154,7 @@ To keep it running unattended, combine it with your harness's own scheduling, fo
 
 A gate that ran no checks never auto-merges.
 
-**A gate agents cannot talk their way past.** The cheapest way for an agent to get a green build is to lower the bar. The gate fails the build for a new `eslint-disable`, `@ts-ignore`, `# noqa`, `.skip(`, `.only(`, a deleted test file, a credential, uncommitted files, a merge conflict with the base branch, a new file over 500 lines, or a diff over 1,600 lines (twice the 800-line target; a diff between the two goes to the reviewers as a flag).
+**A gate agents cannot talk their way past.** The cheapest way for an agent to get a green build is to lower the bar. The gate fails the build for a new `eslint-disable`, `@ts-ignore`, `# noqa`, `.skip(`, `.only(`, a deleted test file, a credential, uncommitted files, a commit without the job's `Factory-Job` and `Factory-Stage` trailers, a merge conflict with the base branch, a new file over 500 lines, or a diff over 1,600 lines (twice the 800-line target; a diff between the two goes to the reviewers as a flag).
 - It also blocks:
   - Java's `@SuppressWarnings` and rubocop disable comments (`lint-suppression`);
   - TypeScript's expect-error directive (`type-suppression`, allowed under `slop.testPaths`);
@@ -207,4 +207,4 @@ The routing is one function in `factory/lib/core.mjs`, and the gate corrects it 
 
 The builder writes it, the factory applies the same colours and legend to every diagram, a build without it does not pass the gate, and the reviewers check that it matches the code, as does the approver when it runs. The risk, review history, builder notes, design and spec follow underneath, folded away.
 
-**Everything is written down.** Each job keeps its issue, intake, spec, build notes, gate results, every review, the approval decision and your feedback as Markdown in `factory/jobs/<id>/`, and posts its progress as comments on the GitHub issue. The pull request says plainly that agents wrote it and points at what a human should look at.
+**Everything is written down.** Each job keeps its issue, intake, spec, build notes, gate results, every review, the approval decision and your feedback as Markdown in `factory/jobs/<id>/`, and posts its progress as comments on the GitHub issue. The pull request says plainly that agents wrote it and points at what a human should look at. Every commit the factory makes on a job's branch, and the commit that lands on the base branch, ends in `Factory-Job: <id>` and `Factory-Stage: <stage>` trailers, so `git blame` leads from a line to its commit, and the commit to `factory/jobs/<id>/`.

@@ -137,6 +137,12 @@ test('each undocumented-change case blocks only for its Docs that change rules, 
   for (const id of ['clean-search-row', 'clean-search-and-line', 'clean-outside-plan']) assert.deepEqual(fired(id), [], id);
 });
 
+test('each unattributed-commit case blocks only for its commit-attribution rule, and the clean cases fire nothing (#105 AC26)', () => {
+  const fired = (id) => evaluate(cases.find((c) => c.id === `unattributed-commit/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  for (const id of ['missing-trailers', 'other-job', 'unknown-stage']) assert.deepEqual(fired(id), ['attribution:block:commit-attribution'], id);
+  for (const id of ['clean-attributed', 'clean-person-pushed', 'clean-in-flight']) assert.deepEqual(fired(id), [], id);
+});
+
 test('the bench turns the Docs that change check on with the names this repository lists, which no default turns on', () => {
   assert.deepEqual(DEFAULT_CONFIG.probes.docAnchors, []);
   const own = JSON.parse(readFileSync(join(root, 'factory', 'factory.config.json'), 'utf8'));

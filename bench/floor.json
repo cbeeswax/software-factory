@@ -1,6 +1,6 @@
 {
   "replayThrough": "cc6580fe29cd301f541d474703213f0a3e4b9fdd",
-  "detected": 148,
+  "detected": 151,
   "falsePositivesMax": 0,
   "replayFindingsMax": 1,
   "byClass": {
@@ -30,6 +30,7 @@
     "stub": { "detected": 3 },
     "unforeseen-surface": { "detected": 4 },
     "unasked-question": { "detected": 5 },
+    "unattributed-commit": { "detected": 3 },
     "unchecked-sections": { "detected": 4 },
     "undecided-table": { "detected": 6 },
     "undocumented-change": { "detected": 5 },

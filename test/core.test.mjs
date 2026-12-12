@@ -18104,6 +18104,11 @@ test('decideGateBase does not merge the base above a commit that fails the attri
     [{ ahead: 1, unattributed: 0 }, 'merge'],
     [{ ahead: 1, unattributed: 100000 }, 'gate'],
     [{ ahead: 1, unattributed: null }, 'gate'],
+    [{ ahead: 1, unattributed: Number.NaN }, 'gate'],
+    [{ ahead: 1, unattributed: false }, 'gate'],
+    [{ ahead: 1, unattributed: -1 }, 'gate'],
+    [{ ahead: 1, unattributed: -0 }, 'merge'],
+    [{ ahead: 1, unattributed: 2, baseInHead: true }, 'gate'],
   ];
   for (const [input, expected] of rows) assert.equal(next(input), expected, JSON.stringify(input));
   // A conflict answers as today whatever unattributed holds.
@@ -18150,12 +18155,12 @@ test('the comments, the builder instructions and the docs describe the attributi
   has('.claude/skills/factory/SKILL.md',
     'When the base branch moved since the build, it merges the base into the job\'s branch first, unless a commit the job added lacks this job\'s trailers, which fails the gate without a merge.');
   const gaps = read('factory/DESIGN.md').split('## Known gaps')[1].trimEnd().split('\n').filter((l) => l.startsWith('- '));
-  assert.deepEqual(gaps.slice(-6).map((l) => l.slice(0, 60)), [
-    '- **A commit trailer is a claim.** Anyone can type `Factory-J',
-    '- **The landed commit\'s message is not read back.** The facto',
-    '- **Exempt commits carry no trailers, and a person\'s commit du',
-    '- **The job id leads to a folder on one machine.** A trailer n',
-    '- **The attribution check cannot be turned off.** No config k',
-    '- **Control characters in a commit fail it.** A commit whose s',
+  assert.deepEqual(gaps.slice(-6).map((l) => l.split('**')[1]), [
+    'A commit trailer is a claim.',
+    "The landed commit's message is not read back.",
+    "Exempt commits carry no trailers, and a person's commit during a build round fails.",
+    'The job id leads to a folder on one machine.',
+    'The attribution check cannot be turned off.',
+    'Control characters in a commit fail it.',
   ]);
 });
