@@ -10411,6 +10411,176 @@ test('renderReroute: says when the job left the fast lane (AC14)', () => {
   assert.equal(renderReroute({ surfaces: [{ name: 'deps', paths: ['p'] }], reviewers: [], leftLane: true }), 'Surface added: deps (p).\nNo reviewer added: no reviewer is routed from deps.');
 });
 
+// ---------------------------------------------------------------- the simplification reviewer (#111)
+
+const simplifyAt = (minLines) => mergeConfig(cfg, { routing: { simplification: { minLines } } });
+const SIMPLIFY = { name: 'simplification', model: 'sonnet', because: ['size'] };
+const HAS_SIMPLIFY = [{ name: 'code', model: 'sonnet' }, { name: 'qa', model: 'sonnet' }, { name: 'simplification', model: 'opus' }];
+const SIZE_LINE = (n, min = 600) => `Reviewer added: simplification, because the diff has ${n} changed lines (at least routing.simplification.minLines, ${min}).`;
+
+test('simplification: the routing.simplification config key and its default (#111 AC1)', () => {
+  assert.deepEqual(DEFAULT_CONFIG.routing.simplification, { minLines: 600 });
+  assert.deepEqual(mergeConfig(DEFAULT_CONFIG, { routing: { always: ['code', 'qa'] } }).routing.simplification, { minLines: 600 });
+  assert.equal(mergeConfig(DEFAULT_CONFIG, { routing: { simplification: null } }).routing.simplification, null);
+  assert.equal(mergeConfig(DEFAULT_CONFIG, { routing: { simplification: { minLines: 200 } } }).routing.simplification.minLines, 200);
+});
+
+test('simplification: the size rule alone adds the reviewer last and records the size (#111 AC2)', () => {
+  const job = rerouteJob();
+  const before = structuredClone(job);
+  assert.deepEqual(decideReroute({ job, files: ['src/a.js'], lines: 600 }, cfg), {
+    surfaces: ['logic'],
+    reviewers: [{ name: 'code', model: 'sonnet' }, { name: 'qa', model: 'sonnet' }, { name: 'simplification', model: 'sonnet' }],
+    stages: ['intake', 'design', 'spec', 'spec check', 'build', 'gate', 'review (code, qa, simplification)', 'approve'],
+    added: { surfaces: [], reviewers: [SIMPLIFY], leftLane: false, size: { lines: 600, minLines: 600 } },
+  });
+  assert.deepEqual(job, before);
+});
+
+test('simplification: a surface reason and the size reason together (#111 AC3)', () => {
+  const d = decideReroute({ job: rerouteJob(), files: ['package.json'], lines: 700 }, cfg);
+  assert.deepEqual(d.added.surfaces, [{ name: 'deps', paths: ['package.json'] }]);
+  assert.deepEqual(d.added.reviewers, [security(['deps']), SIMPLIFY]);
+  assert.deepEqual(d.added.size, { lines: 700, minLines: 600 });
+  assert.equal(d.stages[6], 'review (code, qa, security, simplification)');
+  assert.deepEqual(d.reviewers.map((r) => r.name), ['code', 'qa', 'security', 'simplification']);
+});
+
+test('simplification: when the rule does not fire the result is what it was before (#111 AC4)', () => {
+  const plain = decideReroute({ job: rerouteJob(), files: ['package.json'] }, cfg);
+  const under = decideReroute({ job: rerouteJob(), files: ['package.json'], lines: 599 }, cfg);
+  assert.deepEqual(under, plain);
+  assert.equal(Object.hasOwn(under.added, 'size'), false);
+  const none = decideReroute({ job: rerouteJob(), files: ['src/a.js'] }, cfg);
+  for (const lines of ['700', [700], 600.5, -1, NaN, Infinity, 700n, 9007199254740992]) {
+    assert.deepEqual(decideReroute({ job: rerouteJob(), files: ['src/a.js'], lines }, cfg), none, String(lines));
+  }
+  for (const over of [{ simplification: null }, { simplification: [600] }, { simplification: { minLines: null } }, { simplification: { minLines: '600' } },
+    { simplification: { minLines: -1 } }, { simplification: { minLines: 9007199254740992 } }]) {
+    const c = mergeConfig(cfg, { routing: over });
+    assert.deepEqual(decideReroute({ job: rerouteJob(), files: ['src/a.js'], lines: 700 }, c), decideReroute({ job: rerouteJob(), files: ['src/a.js'] }, c), JSON.stringify(over));
+  }
+  const nulls = decideReroute({ job: rerouteJob({ reviewers: [null] }), files: ['src/a.js'], lines: 700 }, cfg);
+  assert.deepEqual(nulls.added.reviewers, [SIMPLIFY]);
+  assert.deepEqual(nulls.added.size, { lines: 700, minLines: 600 });
+  const cased = decideReroute({ job: rerouteJob({ reviewers: [{ name: 'Simplification', model: 'sonnet' }] }), files: ['src/a.js'], lines: 700 }, cfg);
+  assert.deepEqual(addedNames(cased), ['simplification']);
+});
+
+test('simplification: a job still in the fast lane never gets it, one leaving the lane does (#111 AC5)', () => {
+  assert.deepEqual(decideReroute({ job: LANE_JOB, files: ['README.md'], lines: 700 }, cfg).added, { surfaces: [], reviewers: [], leftLane: false });
+  const left = decideReroute({ job: LANE_JOB, files: ['src/index.js'], lines: 700 }, cfg);
+  assert.deepEqual(left.added, {
+    surfaces: [{ name: 'logic', paths: ['src/index.js'] }],
+    reviewers: [{ name: 'qa', model: 'sonnet', because: ['logic'] }, SIMPLIFY],
+    leftLane: true,
+    size: { lines: 700, minLines: 600 },
+  });
+  assert.equal(left.stages[4], 'review (code, qa, simplification)');
+});
+
+test('simplification: add-only, a job that has the reviewer keeps it and gets no second one (#111 AC6)', () => {
+  const job = rerouteJob({ reviewers: HAS_SIMPLIFY });
+  const over = decideReroute({ job, files: ['src/a.js'], lines: 700 }, cfg);
+  assert.deepEqual(over.added.reviewers, []);
+  assert.equal(over.stages, null);
+  assert.equal(Object.hasOwn(over.added, 'size'), false);
+  assert.deepEqual(over.reviewers, HAS_SIMPLIFY);
+  assert.deepEqual(decideReroute({ job, files: ['src/a.js'], lines: 0 }, cfg).reviewers, HAS_SIMPLIFY);
+});
+
+test('simplification: the reviewer model follows the job risk, never an inherited member (#111 AC7)', () => {
+  const addedFor = (over, c = cfg) => decideReroute({ job: rerouteJob(over), files: ['src/a.js'], lines: 700 }, c).added.reviewers;
+  assert.deepEqual(addedFor({ risk: 'high' }), [{ ...SIMPLIFY, model: 'opus' }]);
+  assert.deepEqual(addedFor({ risk: 'constructor' }).at(-1).model, 'sonnet');
+  assert.deepEqual(addedFor({}, mergeConfig(cfg, { models: { reviewer: { low: 'haiku' } } })).at(-1).model, 'haiku');
+});
+
+test('simplification: intake never routes the simplification reviewer (#111 AC8)', () => {
+  const lists = [[], ...SURFACES.map((s) => [s]), [...SURFACES]];
+  for (const type of Object.keys(DEFAULT_CONFIG.playbooks)) {
+    for (const risk of ['low', 'medium', 'high']) {
+      for (const pain of ['low', 'high']) {
+        for (const surfaces of lists) {
+          assert.ok(!route({ type, risk, pain, surfaces }, cfg).some((r) => r.name === 'simplification'), JSON.stringify({ type, risk, pain, surfaces }));
+        }
+      }
+    }
+  }
+});
+
+test('simplification: the gate file lines for the size reason (#111 AC9)', () => {
+  const at = (job, files, lines) => renderReroute(decideReroute({ job, files, lines }, cfg).added);
+  assert.equal(at(rerouteJob(), ['src/a.js'], 600), SIZE_LINE(600));
+  assert.equal(at(rerouteJob(), ['package.json'], 700), ['Surface added: deps (package.json).', 'Reviewer added: security, because of deps.', SIZE_LINE(700)].join('\n'));
+  assert.equal(at(rerouteJob(), ['README.md'], 700), ['Surface added: docs (README.md).', 'No reviewer is routed from docs.', SIZE_LINE(700)].join('\n'));
+  assert.equal(at(LANE_JOB, ['src/index.js'], 700), [
+    'Surface added: logic (src/index.js).',
+    'The job leaves the fast lane: src/index.js are not trivial docs.',
+    'Reviewer added: qa, because of logic.',
+    SIZE_LINE(700),
+  ].join('\n'));
+  assert.equal(renderReroute({ surfaces: [], reviewers: [], size: null }), 'Nothing added: the diff touches no surface this job lacks.');
+  assert.equal(renderReroute(null), 'Nothing added: the diff touches no surface this job lacks.');
+  assert.equal(renderReroute({ surfaces: [{ name: 'docs', paths: ['x.md'] }], reviewers: [], size: 'big' }), 'Surface added: docs (x.md).\nNo reviewer added: no reviewer is routed from docs.');
+});
+
+const LANE_STAYS = { job: LANE_JOB, files: ['README.md'] };
+const LANE_LEAVES = { job: LANE_JOB, files: ['src/index.js'] };
+// [probe, input to decideReroute, config, expected size when it passes or null when it holds]
+const SIMPLIFY_PROBES = [
+  ['S1 missing', {}, simplifyAt(600), null],
+  ['S1 twice', { lines: [700, 700] }, simplifyAt(600), null],
+  ['S1 stray', { lines: 700, minLines: 1 }, simplifyAt(600), { lines: 700, minLines: 600 }],
+  ['lines any 650', { lines: 650 }, simplifyAt(600), { lines: 650, minLines: 600 }],
+  ['lines any string', { lines: '700' }, simplifyAt(600), null],
+  ['lines any fraction', { lines: 600.5 }, simplifyAt(600), null],
+  ['lines any negative', { lines: -1 }, simplifyAt(0), null],
+  ['lines any NaN', { lines: NaN }, simplifyAt(600), null],
+  ['lines any Infinity', { lines: Infinity }, simplifyAt(600), null],
+  ['lines any BigInt', { lines: 700n }, simplifyAt(600), null],
+  ['lines=0', { lines: 0 }, simplifyAt(600), null],
+  ['lines=max', { lines: 9007199254740991 }, simplifyAt(600), { lines: 9007199254740991, minLines: 600 }],
+  ['lines=max+1', { lines: 9007199254740992 }, simplifyAt(600), null],
+  ['min any 200', { lines: 250 }, simplifyAt(200), { lines: 250, minLines: 200 }],
+  ['min any null', { lines: 700 }, simplifyAt(null), null],
+  ['min any string', { lines: 700 }, simplifyAt('600'), null],
+  ['min any section null', { lines: 700 }, mergeConfig(cfg, { routing: { simplification: null } }), null],
+  ['min any negative', { lines: 700 }, simplifyAt(-1), null],
+  ['min any list', { lines: 700 }, mergeConfig(cfg, { routing: { simplification: [600] } }), null],
+  ['min=0', { lines: 0 }, simplifyAt(0), { lines: 0, minLines: 0 }],
+  ['min=max', { lines: 700 }, simplifyAt(9007199254740991), null],
+  ['min=max+1', { lines: 9007199254740991 }, simplifyAt(9007199254740992), null],
+  ['R1 edge', { lines: 600 }, simplifyAt(600), { lines: 600, minLines: 600 }],
+  ['R1 past', { lines: 599 }, simplifyAt(600), null],
+  ['lane stays', { ...LANE_STAYS, lines: 700 }, simplifyAt(600), null],
+  ['lane leaves', { ...LANE_LEAVES, lines: 700 }, simplifyAt(600), { lines: 700, minLines: 600 }],
+  ['names has it', { job: rerouteJob({ reviewers: HAS_SIMPLIFY }), lines: 700 }, simplifyAt(600), null],
+  ['names a string', { job: rerouteJob({ reviewers: 'simplification' }), lines: 700 }, simplifyAt(600), { lines: 700, minLines: 600 }],
+  ['names a null entry', { job: rerouteJob({ reviewers: [null] }), lines: 700 }, simplifyAt(600), { lines: 700, minLines: 600 }],
+  ['names other case', { job: rerouteJob({ reviewers: [{ name: 'Simplification', model: 'sonnet' }] }), lines: 700 }, simplifyAt(600), { lines: 700, minLines: 600 }],
+];
+
+test('simplification: boundary probes of the size rule (#111 Boundary probes)', () => {
+  for (const [probe, input, c, size] of SIMPLIFY_PROBES) {
+    const d = decideReroute({ job: rerouteJob(), files: ['src/a.js'], ...input }, c);
+    if (size) {
+      assert.equal(addedNames(d).at(-1), 'simplification', probe);
+      assert.deepEqual(d.added.size, size, probe);
+    } else {
+      assert.ok(!addedNames(d).includes('simplification'), probe);
+      assert.equal(Object.hasOwn(d.added, 'size'), false, probe);
+    }
+  }
+});
+
+test('simplification: the reviewer agent states its name, its bar and that it never blocks (#111 AC15)', () => {
+  const agent = readFileSync(new URL('../.claude/agents/factory-reviewer-simplification.md', import.meta.url), 'utf8');
+  for (const s of ['Your reviewer name is `simplification`.', '**Never a blocker.** Size alone is not a defect.', 'about 50 changed lines or more, or a duplicated helper of any size']) {
+    assert.ok(agent.includes(s), s);
+  }
+});
+
 test('panel: a reopened round whose reviewer was added at the gate gets the full panel', () => {
   const job = { round: 2, reviewers: [{ name: 'code' }, { name: 'qa' }, { name: 'security' }] };
   const d = decidePanel({ reopened, previous: passed, resolution: resolved() }, job, cfg);

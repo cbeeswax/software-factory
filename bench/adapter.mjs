@@ -130,7 +130,8 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
   try {
     // A fixture's `slop` is the project's own slop config, over the bench's.
     const scanCfg = fixture.slop === undefined ? cfg : mergeConfig(cfg, { slop: fixture.slop });
-    for (const f of scanDiff(fixture.diff, fixture.nameStatus, scanCfg, { tracked: fixture.files }).findings) signals.push({ probe: 'gate', outcome: isFlag(f) ? 'flag' : 'block', rule: f.rule });
+    const scan = scanDiff(fixture.diff, fixture.nameStatus, scanCfg, { tracked: fixture.files });
+    for (const f of scan.findings) signals.push({ probe: 'gate', outcome: isFlag(f) ? 'flag' : 'block', rule: f.rule });
     const rows = fixture.nameStatus.split(/\r?\n/).filter(Boolean);
     const files = rows.map((row) => row.split('\t').at(-1));
     // Approval sees both sides of a rename, as touchedPaths gives it in job.mjs.
@@ -214,9 +215,15 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
     for (const r of decideApproval({ job, recommendation: 'merge', files: touched }, approvalCfg).reasons) signals.push({ probe: 'approval', outcome: 'human', rule: approvalRule(r) });
     // The approver is skipped, and the job goes to a human, when a rule already needs one (#275).
     if (!decideApprover({ job, files: touched }, approvalCfg).run) signals.push({ probe: 'approver', outcome: 'human', rule: 'approver-skipped' });
-    // Routing at the gate: each reviewer the diff adds to the reviewers intake would have given this fixture.
-    const routed = { ...job, reviewers: route(job, cfg) };
-    for (const r of decideReroute({ job: routed, files: changedPaths(fixture.nameStatus) }, cfg).added.reviewers) signals.push({ probe: 'routing', outcome: `reviewer:${r.name}`, rule: 'reroute' });
+    // Routing at the gate: each reviewer the diff adds to the reviewers intake would have given this fixture, with the
+    // gate's changed-line count. A fixture's `routing` is the project's own routing config, over the bench's.
+    const routingCfg = fixture.routing === undefined ? cfg : mergeConfig(cfg, { routing: fixture.routing });
+    const routed = { ...job, reviewers: route(job, routingCfg) };
+    const lines = scan.stats.added + scan.stats.removed;
+    const { added } = decideReroute({ job: routed, files: changedPaths(fixture.nameStatus), lines }, routingCfg);
+    for (const r of added.reviewers) {
+      signals.push({ probe: 'routing', outcome: `reviewer:${r.name}`, rule: added.size && r.name === 'simplification' ? 'reroute-size' : 'reroute' });
+    }
     if (fixture.base) {
       const d = decideBaseCheck(fixture.base, { round: 1, ...job }, cfg);
       if (d.next !== 'merge' && d.next !== 'recheck') signals.push({ probe: 'base', outcome: d.next === 'human' ? 'human' : 'block', rule: d.rule });
