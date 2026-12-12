@@ -6218,6 +6218,7 @@ const REQUIRED_ANCHORS = [
   'frontPageFiles',
   'isArchived',
   'archiveLessons',
+  'missingRootCause',
 ];
 const REQUIRED_TRACE_ANCHORS = [
   'tryMerge',
@@ -6234,7 +6235,6 @@ const REQUIRED_TRACE_ANCHORS = [
   'resolveGateConflict',
   'regenerateBench',
   'restoreGateWrites',
-  'missingRootCause',
 ];
 const REQUIRED_TEST_ANCHORS = [
   'probes.anchors',
