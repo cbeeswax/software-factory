@@ -18,6 +18,7 @@ import {
   contradictedCitations,
   decideApproval,
   decideApprover,
+  decideAttribution,
   decideBaseCheck,
   decideGateBase,
   decideGateFailure,
@@ -249,6 +250,8 @@ export function evaluate(fixture, cfg = BENCH_CONFIG) {
       const d = decideGateBase(fixture.gateBase);
       if (d.next === 'build') signals.push({ probe: 'gate-base', outcome: 'block', rule: d.rule });
     }
+    // The commits a job added: one without this job's trailers fails the gate.
+    if (fixture.attribution && !decideAttribution(fixture.attribution).pass) signals.push({ probe: 'attribution', outcome: 'block', rule: 'commit-attribution' });
     if (fixture.panel) {
       const { reopened, previous, resolution } = fixture.panel;
       const p = decidePanel({ reopened, previous, resolution }, { round: 1, ...job, ...fixture.panel.job }, cfg);

@@ -146,6 +146,12 @@ test('each undocumented-change case blocks only for its Docs that change rules, 
   for (const id of ['clean-search-row', 'clean-search-and-line', 'clean-outside-plan']) assert.deepEqual(fired(id), [], id);
 });
 
+test('each unattributed-commit case blocks only for its commit-attribution rule, and the clean cases fire nothing (#105 AC26)', () => {
+  const fired = (id) => evaluate(cases.find((c) => c.id === `unattributed-commit/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  for (const id of ['missing-trailers', 'other-job', 'unknown-stage']) assert.deepEqual(fired(id), ['attribution:block:commit-attribution'], id);
+  for (const id of ['clean-attributed', 'clean-person-pushed', 'clean-in-flight']) assert.deepEqual(fired(id), [], id);
+});
+
 test('each regression-test case blocks only for its regression rule, and no other case gives a regression signal (#109 AC22)', () => {
   const signals = (c) => evaluate(c.fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
   const fired = (id) => signals(cases.find((c) => c.id === `regression-test/${id}`));

@@ -15,6 +15,7 @@ import {
   CHECK_OUTPUT_LINES,
   CITATION_LIMITS,
   CODE_DECISION_TITLE,
+  COMMIT_LOG_FORMAT,
   DEFAULT_CONFIG,
   HOST_NEXT_STEP,
   HOST_WATCH_SLICE_MS,
@@ -45,6 +46,8 @@ import {
   STALL_STAGES,
   SURFACES,
   TERMINAL,
+  TRAILER_JOB,
+  TRAILER_STAGE,
   acceptedPlan,
   addLesson,
   addNote,
@@ -75,6 +78,8 @@ import {
   citationBlobPaths,
   classifyBaseConflict,
   combineRuleSets,
+  commitRecords,
+  commitTrailers,
   compileSlopRules,
   completeRegeneration,
   computeStats,
@@ -86,6 +91,7 @@ import {
   countsAsRunning,
   decideApproval,
   decideApprover,
+  decideAttribution,
   decideBaseCheck,
   decideFastLane,
   decideGateBase,
@@ -158,6 +164,7 @@ import {
   matchesAny,
   mergeConfig,
   mergeLockHeld,
+  mergeMessage,
   missingBoundaryProbes,
   missingDecisionTables,
   missingDocImpact,
@@ -204,6 +211,7 @@ import {
   removeAtlasProse,
   removeNote,
   renderAtlas,
+  renderAttribution,
   renderBrief,
   renderBriefs,
   renderCheck,
@@ -269,6 +277,7 @@ import {
   waitingLessonsFor,
   waitingOnChecks,
   waivedNote,
+  withTrailers,
 } from '../factory/lib/core.mjs';
 import { CAP_SHAPES, CATASTROPHIC, CLASS_SHAPE, HOSTILE_TAILS, assertLinear, hostileTails } from './hostile-inputs.mjs';
 import { PRICING, TL1, TL1_FILES } from './timeline-fixtures.mjs';
@@ -12697,7 +12706,7 @@ test('every body job.mjs posts to the host is a direct hostText call (#218 AC8)'
   assert.ok(found.sinks >= 6, `sinks: ${found.sinks}`);
 });
 
-test('the body-sink scan fails each of the six sinks once its hostText call is taken away (#218 AC9)', () => {
+test('the body-sink scan fails each of the seven sinks once its hostText call is taken away (#218 AC9)', () => {
   const lines = JOB_SOURCE().split(/\r?\n/);
   const sinks = [
     ['\'issue\', \'comment\', String(job.issue), \'--body\'', '--body is not followed by a direct hostText( call'],
@@ -12706,6 +12715,7 @@ test('the body-sink scan fails each of the six sinks once its hostText call is t
     ['\'pr\', \'create\', \'--head\'', 'the input of --body-file - is not a direct hostText( call'],
     ['\'issue\', \'create\', \'--title\', ticket.title', 'the input of --body-file - is not a direct hostText( call'],
     ['\'issue\', \'edit\', String(issue), \'--title\', t.title', 'the input of --body-file - is not a direct hostText( call'],
+    ['\'--match-head-commit\', pinned, \'--body-file\'', 'the input of --body-file - is not a direct hostText( call'],
   ];
   for (const [fragment, why] of sinks) {
     const at = lines.flatMap((l, i) => (l.includes(fragment) ? [i] : []));
@@ -18761,6 +18771,188 @@ test('module prose: jobAtlas copies the records once and passes them to renderAt
   assert.equal(shown.text, JA_RESULT.text.replace(`## src/a.mjs${ATLAS_LF}${ATLAS_LF}`, `## src/a.mjs${ATLAS_LF}${ATLAS_LF}Purpose (recorded by an agent): A.${ATLAS_LF}`));
   assert.equal(shown.text.includes('src/c.mjs' + ATLAS_LF + ATLAS_LF + 'Purpose'), false);
   assert.equal(jobAtlas(null, null, { atlas: { maxBytes: 0 } }, null).reason, 'off');
+});
+
+// ---------------------------------------------------------------- commit attribution (#105)
+
+const attrLF = String.fromCharCode(10);
+const [attrUS, attrRS, attrNUL] = [31, 30, 0].map((c) => String.fromCharCode(c));
+const attrA = { sha: 'a'.repeat(40), subject: 'a', jobs: ['105-x'], stages: ['build'] };
+const attrB = { sha: 'b'.repeat(40), subject: 'b', jobs: [], stages: ['build'] };
+const attrC = { sha: 'c'.repeat(40), subject: 'c', jobs: ['99-other'], stages: ['deploy'] };
+const attrD = { sha: 'd'.repeat(40), subject: 'd', jobs: ['105-x', '105-x'], stages: ['build', 'nope'] };
+const attrE = { sha: 'e'.repeat(40), subject: 'e', jobs: ['105-x'], stages: ['build', 'build'] };
+const attrEmpty = (jobId = '') => ({ pass: true, jobId, checked: 0, missing: [], foreign: [], badStage: [], exempt: [] });
+const attrAC4 = () => decideAttribution({ jobId: '105-x', commits: [attrA, attrB, attrC, attrD, attrE] });
+
+test('commitTrailers writes the two trailer lines and throws on a bad job id or stage (#105 AC1)', () => {
+  assert.equal(TRAILER_JOB, 'Factory-Job');
+  assert.equal(TRAILER_STAGE, 'Factory-Stage');
+  assert.equal(commitTrailers('105-x', 'build'), `Factory-Job: 105-x${attrLF}Factory-Stage: build`);
+  for (const jobId of [undefined, null, 5, '', `105${attrLF}x`, `105${String.fromCharCode(13)}`, `a${String.fromCharCode(0x2028)}b`]) {
+    assert.throws(() => commitTrailers(jobId, 'build'), Error, String(jobId));
+  }
+  for (const stage of ['deploy', 'Build', undefined, null]) assert.throws(() => commitTrailers('105-x', stage), Error, String(stage));
+  // The global regex is never left mid-search: the same call answers the same twice.
+  assert.equal(commitTrailers('105-x', 'gate'), commitTrailers('105-x', 'gate'));
+});
+
+test('withTrailers puts the trailers in the last paragraph after the trimmed message (#105 AC2)', () => {
+  assert.equal(withTrailers(`Merge main into factory/105-x${attrLF}${attrLF}`, '105-x', 'gate'), `Merge main into factory/105-x${attrLF}${attrLF}Factory-Job: 105-x${attrLF}Factory-Stage: gate`);
+  assert.throws(() => withTrailers('m', '', 'gate'));
+  assert.throws(() => withTrailers('m', '105-x', 'deploy'));
+});
+
+test('commitRecords splits git log -z output, and a record of other than five fields keeps no trailer values (#105 AC3)', () => {
+  assert.equal(COMMIT_LOG_FORMAT, '%H%x1f%s%x1f%(trailers:key=Factory-Job,valueonly,unfold,separator=%x1e)%x1f%(trailers:key=Factory-Stage,valueonly,unfold,separator=%x1e)%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1e)');
+  const text = ['a1', 'one', `105-x${attrRS}105-x`, 'build', 'X <x@y>'].join(attrUS) + attrNUL
+    + ['b2', 'two'].join(attrUS) + attrNUL
+    + ['c3', 'x', '105-x', 'build', '', ''].join(attrUS) + attrNUL + attrNUL;
+  assert.deepEqual(commitRecords(text), [
+    { sha: 'a1', subject: 'one', jobs: ['105-x', '105-x'], stages: ['build'], coAuthors: ['X <x@y>'] },
+    { sha: 'b2', subject: 'two', jobs: [], stages: [], coAuthors: [] },
+    { sha: 'c3', subject: 'x', jobs: [], stages: [], coAuthors: [] },
+  ]);
+  assert.deepEqual(commitRecords('only'), [{ sha: 'only', subject: '', jobs: [], stages: [], coAuthors: [] }]);
+  for (const v of ['', null, [null], undefined, 5, {}]) assert.deepEqual(commitRecords(v), [], JSON.stringify(v));
+});
+
+test('decideAttribution classifies each commit as missing, foreign, badStage or passing, first rule wins (#105 AC4)', () => {
+  assert.deepEqual(attrAC4(), {
+    pass: false, jobId: '105-x', checked: 5,
+    missing: [{ sha: 'b'.repeat(40), subject: 'b' }],
+    foreign: [{ sha: 'c'.repeat(40), subject: 'c', jobs: ['99-other'] }],
+    badStage: [{ sha: 'd'.repeat(40), subject: 'd', stages: ['nope'] }],
+    exempt: [],
+  });
+  assert.deepEqual(decideAttribution({ jobId: '105-x', commits: [attrA, attrE] }), { ...attrEmpty('105-x'), checked: 2 });
+  // A job id is exact and case-sensitive; only the differing values are listed, repeats kept.
+  assert.deepEqual(decideAttribution({ jobId: '105-x', commits: [{ ...attrA, jobs: ['105-X', '105-x', '105-X'] }] }).foreign, [{ sha: 'a'.repeat(40), subject: 'a', jobs: ['105-X', '105-X'] }]);
+});
+
+test('decideAttribution never throws for JSON values and reads only what counts (#105 AC5)', () => {
+  assert.deepEqual(decideAttribution(null), attrEmpty());
+  assert.deepEqual(decideAttribution([null]), attrEmpty());
+  assert.deepEqual(decideAttribution({ jobId: '105-x', commits: [null, 'x', { sha: 5 }, [1]], exempt: null }), attrEmpty('105-x'));
+  const noJob = decideAttribution({ jobId: '', commits: [attrA] });
+  assert.deepEqual(noJob.foreign, [{ sha: 'a'.repeat(40), subject: 'a', jobs: ['105-x'] }]);
+  assert.equal(noJob.pass, false);
+  assert.deepEqual(decideAttribution({ jobId: '105-x', commits: [], exempt: [attrB] }), { ...attrEmpty('105-x'), exempt: [{ sha: 'b'.repeat(40), subject: 'b' }] });
+  for (const v of [undefined, 0, 'x', true, [], {}, { jobId: 5, commits: {}, exempt: 'x' }, { commits: [{ sha: 'a', subject: 7, jobs: [1, null], stages: 'build' }] }]) {
+    assert.doesNotThrow(() => decideAttribution(v), JSON.stringify(v));
+  }
+  assert.deepEqual(decideAttribution({ jobId: 'j', commits: [{ sha: 'a', subject: 7, jobs: [1, 'j'], stages: [null, 'gate'] }] }), { ...attrEmpty('j'), checked: 1 });
+});
+
+test('renderAttribution writes the Commit attribution section (#105 AC6)', () => {
+  const result = { ...attrAC4(), exempt: [{ sha: 'f'.repeat(40), subject: `a${attrLF}b` }] };
+  assert.equal(renderAttribution(result), [
+    '## Commit attribution',
+    '',
+    'Checked 5 commit(s) the job added for `Factory-Job: 105-x` and a `Factory-Stage` that names a factory stage: 3 failed, 1 exempt.',
+    '',
+    'Failed:',
+    '- `bbbbbbb` b: no Factory-Job or no Factory-Stage trailer',
+    '- `ccccccc` c: Factory-Job 99-other is not this job',
+    '- `ddddddd` d: Factory-Stage nope is not a factory stage',
+    '',
+    "Exempt (reachable from `attribution.exemptHead`: on the branch before this job's trailers were checked, or before a head the factory adopted after review):",
+    '- `fffffff` a b',
+  ].join(attrLF));
+  const clean = 'Checked 0 commit(s) the job added for `Factory-Job: 105-x` and a `Factory-Stage` that names a factory stage: 0 failed, 0 exempt.';
+  assert.equal(renderAttribution(attrEmpty('105-x')), ['## Commit attribution', '', clean].join(attrLF));
+  const many = renderAttribution({ jobId: '105-x', checked: 25, missing: Array.from({ length: 25 }, (_, i) => ({ sha: String(i).padStart(40, '0'), subject: '' })) }).split(attrLF);
+  assert.equal(many.filter((l) => l.endsWith('(no subject): no Factory-Job or no Factory-Stage trailer')).length, 20);
+  assert.equal(many.at(-1), '- and 5 more');
+  assert.equal(renderAttribution(null), '');
+  assert.equal(renderAttribution([null]), '');
+  for (const v of [undefined, 1, 'x', {}, { checked: -1, missing: [null, 1, { sha: 5, subject: null }], foreign: [{ jobs: [null] }], badStage: 'x', exempt: {} }]) {
+    assert.doesNotThrow(() => renderAttribution(v), JSON.stringify(v));
+  }
+  assert.ok(renderAttribution({ checked: -1, jobId: `a${attrLF}b` }).includes('Checked 0 commit(s) the job added for `Factory-Job: a b`'));
+});
+
+test('mergeMessage lists the subjects, then the trailers and each distinct co-author (#105 AC7)', () => {
+  const commits = [{ subject: 'one', coAuthors: ['X <x@y>'] }, { subject: 'two', coAuthors: ['X <x@y>', 'Y <y@z>'] }];
+  assert.equal(mergeMessage({ jobId: '105-x', commits }), ['* one', '* two', '', 'Factory-Job: 105-x', 'Factory-Stage: approve', 'Co-authored-by: X <x@y>', 'Co-authored-by: Y <y@z>'].join(attrLF));
+  assert.equal(mergeMessage({ jobId: '105-x', commits: [] }), `Factory-Job: 105-x${attrLF}Factory-Stage: approve`);
+  assert.equal(mergeMessage({ jobId: '105-x', commits: [null, { subject: `a${attrLF}b`, coAuthors: [5, `c${attrLF}d`] }, { subject: 3 }] }), ['* a b', '* ', '', 'Factory-Job: 105-x', 'Factory-Stage: approve', 'Co-authored-by: c d'].join(attrLF));
+  for (const v of [null, {}, { jobId: '' }, { commits }]) assert.throws(() => mergeMessage(v), Error, JSON.stringify(v));
+});
+
+test('decideGateBase does not merge the base above a commit that fails the attribution check (#105 AC8)', () => {
+  const next = (input) => decideGateBase({ baseInHead: false, dirty: false, merge: null, ...input }).next;
+  const rows = [
+    [{ ahead: 1 }, 'merge'],
+    [{ ahead: 1, unattributed: [0, 0] }, 'gate'],
+    [{ ahead: 1, unattributed: 0, foreign: 2 }, 'merge'],
+    [{ ahead: 3, unattributed: 0 }, 'merge'],
+    [{ ahead: 0, unattributed: 0 }, 'gate'],
+    [{ ahead: 100000, unattributed: 0 }, 'merge'],
+    [{ ahead: 1, unattributed: 2 }, 'gate'],
+    [{ ahead: 1, unattributed: '0' }, 'gate'],
+    [{ ahead: 1, unattributed: 0 }, 'merge'],
+    [{ ahead: 1, unattributed: 100000 }, 'gate'],
+    [{ ahead: 1, unattributed: null }, 'gate'],
+    [{ ahead: 1, unattributed: Number.NaN }, 'gate'],
+    [{ ahead: 1, unattributed: false }, 'gate'],
+    [{ ahead: 1, unattributed: -1 }, 'gate'],
+    [{ ahead: 1, unattributed: -0 }, 'merge'],
+    [{ ahead: 1, unattributed: 2, baseInHead: true }, 'gate'],
+  ];
+  for (const [input, expected] of rows) assert.equal(next(input), expected, JSON.stringify(input));
+  // A conflict answers as today whatever unattributed holds.
+  for (const unattributed of [undefined, 0, 3]) {
+    assert.deepEqual(decideGateBase({ ahead: 1, merge: 'conflict', unattributed }), { next: 'build', rule: 'gate-base-conflict' });
+  }
+  const comment = readFileSync(new URL('../factory/lib/core.mjs', import.meta.url), 'utf8');
+  assert.ok(comment.includes(' * The factory never merges into a dirty tree, into a branch with nothing built, or above a commit that fails the attribution check (unattributed present and anything but the number 0): the gate fails on those itself.'));
+});
+
+test('failureSignature adds one part per attribution sha (#105 AC9)', () => {
+  assert.deepEqual(failureSignature({ attribution: ['abc'] }).parts, ['attribution abc']);
+  assert.deepEqual(failureSignature({ attribution: ['abc', 5, 'def'] }).parts, ['attribution abc', 'attribution def']);
+  assert.deepEqual(failureSignature({ attribution: 'abc' }).parts, []);
+  assert.equal(failureSignature({ attribution: ['b', 'a'] }).signature, failureSignature({ attribution: ['a', 'b'] }).signature);
+  assert.notEqual(failureSignature({ attribution: ['a'] }).signature, failureSignature({ attribution: ['b'] }).signature);
+});
+
+test('the comments, the builder instructions and the docs describe the attribution check (#105 AC22 to AC25)', () => {
+  const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const has = (p, ...texts) => { const t = read(p); for (const x of texts) assert.ok(t.includes(x), `${p}: ${x}`); };
+  has('factory/bin/job.mjs',
+    ' * It also checks the commits the job added for this job\'s trailers (decideAttribution), after the checks, and returns the offending shas in failure.attribution.',
+    '/** Merges exactly the pinned head (job.lastGate.head), with mergeMessage as the landed commit\'s body (none for the rebase method), and records it only once the host or git says it merged. */',
+    '  // A base that moved since the build is merged first, unless a commit the job added fails the attribution check, so the checks and the reviewers see what will merge.',
+    '// The gate\'s build-note and commit attribution checks on the worktree\'s committed HEAD, through the gate\'s own helpers, for the builder to run',
+    'Check build-<round>.md and the commit trailers as the gate will, against the worktree\'s HEAD; exits 1 on any problem');
+  has('.claude/agents/factory-builder.md',
+    '- Commit everything, and end every commit with this job\'s trailers (step 2 of "How to work"). The gate fails on uncommitted files and on a commit without the trailers.',
+    '2. Commit after each task with a message that says what changed and why, ending in this job\'s two trailers: `git commit -m "<message>" --trailer "Factory-Job: <job id>" --trailer "Factory-Stage: build"`.',
+    'Fix the trailers before you merge the base: a merge above a commit without them leaves no way to fix it.',
+    'merge the base into your branch as step 2 says, resolve the conflicts',
+    ' It also lists, under "Commit attribution", every commit the gate would fail for its trailers.');
+  has('docs/how-it-works.md',
+    ' It also fails a build with a commit the job added that does not end in this job\'s `Factory-Job: <id>` and `Factory-Stage: <stage>` trailers.',
+    'uncommitted files, a commit without the job\'s `Factory-Job` and `Factory-Stage` trailers,',
+    ' Every commit the factory makes on a job\'s branch, and the commit that lands on the base branch, ends in `Factory-Job: <id>` and `Factory-Stage: <stage>` trailers, so `git blame` leads from a line to its commit, and the commit to `factory/jobs/<id>/`.');
+  has('factory/DESIGN.md',
+    'When the base moved since the build and merges cleanly, the gate first merges it into the job\'s branch (unless a commit the job added fails the attribution check),',
+    'prints the same evidence section and the `## Commit attribution` section for HEAD, exits 1 on any problem or a dirty worktree, and writes nothing.',
+    'nothing is reset (`decideGateBase` in `core.mjs`). The gate also fails a commit the job added (`<baseRef>..HEAD`, past `attribution.exemptHead`) that lacks `Factory-Job: <id>` or a `Factory-Stage` from `STAGES`, names another job, or names an unknown stage, and then does not merge the base (`decideAttribution` and `decideGateBase` in `core.mjs`); the merges the gate and the base check make carry both trailers themselves. The project\'s own checks',
+    'structural problems; a conflict\'s base; the regression check\'s rule and files; the shas of commits that fail the attribution check)',
+    ' The landed commit\'s body is `mergeMessage` in `core.mjs` (the branch\'s commit subjects, then `Factory-Job`, `Factory-Stage: approve` and each `Co-authored-by`), passed with `--body-file -` for `squash` and `merge`, never for `rebase`, and used as the local merge commit\'s message.');
+  has('.claude/skills/factory/SKILL.md',
+    'When the base branch moved since the build, it merges the base into the job\'s branch first, unless a commit the job added lacks this job\'s trailers, which fails the gate without a merge.');
+  const gaps = read('factory/DESIGN.md').split('\n## Known gaps\n')[1].trimEnd().split('\n').filter((l) => l.startsWith('- '));
+  assert.deepEqual(gaps.slice(-6).map((l) => l.split('**')[1]), [
+    'A commit trailer is a claim.',
+    "The landed commit's message is not read back.",
+    "Exempt commits carry no trailers, and a person's commit during a build round fails.",
+    'The job id leads to a folder on one machine.',
+    'The attribution check cannot be turned off.',
+    'Control characters in a commit fail it.',
+  ]);
 });
 
 // The regression check (#109): regressionPlan, decideRegressionTest and the stall brake's regression part. One block, so

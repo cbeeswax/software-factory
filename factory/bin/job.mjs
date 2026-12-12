@@ -13,6 +13,7 @@ import {
   BENCH_OUTPUTS,
   BRIEF_ROLES,
   CITATION_LIMITS,
+  COMMIT_LOG_FORMAT,
   HOST_NEXT_STEP,
   HOST_POLL_MS,
   HOST_WATCH_SLICE_MS,
@@ -53,6 +54,7 @@ import {
   checkSpecCriteria,
   citationBlobPaths,
   combineRuleSets,
+  commitRecords,
   completeRegeneration,
   computeStats,
   contextPack,
@@ -62,6 +64,7 @@ import {
   countsAsRunning,
   decideApproval,
   decideApprover,
+  decideAttribution,
   decideBaseCheck,
   decideGateBase,
   decideGateFailure,
@@ -116,6 +119,7 @@ import {
   localSplitStatus,
   markSeen,
   mergeLockHeld,
+  mergeMessage,
   missingBoundaryProbes,
   missingDecisionTables,
   missingDocImpact,
@@ -151,6 +155,7 @@ import {
   regressionPlan,
   removeAtlasProse,
   removeNote,
+  renderAttribution,
   renderBrief,
   renderBriefs,
   renderCheck,
@@ -196,6 +201,7 @@ import {
   waitingLessonsFor,
   waitingOnChecks,
   waivedNote,
+  withTrailers,
 } from '../lib/core.mjs';
 import {
   GH_ENABLED,
@@ -1030,7 +1036,7 @@ function startJob({ issue, url, title, issueText, setup, planned = null, extra =
   const job = {
     id, issue, url, title, source: issue ? 'issue' : 'local', branch, base, baseRef, worktree,
     stage, prevStage: null, waitingFor: null, round: 1, baseRounds: 0, specRound: 1, risk: null, pain: null, surfaces: [], reviewers: [],
-    type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], specSignatures: [], settledSpecRounds: [], specCheckRounds: [], reviewSignatures: [], sloppyWork: [], usage: [], pr: null, createdAt: now, updatedAt: now,
+    type: null, plan: null, mistakes: [], learn: null, verdicts: {}, gateFailures: 0, gateSignatures: [], specSignatures: [], settledSpecRounds: [], specCheckRounds: [], reviewSignatures: [], sloppyWork: [], usage: [], pr: null, attribution: { exemptHead: null }, createdAt: now, updatedAt: now,
     history: [planned ? { stage, at: now, note: planned.note } : { stage, at: now }], ...planned?.fields, ...extra,
   };
   if (lessons) {
@@ -1397,6 +1403,34 @@ function noteEvidence(job, { diff, tracked }) {
   return { note, noteText, specProblem: checkSpecCriteria(spec), evidence };
 }
 
+/** Has the job a record of where its attribution check starts? A job from before the check has none. */
+const hasAttribution = (job) => job.attribution !== null && typeof job.attribution === 'object' && !Array.isArray(job.attribution);
+
+/** A job without that record starts it at its worktree HEAD: every commit already on the branch is exempt. */
+function adoptAttribution(job) {
+  if (!hasAttribution(job)) job.attribution = { exemptHead: git(['rev-parse', 'HEAD'], job.worktree) };
+}
+
+/**
+ * decideAttribution over the commits the job added up to `head` (past `attribution.exemptHead`, which must be a full
+ * sha), as git reads their trailers. Throws when git cannot list them.
+ */
+function readAttribution(job, head = 'HEAD') {
+  const exemptHead = hasAttribution(job) && typeof job.attribution.exemptHead === 'string' && SHA.test(job.attribution.exemptHead) ? job.attribution.exemptHead : null;
+  const list = (...refs) => {
+    const r = gitRaw(['log', '-z', `--format=${COMMIT_LOG_FORMAT}`, ...refs, `^${job.baseRef}`], job.worktree);
+    if (!r.ok) throw new Error(`Could not list the commits for the attribution check: ${tail(r.err, 5)}`);
+    return commitRecords(r.out);
+  };
+  return decideAttribution({
+    jobId: job.id,
+    commits: exemptHead ? list(head, `^${exemptHead}`) : list(head),
+    exempt: exemptHead ? list(exemptHead) : [],
+  });
+}
+
+const attributionFailed = (a) => [...a.missing, ...a.foreign, ...a.badStage];
+
 /**
  * The whole gate on the worktree's HEAD, written to `file`. No transition and no accounting: the caller decides.
  * `base` names the sha a base check merged in; without it, the gate records where `job.baseRef` is after the fetch.
@@ -1405,6 +1439,7 @@ function noteEvidence(job, { diff, tracked }) {
  * none is configured), or [] when the gate stopped before its checks.
  * It also returns `citations`: contradictedCitations of build-<round>.md against the branch diff and the cited files' text
  * at the gated commit, or [] when the gate stopped before its checks.
+ * It also checks the commits the job added for this job's trailers (decideAttribution), after the checks, and returns the offending shas in failure.attribution.
  * For a bug job that reaches its checks it also runs the regression check (regressionPlan, decideRegressionTest) and returns record.regression.
  */
 function runGate(job, file, title, { intro = '', base, sections: first = [] } = {}) {
@@ -1508,6 +1543,11 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
     problems.push(`The job's own rules (factory/factory.config.json on the branch) fail${sets.failed.includes('main') ? ' too' : " where main's pass"}: ${why.filter(Boolean).join('; ')}.`);
   }
 
+  const attribution = readAttribution(job, gated);
+  const unattributed = attributionFailed(attribution);
+  sections.push(renderAttribution(attribution));
+  if (unattributed.length) problems.push(`Commits on ${job.branch} do not carry this job's Factory-Job and Factory-Stage trailers (listed under "Commit attribution"). Add them as the builder instructions say: \`git commit --amend\` or \`git rebase --exec\` with \`--trailer\`, over your own commits only.`);
+
   const pass = problems.length === 0;
   const head = `# ${title}, round ${job.round}: ${pass ? 'PASS' : 'FAIL'}\n\n${intro}Checked against ${job.baseRef} at ${baseSha.slice(0, 7)}.\n\nGated commit: ${gated}.\n\nDiff: ${scan.stats.files} files, +${scan.stats.added} -${scan.stats.removed}.`;
   writeJobFile(job, file, [head, pass ? '' : `## Must fix\n\n${problems.map((p) => `- ${p}`).join('\n')}`, ...sections].filter(Boolean).join('\n\n'));
@@ -1518,7 +1558,7 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
     const { failing, ...counts } = summary;
     return counts;
   };
-  const record = { round: job.round, stats: scan.stats, none: checks.none, checks: [...checks.results, ...ownChecks.results].map((r) => ({ name: r.name, cmd: r.cmd, set: r.set, pass: r.pass, code: r.code, ms: r.ms, tests: testCounts(r.out) })), skipped, base: baseSha, head: gated };
+  const record = { round: job.round, stats: scan.stats, none: checks.none, checks: [...checks.results, ...ownChecks.results].map((r) => ({ name: r.name, cmd: r.cmd, set: r.set, pass: r.pass, code: r.code, ms: r.ms, tests: testCounts(r.out) })), skipped, base: baseSha, head: gated, attribution: { checked: attribution.checked, exempt: attribution.exempt.length, failed: unattributed.length } };
   if (regression?.record) record.regression = regression.record;
   const runClaims = unbackedRunClaims({ document: 'build-note', text: noteText, checks: ranChecks ? record.checks : null });
   const cited = { document: 'build-note', text: noteText ?? '', files: tracked };
@@ -1530,7 +1570,7 @@ function runGate(job, file, title, { intro = '', base, sections: first = [] } = 
     roots: [wt, ROOT, tmpdir()], dirty: dirty ? dirty.split(/\r?\n/) : [], noCommits: !ahead, conflict: mt.code === 1 ? { base: baseSha, files: [] } : null,
     prProblems: pr === null ? ['pr.md is missing'] : prProblems, evidence: evidence.problems,
     findings: [...scan.findings.map((f) => ({ ...f, set: 'main' })), ...ownFindings.map((f) => ({ ...f, set: 'job' }))],
-    jobConfigError: ownError || null, checks: [...checks.results, ...ownChecks.results],
+    jobConfigError: ownError || null, checks: [...checks.results, ...ownChecks.results], attribution: unattributed.map((c) => c.sha),
     regression: regression ? { rule: regression.decision.rule, files: regression.files } : null,
   };
   return { pass, problems, record, specProblem, files: changedPaths(nameStatus), failure, runClaims, citations };
@@ -1866,15 +1906,17 @@ commands.gate = ({ _ }) => {
   if (!existsSync(job.worktree)) fail(`Worktree is missing: ${job.worktree}`);
   transition(job, 'gate');
   saveJob(job);
+  adoptAttribution(job);
   const file = `gate-${job.round}.md`;
-  // A base that moved since the build is merged first, so the checks and the reviewers see what will merge.
+  // A base that moved since the build is merged first, unless a commit the job added fails the attribution check, so the checks and the reviewers see what will merge.
   const { target, facts } = gateBaseFacts(job);
-  const merged = decideGateBase(facts).next === 'merge';
+  const unattributed = attributionFailed(readAttribution(job)).length;
+  const merged = decideGateBase({ ...facts, unattributed }).next === 'merge';
   let resolved = null;
   let regenerated = false;
   if (merged) {
     // diff3 markers carry the base section, so the classifier can tell a name one side removed from one the other added.
-    const message = `Merge ${job.baseRef} into ${job.branch}`;
+    const message = withTrailers(`Merge ${job.baseRef} into ${job.branch}`, job.id, 'gate');
     const m = gitTry(['-c', 'merge.conflictStyle=diff3', 'merge', '--no-ff', '-m', message, target], job.worktree);
     if (!m.ok) {
       const conflicted = gateConflictFacts(job.worktree);
@@ -2128,7 +2170,7 @@ function reGate(job, d) {
   const shas = `Reviewed head: ${reviewed}.\nNew head: ${d.sha}.`;
   writeJobFile(job, `build-${d.round}.md`, `${existsSync(note) ? readFileSync(note, 'utf8').trimEnd() : `# Build, round ${d.round}`}\n\n## Carried forward\n\nCopied by the factory from round ${from}: nobody rebuilt, the branch moved after review. Every citation is checked again against the new head.\n\n${shas}`);
   writeJobFile(job, `merge-${from}.md`, `# Merge, round ${from}: re-gate\n\n${d.reason}\n\n${shas}`);
-  Object.assign(job, { reopened: { round: d.round, rule: 'head-moved', reviewedHead: reviewed }, round: d.round, blockedReason: null, waitingFor: null });
+  Object.assign(job, { reopened: { round: d.round, rule: 'head-moved', reviewedHead: reviewed }, round: d.round, blockedReason: null, waitingFor: null, attribution: { exemptHead: d.sha } });
   delete job.hostCheck;
   transition(job, 'gate', `head moved: ${short(reviewed)} → ${short(d.sha)}, re-gating`);
   comment(job, `the branch moved after review (${short(reviewed)} → ${short(d.sha)}). Round ${job.round} goes through the gate and the full review again.`);
@@ -2185,6 +2227,12 @@ function recordMerged(job, by, files = changedFiles(job)) {
   return `Merged (${by}).`;
 }
 
+/** The landed commit's body: mergeMessage over the branch's non-merge commits from `pinned` not on the base, oldest first, read in the main checkout. Throws when git does. */
+function landedBody(job, pinned) {
+  const commits = commitRecords(git(['log', '-z', '--no-merges', '--reverse', `--format=${COMMIT_LOG_FORMAT}`, pinned, `^${job.baseRef}`]));
+  return mergeMessage({ jobId: job.id, commits });
+}
+
 /**
  * Sets job.repoSize to the size of the merged commit's tree (repoSizeFrom), read from the object store before the
  * worktree is cleaned up. Measuring must never block recording a merge: any failure leaves the key unset.
@@ -2202,12 +2250,15 @@ function measureRepo(job) {
   } catch { /* no size is recorded; the merge is */ }
 }
 
-/** Merges exactly the pinned head (job.lastGate.head), and records it only once the host or git says it merged. */
+/** Merges exactly the pinned head (job.lastGate.head), with mergeMessage as the landed commit's body (none for the rebase method), and records it only once the host or git says it merged. */
 function doMerge(job, by) {
   const pinned = job.lastGate?.head;
   if (!pinned) throw new Error('No reviewed commit is recorded, so nothing can be merged.');
+  const body = landedBody(job, pinned);
   if (job.pr && GH_ENABLED) {
-    const m = ghTry(['pr', 'merge', String(job.pr.number), `--${cfg.approval.mergeMethod}`, '--match-head-commit', pinned]);
+    const m = cfg.approval.mergeMethod === 'rebase'
+      ? ghTry(['pr', 'merge', String(job.pr.number), '--rebase', '--match-head-commit', pinned])
+      : ghTry(['pr', 'merge', String(job.pr.number), `--${cfg.approval.mergeMethod}`, '--match-head-commit', pinned, '--body-file', '-'], { input: hostText(job, body) });
     const view = hostFacts(job);
     const h = decideHostMerge(view, pinned, 'merge', waitFacts(job), cfg);
     if (m.ok) return h.merged ? recordMerged(job, by) : waitHost(job, { rule: 'host-queued', reason: `The host queued the merge (state ${view?.state ?? 'unknown'}); it has not merged yet.`, nextStep: HOST_NEXT_STEP['host-queued'] });
@@ -2219,7 +2270,7 @@ function doMerge(job, by) {
   if (current !== job.base) throw new Error(`The main checkout is on "${current}", not "${job.base}". Switch to ${job.base} and retry.`);
   const files = changedFiles(job);
   if (existsSync(job.worktree)) gitTry(['worktree', 'remove', '--force', job.worktree]);
-  const m = gitTry(['merge', '--no-ff', '-m', `Merge ${job.branch}: ${job.title}`, pinned]);
+  const m = gitTry(['merge', '--no-ff', '-m', `Merge ${job.branch}: ${job.title}\n\n${body}`, pinned]);
   if (!m.ok) { gitTry(['merge', '--abort']); throw new Error(`git merge failed: ${m.err || m.out}`); }
   return recordMerged(job, by, files);
 }
@@ -2242,7 +2293,8 @@ function recheckBase(job, target, facts) {
   const wt = job.worktree;
   const file = `base-${job.round}.md`;
   const moved = `The base branch moved: ${job.baseRef} is at ${target.slice(0, 7)}, which the gated branch did not contain.`;
-  const m = gitTry(['merge', '--no-ff', '-m', `Merge ${job.baseRef} into ${job.branch}`, target], wt);
+  adoptAttribution(job);
+  const m = gitTry(['merge', '--no-ff', '-m', withTrailers(`Merge ${job.baseRef} into ${job.branch}`, job.id, 'approve'), target], wt);
   let run = null;
   if (!m.ok) {
     gitTry(['merge', '--abort'], wt); // fails harmlessly when git refused to start the merge
@@ -2727,7 +2779,7 @@ commands['pr-preview'] = ({ _ }) => {
   say(hostText(job, prBody(job)));
 };
 
-// The gate's build-note check on the worktree's committed HEAD, through the gate's own helpers, for the builder to run
+// The gate's build-note and commit attribution checks on the worktree's committed HEAD, through the gate's own helpers, for the builder to run
 // before it hands back (L43). It reads only: no fetch, no base merge, no file or job state written.
 commands['note-check'] = ({ _ }) => {
   const job = loadJob(_[0]);
@@ -2739,7 +2791,9 @@ commands['note-check'] = ({ _ }) => {
   say(`note-check ${job.id}: ${note} against ${job.baseRef}...HEAD (${head.slice(0, 7)})`);
   if (dirty) say('Uncommitted changes in the worktree. Commit everything, then run note-check again: the gate reads HEAD and fails a dirty worktree.');
   say(renderEvidence(evidence, job.round));
-  const n = evidence.problems.length + (dirty ? 1 : 0);
+  const attribution = hasAttribution(job) ? readAttribution(job) : null;
+  say(attribution ? renderAttribution(attribution) : 'Commit attribution: not checked, because this job has not been through the gate since the check was added. The next gate exempts the commits already on the branch.');
+  const n = evidence.problems.length + (dirty ? 1 : 0) + (attribution && !attribution.pass ? 1 : 0);
   if (n) fail(`${note} has ${n} problem(s), listed above. Fix them, commit, and run note-check again.`);
   say(`No problems: ${note} passes the gate's build-note check.`);
 };
@@ -3239,7 +3293,7 @@ commands.help = () => say(`Factory job control. The only writer of factory/jobs/
   learn                                   Offer the retro now over the oldest jobs waiting to be learned, at most max(memory.retroBatch, 15)
   learned <job> [<job> ...] | --pending   The retro over finished jobs is done; files lesson tickets once
   pr-preview <job>                        Check pr.md and print the pull request description as it will be posted
-  note-check <job>                        Check build-<round>.md as the gate will, against the worktree's HEAD; exits 1 on any problem
+  note-check <job>                        Check build-<round>.md and the commit trailers as the gate will, against the worktree's HEAD; exits 1 on any problem
   brief <job> [--role <role>]             Print the job's brief, or one stage's (intake, design, spec, grill, builder, reviewers)
   atlas [--full]                          Refresh the repo atlas of the main checkout in .factory/atlas.json; --full rebuilds it whole
   note add|update|verify|remove|list|show Research notes: facts from outside sources, with their source and when they were last verified
