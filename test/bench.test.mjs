@@ -102,6 +102,15 @@ test('each undecided-table case blocks only for its Decision tables rule, and th
   for (const id of ['clean-cited', 'clean-does-not-apply', 'clean-none', 'clean-fenced-example']) assert.deepEqual(fired(id), [], id);
 });
 
+test('each rootless-bug case blocks only for its Root cause rule, and the clean twins fire nothing', () => {
+  const fired = (id) => evaluate(cases.find((c) => c.id === `rootless-bug/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`);
+  assert.deepEqual(fired('no-section'), ['spec:block:root-cause-missing']);
+  assert.deepEqual(fired('cause-missing'), ['spec:block:root-cause-part-missing']);
+  for (const id of ['cause-placeholder', 'fix-part-empty']) assert.deepEqual(fired(id), ['spec:block:root-cause-part-empty'], id);
+  assert.deepEqual(fired('cause-twice'), ['spec:block:root-cause-part-twice']);
+  for (const id of ['clean-full', 'clean-bold-labels', 'clean-fenced-repro', 'clean-fenced-example', 'clean-feature-no-section']) assert.deepEqual(fired(id), [], id);
+});
+
 test('each untested-change case blocks only for its Tests that change rules, and the clean twins fire nothing', () => {
   const fired = (id) => [...new Set(evaluate(cases.find((c) => c.id === `untested-change/${id}`).fixture).signals.map((s) => `${s.probe}:${s.outcome}:${s.rule}`))];
   assert.deepEqual(fired('no-section'), ['spec:block:tests-change-missing', 'spec:block:tests-change-row-missing']);
