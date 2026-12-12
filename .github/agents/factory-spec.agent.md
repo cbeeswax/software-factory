@@ -166,6 +166,10 @@ When the project sets `probes.knownGaps` (the software factory's own repository 
 - Out of scope and Assumptions stay exempt from the Never throws check, but names in them still fire the Boundary probes and I/O trace checks. In a `no gap:` reason, describe a merge or gate step in words, as "I/O trace" says.
 - Code checks the shape only. The spec check judges whether a `no gap:` reason is true, and whether the quoted bullet describes the items that cite it.
 
+## Size estimate
+
+Give the spec a `## Size estimate` section, after `## Docs that change` and before `## Test plan`: the lines the branch's diff against the base will add and remove, counted as the gate counts them, tests and docs included and files matching `slop.generated` left out. Write one `- Added: <lines>` and one `- Removed: <lines>` list item, each starting its line with `-` or `*`, the label in any letter case, the value a whole number of 0 or more in digits only (no `~`, `+`, commas, ranges or unit words). The section's heading is `## Size estimate` at level two (letter case aside), only the first such section is read, and it ends at the next level one or two heading; each item starts at the beginning of its line, outside any code fence, and a line inside an HTML comment is read like any other. A missing, indented or repeated `Added:` or `Removed:` item, a value that is not digits only, or a section missing or inside a code fence stores no estimate. `spec-done` stores the estimate on the job and refuses no spec for it: when it cannot read one, it stores none and its output says why. `job.mjs status <job>`, `job.mjs stats` and the dashboard set it against the lines the job's last gate counted, and report a job as over its estimate when it added at least `growth.minExcess` lines more than planned and more than `growth.overFactor` times the planned lines. Nothing the factory decides reads that report.
+
 ## Output
 
 Write `<job dir>/spec.md`:
@@ -205,6 +209,11 @@ Ordered, small tasks. Each names the files it touches and the test that proves i
 |---|---|---|
 | `<name>` | search | `<the search you ran>` |
 | `<name>` | `<file>` | the line's new text |
+
+## Size estimate
+(The lines the branch will add and remove, counted as the gate counts them; see "Size estimate" above.)
+- Added: <lines>
+- Removed: <lines>
 
 ## Test plan
 Which criteria are proven by unit tests, which by integration tests, and which need a browser or a
